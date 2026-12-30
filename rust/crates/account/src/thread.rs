@@ -31,7 +31,7 @@ use tokio::{
 };
 
 use crate::{
-    Do, Event, Left, Saved, Timer, Unopened, left,
+    Do, Event, Left, Notes, Saved, Timer, Unopened, left,
     net::{End, Server, Trust},
 };
 
@@ -65,7 +65,7 @@ pub struct Net {
     orders: UnboundedSender<Do>,
     events: Receiver<Posted>,
     posted: Arc<AtomicBool>,
-    left: Option<Left>,
+    left: Option<(Left, Notes)>,
 }
 
 /// An event on its way to the main thread.
@@ -135,23 +135,29 @@ impl Net {
         })
     }
 
-    /// Writes down who leaves before [`Net::order`] returns, for the next start. The vault needs
-    /// the same folder.
+    /// Writes down who leaves before the vault hears of it, for the next start. The vault needs the
+    /// same folder. Nobody waits for that disk, and [`Event::Saved`] says when it is done.
     #[must_use]
-    pub fn noting(self, left: Left) -> Self {
+    pub fn noting(self, left: Left, notes: Notes) -> Self {
         Self {
-            left: Some(left),
+            left: Some((left, notes)),
             ..self
         }
     }
 
     /// Everything but [`Do::Browse`], which the main thread does itself.
     pub fn order(&self, order: Do) {
-        if let Some(left) = &self.left {
-            left.note_order(&order);
+        match (&self.left, order) {
+            (Some((left, notes)), order @ (Do::Recall | Do::Keep { .. })) => {
+                let (left, orders) = (left.clone(), self.orders.clone());
+                notes.run(move || {
+                    left.note_order(&order);
+                    let _ = orders.send(order);
+                });
+            }
+            // The thread lives as long as this.
+            (_, order) => drop(self.orders.send(order)),
         }
-        // The thread lives as long as this.
-        let _ = self.orders.send(order);
     }
 
     /// What happened since the last call, in order.

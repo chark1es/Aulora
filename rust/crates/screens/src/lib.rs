@@ -448,6 +448,10 @@ impl Client {
     /// conversations in step.
     fn settled(&mut self, out: &mut Vec<Do>, now: Now) {
         self.now = now;
+        // The disk knows it now, so nothing brings them back.
+        for number in self.accounts.parted() {
+            out.extend(self.accounts.sign_out(number, now));
+        }
         loop {
             // Before anyone is told something: whoever isn't listening yet would miss it.
             if let Some(calls) = &mut self.calling.calls {
@@ -1014,7 +1018,8 @@ impl Client {
                 return self.run(now, |accounts| accounts.begin_again(*number, now));
             }
             Action::SignOut(number) => {
-                return self.run(now, |accounts| accounts.sign_out(*number, now));
+                self.rooms.errands.push(Errand::Mark(*number));
+                return self.run(now, |accounts| accounts.leave(*number));
             }
             Action::Ask(number, ask) => {
                 self.notice = None;

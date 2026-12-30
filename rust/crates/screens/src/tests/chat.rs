@@ -216,6 +216,7 @@ impl Phone {
                             self.out.extend(out);
                         }
                     }
+                    Errand::Mark(_) => {}
                     Errand::Close(account) => self.errands.push(format!("close {account}")),
                     Errand::Clear(account) => self.errands.push(format!("clear {account}")),
                 }
@@ -249,7 +250,13 @@ impl Phone {
     }
 
     fn act(&mut self, action: &Action) {
-        self.call(|client, now| client.act(action, &Typed::default(), now));
+        self.call(|client, now| {
+            let mut out = client.act(action, &Typed::default(), now);
+            if matches!(action, Action::SignOut(_)) {
+                forgets(client, &mut out, now);
+            }
+            out
+        });
     }
 
     /// What the next screen says before the phone's own disk has answered, and what after that.

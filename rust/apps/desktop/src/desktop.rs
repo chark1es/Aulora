@@ -18,7 +18,7 @@ use crate::{
     workspace::{self, WorkspaceFeature},
 };
 use async_channel::Sender;
-use aulora_account::{Accounts, Standing};
+use aulora_account::{Account, Accounts, Standing};
 use aulora_api::meetings::Meeting;
 use aulora_client_notices::Badge;
 use aulora_client_update::{Done, Phase};
@@ -1064,13 +1064,15 @@ impl Desktop {
         shell.update(cx, |shell, cx| shell.set_cover(page, window, cx));
     }
 
-    /// Shows the way back in the place of what belongs to an account whose session is over.
+    /// Shows the way back in the place of what belongs to an account whose session is over, and that
+    /// somebody is signing out.
     fn stand_in(&self, shell: &Entity<Shell>, window: &Window, cx: &mut App) {
         let Some(people) = self.people.get() else {
             return;
         };
         let all = people.read(cx).accounts().all().iter();
-        let all = all.filter_map(|own| Some((id_of(own)?, own.lapse().is_some())));
+        let is_over = |own: &Account| own.lapse().is_some() || own.is_leaving();
+        let all = all.filter_map(|own| Some((id_of(own)?, is_over(own))));
         for (server, lapsed) in all.collect::<Vec<_>>() {
             if lapsed == shell.read(cx).has_stand_in(&server) {
                 continue;

@@ -372,7 +372,7 @@ fn an_invite_waits_for_one_account_and_goes_to_no_other() {
     );
     assert_eq!(client.typed(Kind::Invite), "ABCDEFGH");
     // Whoever comes after her doesn't get it.
-    client.act(&Action::SignOut(number), &Typed::default(), NOW);
+    tap(&mut client, Action::SignOut(number));
     assert_eq!(client.typed(Kind::Invite), "");
     assert!(!text(&mut client).contains("invite"));
 }
