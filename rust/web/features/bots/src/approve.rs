@@ -7,10 +7,11 @@ use aulora_api::{
 };
 use aulora_client_settings::{
     bot::{FileChange, changes, plain, variables},
-    words::RIGHTS,
+    words::{RIGHTS, TAKE_OVER},
 };
 use aulora_web_notes::Changes;
 use aulora_web_ui::{Dialog, Show};
+use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
 
 /// A revision beside the one that runs now. What is deployed is exactly what
@@ -50,7 +51,8 @@ fn file(change: FileChange<'_>) -> AnyView {
 }
 
 impl Pair {
-    fn draw(&self) -> AnyView {
+    /// `is_running` if the revision itself is the one that runs.
+    fn draw(&self, is_running: bool) -> AnyView {
         let (next, runs) = (&self.next, self.runs.as_ref());
         let changed = changes(runs, next);
         let is_odd = |one: &FileChange<'_>| {
@@ -73,6 +75,7 @@ impl Pair {
                 "Compared with revision {}, which runs now.",
                 runs.revision.revision
             ),
+            None if is_running => "It is deployed now. This is all of its code.".into(),
             None => "Nothing of this bot is deployed, so all of it is new.".into(),
         };
         let languages = runs.filter(|runs| runs.revision.language != next.revision.language);
@@ -149,11 +152,27 @@ impl Approve {
             revision: Some(revision),
         };
         let runs = match runs {
-            Some(runs) => Some(http.ask(&one(runs)).await?),
-            None => None,
+            // Whoever takes over what runs has to read all of it.
+            Some(runs) if runs != next => Some(http.ask(&one(runs)).await?),
+            _ => None,
         };
         let next = http.ask(&one(next)).await?;
         Ok(Pair { next, runs })
+    }
+
+    /// Whether the revision in the dialog is the one that runs. Tracks both.
+    fn is_running(self) -> bool {
+        let runs = self.page.bot.with(|bot| bot.as_ref()?.deployed);
+        runs == Some(self.revision.get())
+    }
+
+    /// Whoever deployed what runs, if that is in the dialog. Tracks it.
+    fn holder(self) -> Option<Id> {
+        let by = self
+            .page
+            .bot
+            .with(|bot| bot.as_ref()?.deployed_by.clone())?;
+        self.is_running().then_some(by)
     }
 
     /// This revision runs now. Says so once, if it was let run here.
@@ -193,11 +212,17 @@ impl Approve {
         let page = self.page;
         let offered = move || {
             let hosts = page.runner.with(|runner| runner.hosting) == Some(true);
-            let other = page.bot.with(|bot| {
-                let bot = bot.as_ref()?;
-                Some(bot.deployed != Some(self.revision.get()))
-            });
-            hosts && page.can() && other == Some(true) && self.found.with(Option::is_some)
+            let own = self.holder().is_some() && self.holder() == page.shell.user().get();
+            hosts && page.can() && !own && self.found.with(Option::is_some)
+        };
+        let running = Memo::new(move |_| self.is_running());
+        let holder = move || {
+            let by = self.holder()?;
+            Some(if Some(&by) == page.shell.user().get().as_ref() {
+                "You deployed it.".to_owned()
+            } else {
+                format!("{} deployed it.", workspace().name(&by))
+            })
         };
         let deploy = move |_| {
             let shown = self.found.with_untracked(|found| {
@@ -225,16 +250,30 @@ impl Approve {
                 <Show when=move || self.found.with(Option::is_none) && self.problem.with(Option::is_none)>
                     <p role="status">"Loading…"</p>
                 </Show>
-                {move || self.found.with(|found| found.as_ref().map(Pair::draw))}
+                {move || {
+                    let running = running.get();
+                    self.found.with(|found| found.as_ref().map(|found| found.draw(running)))
+                }}
                 {self.rights()}
+                <p>{holder}</p>
                 {overview::warning(page.runner)}
                 <Show when=offered>
                     <Show when=off>
                         <p>"It is switched off, and starts once somebody switches it on."</p>
                     </Show>
-                    <p>"This exact code runs then, with all of the bot's variables and rights."</p>
+                    <p>
+                        {move || match running.get() {
+                            true => TAKE_OVER,
+                            false => {
+                                "This exact code runs then, with all of the bot's variables and rights."
+                            }
+                        }}
+                    </p>
                     <button class="button primary" type="button" on:click=deploy>
-                        "Deploy this revision"
+                        {move || match running.get() {
+                            true => "Take it over",
+                            false => "Deploy this revision",
+                        }}
                     </button>
                 </Show>
             </Dialog>

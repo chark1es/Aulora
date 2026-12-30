@@ -7,8 +7,10 @@ use aulora_client_settings::variables::{Which, matches, source};
 use aulora_web_identity::{moment, with_proof};
 use aulora_web_shell::Shell;
 use aulora_web_ui::{Choice, TextField};
-use aulora_web_workspace::asked::{Asked, Text, button};
+use aulora_web_workspace::asked::{Asked, GOES_ON, Text, Turn, button};
 use leptos::{prelude::*, task::spawn_local};
+
+const WAITS: &str = "The last change is still being saved. Try again in a moment.";
 
 /// Where a variable that this page can't change is changed.
 fn elsewhere(place: Place) -> Option<(&'static str, &'static str)> {
@@ -27,6 +29,10 @@ struct Page {
     /// The one that is being changed, with its new value.
     open: RwSignal<Option<String>>,
     value: Text,
+    /// One can open the same variable again while its first change is on its way.
+    turn: Turn,
+    /// One change at a time, so that an older value never comes after a newer one.
+    saving: RwSignal<bool>,
     /// Which variable the last change was about that didn't work, and why.
     problem: RwSignal<Option<(String, String)>>,
 }
@@ -35,6 +41,7 @@ impl Page {
     fn begin(self, variable: &Variable) {
         self.value.reset(variable.value.clone().unwrap_or_default());
         self.problem.set(None);
+        self.turn.begin();
         self.open.set(Some(variable.key.clone()));
     }
 
@@ -43,17 +50,32 @@ impl Page {
         self.problem.set(None);
         let mut keys = change.set.iter().map(|(key, _)| key).chain(&change.clear);
         let about = keys.next().cloned().unwrap_or_default();
+        // As it is with the click. With a reset, what is typed there goes too.
+        let typed = self.value.value.get_untracked();
+        let begun = self.turn.now().unwrap_or_default();
+        self.saving.set(true);
         spawn_local(async move {
             let http = self.shell.http();
             let done = with_proof(|| http.call::<()>(path::SETTINGS, &change)).await;
+            self.saving.try_set(false);
             match done {
                 Ok(()) => {
-                    // Somebody can be at the next one by now.
-                    if self.open.try_get_untracked() == Some(Some(about)) {
+                    // Somebody can be at the next one by now, or have written on.
+                    let is_here =
+                        self.turn.is(begun) && self.open.try_get_untracked() == Some(Some(about));
+                    let same = self.value.value.try_get_untracked().as_ref() == Some(&typed);
+                    if is_here && same {
                         self.value.reset(String::new());
                         self.open.try_set(None);
                     }
-                    self.shell.say("Saved. It counts at once.");
+                    if is_here && !same {
+                        if !change.set.is_empty() {
+                            self.value.saved(typed);
+                        }
+                        self.shell.say(GOES_ON);
+                    } else {
+                        self.shell.say("Saved. It counts at once.");
+                    }
                     self.found.load();
                 }
                 Err(failure) => {
@@ -63,7 +85,43 @@ impl Page {
         });
     }
 
-    fn row(self, one: Variable, locked: bool) -> AnyView {
+    /// Each is drawn by itself, and its editor beside what changes. With an answer nobody loses the
+    /// field where they are writing.
+    fn row(self, key: String) -> AnyView {
+        let (own, open, about) = (key.clone(), key.clone(), key);
+        let one = Memo::new(move |_| {
+            let one = self.found.with(|found| {
+                let one = found.variables.iter().find(|one| one.key == own);
+                one.map(|one| (one.clone(), found.locked))
+            });
+            one.flatten()
+        });
+        let secret =
+            Memo::new(move |_| one.with(|one| one.as_ref().is_some_and(|one| one.0.secret)));
+        // Also for a reset, which has no form.
+        let problem = move || {
+            self.problem.with(|problem| {
+                let (own, why) = problem.as_ref()?;
+                (*own == about).then(|| why.clone())
+            })
+        };
+        let is_open = {
+            let open = open.clone();
+            Memo::new(move |_| self.open.with(|own| own.as_ref() == Some(&open)))
+        };
+        view! {
+            <li>
+                {move || one.get().map(|(one, locked)| self.about(one, locked))}
+                <p class="problem" role="alert">
+                    {problem}
+                </p>
+                {move || is_open.get().then(|| self.editor(open.clone(), secret.get()))}
+            </li>
+        }
+        .into_any()
+    }
+
+    fn about(self, one: Variable, locked: bool) -> AnyView {
         let detail = one.help.clone();
         let state = match (one.source, one.updated_at) {
             (Source::Owner, Some(at)) => format!("{} {}", source(one.source), moment(at)),
@@ -75,47 +133,32 @@ impl Page {
         let reset = (here && one.source == Source::Owner).then(|| {
             let key = one.key.clone();
             button("Reset", one.key.clone(), move || {
+                if self.saving.get_untracked() {
+                    return self.shell.say(WAITS);
+                }
                 self.change(ChangeOverrides {
                     set: vec![],
                     clear: vec![key.clone()],
                 });
             })
         });
-        let (key, own, about) = (one.key.clone(), one.key.clone(), one.key.clone());
-        // Also for a reset, which has no form.
-        let problem = move || {
-            self.problem.with(|problem| {
-                let (own, why) = problem.as_ref()?;
-                (*own == about).then(|| why.clone())
-            })
-        };
+        let own = one.key.clone();
         let edit = here.then(|| {
             let variable = one.clone();
             button("Change", one.key.clone(), move || self.begin(&variable))
         });
         let shown = one.value.clone().filter(|value| !value.is_empty());
-        let secret = one.secret;
-        let editor = move || {
-            let open = self.open.with(|open| open.as_ref() == Some(&key));
-            open.then(|| self.editor(key.clone(), secret))
-        };
         view! {
-            <li>
-                <div class="row">
-                    <div>
-                        <p>
-                            <code>{own}</code>
-                        </p>
-                        <p class="hint">{detail} {default}</p>
-                        <p class="hint">{state} {shown.map(|value| format!(": {value}"))}</p>
-                    </div>
-                    <div class="actions">{link} {edit} {reset}</div>
+            <div class="row">
+                <div>
+                    <p>
+                        <code>{own}</code>
+                    </p>
+                    <p class="hint">{detail} {default}</p>
+                    <p class="hint">{state} {shown.map(|value| format!(": {value}"))}</p>
                 </div>
-                <p class="problem" role="alert">
-                    {problem}
-                </p>
-                {editor}
-            </li>
+                <div class="actions">{link} {edit} {reset}</div>
+            </div>
         }
         .into_any()
     }
@@ -124,6 +167,9 @@ impl Page {
         let label = format!("New value of {key}");
         let save = move |event: leptos::ev::SubmitEvent| {
             event.prevent_default();
+            if self.saving.get_untracked() {
+                return self.shell.say(WAITS);
+            }
             self.change(ChangeOverrides {
                 set: vec![(key.clone(), self.value.value.get_untracked())],
                 clear: vec![],
@@ -153,6 +199,8 @@ pub fn page(shell: Shell) -> AnyView {
         found: Asked::new(shell, GetEnvironment {}).follow(STREAM, &["settings"]),
         open: RwSignal::new(None),
         value: Text::new(""),
+        turn: Turn::default(),
+        saving: RwSignal::new(false),
         problem: RwSignal::new(None),
     };
     let (text, which) = (RwSignal::new(String::new()), RwSignal::new(Which::All));
@@ -167,26 +215,37 @@ pub fn page(shell: Shell) -> AnyView {
         let found = Which::ALL.into_iter().find(|which| which.words() == words);
         which.set(found.unwrap_or_default());
     });
+    // Which ones, by their groups, and whether nobody can change them here.
+    let chosen = Memo::new(move |_| {
+        let (typed, which, open) = (text.get(), which.get(), page.open.get());
+        page.found.with(|found| {
+            let mut groups: Vec<(String, Vec<String>)> = vec![];
+            // The one that somebody is changing never goes.
+            let own = found
+                .variables
+                .iter()
+                .filter(|one| matches(one, which, &typed) || open.as_ref() == Some(&one.key));
+            for one in own {
+                if groups.last().is_none_or(|(group, _)| *group != one.group) {
+                    groups.push((one.group.clone(), vec![]));
+                }
+                if let Some((_, keys)) = groups.last_mut() {
+                    keys.push(one.key.clone());
+                }
+            }
+            (groups, found.locked)
+        })
+    });
     let shown = move || {
-        let found = page.found.get()?;
-        let (locked, typed, which) = (found.locked, text.get(), which.get());
-        let mut own = found.variables;
-        own.retain(|one| matches(one, which, &typed));
-        let count = match own.len() {
+        let (groups, locked) = chosen.get()?;
+        let count: usize = groups.iter().map(|(_, keys)| keys.len()).sum();
+        let count = match count {
             1 => "1 variable".to_owned(),
             count => format!("{count} variables"),
         };
-        let mut groups: Vec<(String, Vec<AnyView>)> = vec![];
-        for one in own {
-            if groups.last().is_none_or(|(group, _)| *group != one.group) {
-                groups.push((one.group.clone(), vec![]));
-            }
-            if let Some((_, rows)) = groups.last_mut() {
-                rows.push(page.row(one, locked));
-            }
-        }
-        let groups = groups.into_iter().map(|(group, rows)| {
+        let groups = groups.into_iter().map(|(group, keys)| {
             let label = group.clone();
+            let rows: Vec<AnyView> = keys.into_iter().map(|key| page.row(key)).collect();
             view! {
                 <section aria-label=label>
                     <h2>{group}</h2>

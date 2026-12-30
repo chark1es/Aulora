@@ -133,6 +133,7 @@ pub fn page(shell: Shell) -> AnyView {
             "Try everything now"
         </button>
         {move || found.get().map(draw)}
+        {dead.trouble()}
         {move || {
             let all = dead.get().filter(|dead| !dead.is_empty())?;
             Some(list("Work that gave up", all.into_iter().map(failed).collect()))

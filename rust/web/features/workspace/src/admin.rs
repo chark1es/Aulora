@@ -213,9 +213,9 @@ pub fn administration(
 /// Draws invites, bans and the audit log. They are a part of the client by
 /// themselves.
 pub fn comings(shell: Shell, place: Place) -> AnyView {
-    administration(shell, place, |shell, name, _| match name {
-        "invites" => invites::page(shell),
-        "bans" => bans::page(shell),
+    administration(shell, place, |shell, name, place| match name {
+        "invites" => invites::page(shell, place),
+        "bans" => bans::page(shell, place),
         _ => log::page(shell),
     })
 }

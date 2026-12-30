@@ -202,12 +202,14 @@ fn lost(loss: &Loss) -> String {
 
 /// Ends the run that made this backup. The dump is from the middle of it, so the restored history
 /// has it as running. What became of it is in the manifest: it is as old as that says, and lacks
-/// what that says. `is_whole` is what a restore has just seen of all its files.
+/// what that says. `is_whole` is what a restore has just seen of all its files. Without Vault's
+/// storage that is no proof: a trial would fail, and only this machine has the key.
 pub(super) async fn end_own_run(
     pool: &PgPool,
     manifest: &Manifest,
     is_whole: Option<bool>,
 ) -> anyhow::Result<()> {
+    let is_whole = is_whole.filter(|whole| !(*whole && manifest.without_vault));
     let lost = manifest.lost().len();
     let files = (lost > 0).then(|| format!("{lost} stored files were already missing or altered."));
     let vault = manifest.without_vault.then(|| {

@@ -97,6 +97,59 @@ test.describe("when a reset is refused", () => {
   });
 });
 
+test.describe("when an answer is late", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("a variable that somebody goes on changing stays open", async ({ owner }) => {
+    const settings = "/v2/admin/settings";
+    const held = [];
+    const wait = async (route) => {
+      await new Promise((go) => held.push(go));
+      await route.continue();
+    };
+    const release = async () => {
+      await expect.poll(() => held.length).toBe(1);
+      held.pop()();
+    };
+    await owner.context.route(`**${settings}`, wait);
+    try {
+      const page = await owner.open("/admin/variables");
+      await field(page, "Find a variable").fill("turn_ttl");
+      const change = view(page).getByRole("button", { name: "Change: TURN_TTL_SECONDS" });
+      const value = field(page, "New value of TURN_TTL_SECONDS");
+      const said = page.locator("body > .quiet");
+      await change.click();
+      await value.fill("3700");
+      await value.press("Enter");
+      await expect.poll(() => held.length).toBe(1);
+      await value.fill("3800");
+      await release();
+      await expect(said).toContainText("What you have changed since is still here.");
+      await expect(view(page).getByText(/^Set here .*: 3700$/)).toBeVisible();
+      await expect(value).toHaveValue("3800");
+      // The list was drawn again beside it.
+      await expect(value).toBeFocused();
+      await value.press("Enter");
+      await release();
+      await expect(value).toHaveCount(0);
+      await expect(view(page).getByText(/^Set here .*: 3800$/)).toBeVisible();
+
+      // The same for a reset.
+      await change.click();
+      await view(page).getByRole("button", { name: "Reset: TURN_TTL_SECONDS" }).click();
+      await expect.poll(() => held.length).toBe(1);
+      await value.fill("3900");
+      await release();
+      await expect(view(page).getByText(/^Set here/)).toHaveCount(0);
+      await expect(value).toHaveValue("3900");
+    } finally {
+      for (const go of held.splice(0)) go();
+      await owner.context.unroute(`**${settings}`, wait);
+      await owner.post(settings, { clear: ["TURN_TTL_SECONDS"] }).catch(() => null);
+    }
+  });
+});
+
 test("the server's own secrets are never shown", async ({ owner }) => {
   const page = await owner.open("/admin/variables");
   await field(page, "Find a variable").fill("encryption_key");

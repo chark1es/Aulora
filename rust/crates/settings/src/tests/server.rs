@@ -162,7 +162,8 @@ fn a_webhook_shows_its_whole_address_once() {
     app.workspace = fixtures::workspace(&[], &[channel]);
     app.welcome();
     app.belongs();
-    app.server.insert("webhooks.list", json!([]));
+    app.server
+        .insert("webhooks.list", json!({"items": [], "next": null}));
     // The right comes from the channel, and not from the workspace.
     app.open(&Page::Webhooks);
     assert_eq!(app.count("webhooks.list"), 1);
@@ -184,7 +185,8 @@ fn whoever_tries_again_without_an_answer_gets_one_webhook() {
     app.workspace = fixtures::workspace(&[], &[channel]);
     app.welcome();
     app.belongs();
-    app.server.insert("webhooks.list", json!([]));
+    app.server
+        .insert("webhooks.list", json!({"items": [], "next": null}));
     app.open(&Page::Webhooks);
     let make = |app: &mut App| {
         app.call(|settings, accounts, now| {
@@ -210,10 +212,24 @@ fn whoever_tries_again_without_an_answer_gets_one_webhook() {
 fn bot(deployed: Option<i64>) -> Value {
     json!({
         "id": "b1", "user": "bot-user", "name": "Weather", "description": null,
-        "language": "python", "enabled": true, "grants": "0", "channels": null,
+        "language": "python", "enabled": true, "grants": "0", "limitedTo": null,
         "tokenHint": null, "createdBy": "mira", "createdAt": START, "revision": 3,
         "deployed": deployed, "status": "running", "statusMessage": null, "statusAt": START,
     })
+}
+
+/// Whoever takes over what runs has to read all of it, and not what is different about it.
+#[test]
+fn the_revision_that_runs_stands_alone() {
+    let mut app = App::member(false, &[Permission::ManageBots]);
+    let runner = json!({"hosting": true, "online": true, "seenAt": START});
+    app.server.insert("bots.runner", runner);
+    app.server.insert("bots.list", json!([bot(Some(1))]));
+    app.open(&Page::Revision(id("b1"), 1));
+    assert!(app.settings.comparison(&id("b1"), 1).is_none());
+    has_code(&mut app, 1);
+    let found = app.settings.comparison(&id("b1"), 1).unwrap();
+    assert!(found.next.revision.revision == 1 && found.runs.is_none());
 }
 
 /// The server answers a question about the code of this revision.

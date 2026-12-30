@@ -8,7 +8,7 @@ use aulora_api::{
 use aulora_client_settings::words;
 use aulora_web_identity::{moment, with_proof};
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Show, TextField};
+use aulora_web_ui::{Show, TextField, empties};
 use aulora_web_workspace::asked::{Asked, Sure, button, fact, list, row};
 use leptos::{prelude::*, task::spawn_local};
 use serde::Serialize;
@@ -77,12 +77,13 @@ pub fn page(shell: Shell) -> AnyView {
         let typed = SetKey {
             key: key.get_untracked().trim().to_owned(),
         };
+        let empty = empties(key);
         problem.set(None);
         spawn_local(async move {
             let http = shell.http();
             match with_proof(|| http.call::<License>(path::KEY, &typed)).await {
                 Ok(_) => {
-                    key.try_set(String::new());
+                    empty();
                     shell.say("The key is saved.");
                     found.load();
                 }
@@ -138,6 +139,7 @@ pub fn page(shell: Shell) -> AnyView {
                 "Use this key"
             </button>
         </form>
+        {usage.trouble()}
         {months}
         <p class="hint">"Only the number of people is reported, and nobody's name."</p>
         {sure.dialog()}

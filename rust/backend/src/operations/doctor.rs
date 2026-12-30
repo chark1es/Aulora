@@ -28,7 +28,6 @@ use std::{
     time::Duration,
 };
 
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const FIRST_LOOK: Duration = Duration::from_secs(3);
 const NEXT_LOOK: Duration = Duration::from_secs(10);
 
@@ -110,7 +109,7 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
     findings.extend(summaries(state).await);
     findings.extend(accounts(state).await);
     findings.extend(bots(state).await);
-    findings.push(backups(state).await);
+    findings.extend(backups(state).await);
     findings.extend(old_database(state).await);
     findings
 }
@@ -946,82 +945,24 @@ async fn bots(state: &State) -> Option<Finding> {
     ))
 }
 
-async fn backups(state: &State) -> Finding {
-    type Last = (
-        i64,
-        bool,
-        Option<bool>,
-        Option<i64>,
-        Option<i64>,
-        Option<i64>,
-    );
-    let last = sqlx::query_as::<_, Last>(
-        "SELECT finished_at, one_disk, check_passed, kept_bytes, free_bytes, growing_bytes
-         FROM backup_runs
-         WHERE state IN ('succeeded', 'incomplete') ORDER BY finished_at DESC LIMIT 1",
-    )
-    .fetch_optional(state.pool())
-    .await;
-    let checked = sqlx::query_scalar::<_, Option<i64>>(
-        "SELECT max(checked_at) FROM backup_runs WHERE check_passed",
-    )
-    .fetch_one(state.pool())
-    .await;
-    let Ok(last) = last else {
-        return finding("backups", Level::Broken, "their history can't be read");
+/// The same judgement as in the administration, so that nobody hears two answers.
+async fn backups(state: &State) -> Vec<Finding> {
+    let looked = async {
+        let mut db = state.pool().acquire().await?;
+        administration::backup_checks(state.env(), &mut db, state.now()).await
     };
-    let Some((at, one_disk, passed, kept, free, growing)) = last else {
-        return finding(
-            "backups",
-            Level::Warning,
-            "there is none yet. Start the backup service, or run `aulora backup run`",
-        );
-    };
-    let days = (state.now() - at).max(0) / DAY_MS;
-    if days >= 2 {
-        return finding(
-            "backups",
-            Level::Broken,
-            format!("the last one is {days} days old. See the log of the backup service"),
-        );
-    }
-    if passed == Some(false) {
-        return finding(
-            "backups",
-            Level::Broken,
-            "the last one failed its trial restore. Run it again to see what is wrong",
-        );
-    }
-    // Unknown for one that a version before this made.
-    let space = kept.map(|kept| backup::space(kept, free, growing.unwrap_or(0)));
-    let (tight, room) = space.unwrap_or_default();
-    if tight {
-        return finding("backups", Level::Warning, room);
-    }
-    if one_disk {
-        return finding(
-            "backups",
-            Level::Warning,
-            format!(
-                "every copy is on the disk that also holds the data. Set BACKUP_S3_ENDPOINT_URL to \
-                 keep one somewhere else. {room}"
-            ),
-        );
-    }
-    match checked.ok().flatten() {
-        None => finding(
-            "backups",
-            Level::Warning,
-            "recent, but none was ever tried. Run a trial restore",
-        ),
-        Some(at) => {
-            let days = (state.now() - at).max(0) / DAY_MS;
-            finding(
-                "backups",
-                Level::Ok,
-                format!("recent, and the last good trial restore was {days} days ago. {room}"),
-            )
+    match looked.await {
+        Ok(checks) => {
+            let checks = checks.into_iter();
+            checks
+                .map(|check| finding("backups", check.level.into(), check.detail))
+                .collect()
         }
+        Err(_) => vec![finding(
+            "backups",
+            Level::Broken,
+            "their history can't be read",
+        )],
     }
 }
 
@@ -1062,6 +1003,47 @@ mod tests {
         let (level, why) = summaries.unwrap();
         assert_eq!(level, Level::Warning);
         assert!(why.contains("http://llm.home"), "{why}");
+        server.close().await;
+    }
+
+    /// Whoever only uses the command line would go on without a backup of everything.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_incomplete_backup_is_no_good_news_after_a_good_one() {
+        let Some(server) = server_with(modules(), |_| {}).await else {
+            return;
+        };
+        let look = async || {
+            let found = examine(&server.state, Effort::Regular { sign_in: false }).await;
+            let own = found.into_iter().filter(|found| found.what == "backups");
+            own.map(|found| (found.level, found.detail))
+                .collect::<Vec<_>>()
+        };
+        let now = server.now();
+        let run = async |id: &str, more: &str| {
+            let sql = format!(
+                "INSERT INTO backup_runs (id, trigger, state, requested_at, finished_at)
+                    VALUES ('{id}', 'scheduled', 'succeeded', {now}, {now});
+                 UPDATE backup_runs SET finished_at = finished_at - 1 WHERE id <> '{id}';
+                 UPDATE backup_runs SET {more} WHERE id = '{id}'"
+            );
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(server.state.pool())
+                .await
+                .unwrap();
+        };
+        run("tried", &format!("check_passed = true, checked_at = {now}")).await;
+        let found = look().await;
+        assert_eq!((found.len(), found[0].0), (1, Level::Ok), "{found:?}");
+        for (id, lacks, words) in [
+            ("vault", "without_vault = true", "Vault's storage"),
+            ("files", "state = 'incomplete', lost_files = 2", "lost 2"),
+        ] {
+            run(id, lacks).await;
+            let found = look().await;
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].0, Level::Broken, "{found:?}");
+            assert!(found[0].1.contains(words), "{found:?}");
+        }
         server.close().await;
     }
 

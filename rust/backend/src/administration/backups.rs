@@ -91,7 +91,7 @@ async fn newest(db: &mut PgConnection, states: &[&str]) -> Result<Option<Run>> {
 pub(super) async fn read(env: &Env, db: &mut PgConnection) -> Result<Facts> {
     let good = ["succeeded", "incomplete"];
     let (checked_at, ignored_since) = sqlx::query_as::<_, (Option<i64>, Option<i64>)>(
-        "SELECT max(checked_at) FILTER (WHERE check_passed),
+        "SELECT max(checked_at) FILTER (WHERE check_passed AND NOT without_vault),
             CASE WHEN NOT bool_or(state = 'running')
                 THEN min(requested_at) FILTER (WHERE state = 'requested') END
          FROM backup_runs",
@@ -146,6 +146,15 @@ impl Facts {
     fn nightly(&self) -> bool {
         self.allowed && !self.off
     }
+}
+
+/// What there is to say about backups now. The command line says the same as the overview.
+pub(crate) async fn checks(env: &Env, db: &mut PgConnection, now: i64) -> Result<Vec<Check>> {
+    let first_at = sqlx::query_scalar::<_, Option<i64>>("SELECT first_at FROM checkup")
+        .fetch_one(&mut *db)
+        .await?;
+    let facts = read(env, db).await?;
+    Ok(judge(&facts, first_at.unwrap_or(now), now))
 }
 
 pub(super) fn ago(ms: i64) -> String {

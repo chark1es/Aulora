@@ -10,7 +10,7 @@
 //! bot has to say so with [`let_in`] or [`shared`].
 use super::{changed, hosting, reach::Beyond};
 use crate::{
-    Ctx, Error, Result,
+    Ctx, Error, Result, State,
     access::{ENTERS, Permission, Permissions, audit},
     identity::end_for_bot,
     mail::{self, About, Letter},
@@ -461,13 +461,7 @@ async fn tell(ctx: &mut Ctx, bots: BTreeMap<Id, String>) -> Result<()> {
     .fetch_all(ctx.db())
     .await?;
     let (ids, names): (Vec<Id>, Vec<String>) = bots.into_iter().unzip();
-    let text = format!(
-        "These bots stopped working:\n\n{}\n\nWhoever made their token or deployed their code has \
-         left the workspace, or can't do or open everything any more that the bot does. Make a \
-         new token, or look at the code and deploy it again:\n\n{}/admin/bots",
-        names.join("\n"),
-        ctx.state.settings().origin
-    );
+    let text = letter(&ctx.state, &names);
     for email in emails {
         let letter = Letter::new(&email, "Bots of your workspace need you", &text);
         mail::notify(ctx, &letter.about(About::Bots(ids.clone()))).await?;
@@ -475,13 +469,31 @@ async fn tell(ctx: &mut Ctx, bots: BTreeMap<Id, String>) -> Result<()> {
     Ok(())
 }
 
-/// Whether one of these still waits for somebody.
-pub(crate) async fn wait(db: &mut PgConnection, bots: &[Id]) -> Result<bool> {
+fn letter(state: &State, names: &[String]) -> String {
+    format!(
+        "These bots stopped working:\n\n{}\n\nWhoever made their token or deployed their code has \
+         left the workspace, or can't do or open everything any more that the bot does. Make a \
+         new token, or look at the code and deploy it again:\n\n{}/admin/bots",
+        names.join("\n"),
+        state.settings().origin
+    )
+}
+
+/// What a letter about these bots has to say now: which of them still wait for somebody. Nothing if
+/// none does.
+pub(crate) async fn waiting(
+    state: &State,
+    db: &mut PgConnection,
+    bots: &[Id],
+) -> Result<Option<String>> {
     let bots: Vec<&str> = bots.iter().map(Id::as_str).collect();
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM bot_holders WHERE bot_id = ANY($1) AND lost_at IS NOT NULL)",
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM bots b WHERE id = ANY($1) AND deleted_at IS NULL
+            AND EXISTS (SELECT 1 FROM bot_holders h WHERE h.bot_id = b.id AND h.lost_at IS NOT NULL)
+         ORDER BY id",
     )
     .bind(bots)
-    .fetch_one(db)
-    .await?)
+    .fetch_all(db)
+    .await?;
+    Ok((!names.is_empty()).then(|| letter(state, &names)))
 }

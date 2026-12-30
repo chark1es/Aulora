@@ -17,7 +17,7 @@ pub(crate) use settings::{configured, fingerprint};
 use crate::{
     Address, Caller, Ctx, Error, Job, Module, Result, Run, State, access, http::Body, limit,
 };
-use about::Fate;
+use about::{Fate, Still};
 use aulora_api::identity::{ChangeMail, GetMailSettings, TestMail, path};
 use aulora_crypto::{Context, scope};
 use axum::{Json, Router, extract::State as Shared, routing::post};
@@ -141,13 +141,15 @@ impl Outgoing {
             .keys()
             .open_string(&context(&self.id), &self.sealed)
             .map_err(anyhow::Error::from)?;
-        let letter: Letter = serde_json::from_str(&text)?;
+        let mut letter: Letter = serde_json::from_str(&text)?;
         let config = {
             let mut db = state.pool().acquire().await?;
-            if let Some(about) = &self.about
-                && !about.counts(state, &mut db).await?
-            {
-                return Ok(Fate::Void);
+            if let Some(about) = &self.about {
+                match about.still(state, &mut db).await? {
+                    Still::Nothing => return Ok(Fate::Void),
+                    Still::AsWritten => {}
+                    Still::Now(words) => letter.text = words,
+                }
             }
             // Whoever waited for it has asked for another one, or gave up.
             if letter.ends_at.is_some_and(|at| at <= state.now()) {

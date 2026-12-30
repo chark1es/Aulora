@@ -10,7 +10,9 @@ use aulora_web_identity::act;
 use aulora_web_shell::{Place, Shell};
 use aulora_web_ui::{Dialog, Show, Text, TextField, empties};
 use aulora_web_workspace::{
-    asked::{Asked, NO_CHANCE, Once, Pick, Sure, button, list, origin, random, row},
+    asked::{
+        GOES_ON, NO_CHANCE, Once, Paged, Pick, Sure, Turn, button, closes, origin, random, row,
+    },
     places_with, workspace,
 };
 use leptos::{prelude::*, task::spawn_local};
@@ -18,7 +20,7 @@ use leptos::{prelude::*, task::spawn_local};
 #[derive(Clone, Copy)]
 struct Page {
     shell: Shell,
-    found: Asked<Vec<Webhook>>,
+    found: Paged<Webhook>,
     once: Once,
     sure: Sure,
     /// The channels where this person may have webhooks.
@@ -26,6 +28,7 @@ struct Page {
     /// The one that is being changed.
     changing: RwSignal<Option<Webhook>>,
     open: RwSignal<bool>,
+    turn: Turn,
     name: Text,
     channel: Pick,
     /// The channel that it had when they changed it.
@@ -110,11 +113,11 @@ impl Page {
         let own = self
             .changing
             .with(|own| own.as_ref().map(|own| own.id.clone()));
-        let now = self.found.with(|all| {
+        let now = self.found.items.with(|all| {
             let now = all.iter().find(|one| Some(&one.id) == own.as_ref());
             now.map(|now| (now.name.clone(), now.channel.to_string()))
         });
-        let Some((name, channel)) = now.flatten() else {
+        let Some((name, channel)) = now else {
             return;
         };
         self.name.follow(name);
@@ -151,9 +154,22 @@ impl Page {
                 channel,
             };
             self.moved.set(false);
+            let now = move || {
+                let name = self.name.value.try_get_untracked()?;
+                // Without its view, nobody reads what was chosen.
+                self.turn.now().map(|_| (name, self.channel.now()))
+            };
+            let (sent, begun) = (now(), self.turn.now().unwrap_or_default());
+            let close = closes(self.open, self.turn, now);
             spawn_local(async move {
-                if act(self.shell, &command).await.is_some() {
-                    self.open.try_set(false);
+                if act(self.shell, &command).await.is_some()
+                    && !close()
+                    && self.turn.is(begun)
+                    && let Some((name, channel)) = sent
+                {
+                    self.name.saved(name);
+                    self.seen.set(channel);
+                    self.shell.say(GOES_ON);
                 }
                 // No stream announces them. After a refusal it shows what the other one did.
                 self.found.load();
@@ -196,14 +212,16 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
             .collect::<Vec<_>>()
     });
     let places: Signal<Vec<(String, String)>> = places.into();
+    let open = RwSignal::new(false);
     let page = Page {
         shell,
-        found: Asked::new(shell, Webhooks {}).seen(place.visible),
+        found: Paged::new(shell, |before| Webhooks { before }).seen(place.visible),
         once: Once::for_page(),
         sure: Sure::for_page(),
         places,
         changing: RwSignal::new(None),
-        open: RwSignal::new(false),
+        open,
+        turn: Turn::of(open),
         name: Text::new(""),
         channel: Pick::new(places),
         seen: RwSignal::new(String::new()),
@@ -230,17 +248,8 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
             page.give(called, &id, &token);
         });
     };
-    let shown = move || {
-        let all = page.found.get()?;
-        if all.is_empty() {
-            return Some(view! { <p>"There are none yet."</p> }.into_any());
-        }
-        let rows = all.into_iter().map(|one| page.row(one)).collect();
-        Some(list("Those that you can change", rows))
-    };
     view! {
         <p>"A webhook is an address. What another program sends there is posted in a channel."</p>
-        {page.found.state()}
         <Show
             when=move || places.with(|places| !places.is_empty())
             fallback=|| view! { <p>"You can't have webhooks in any channel."</p> }
@@ -254,7 +263,10 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
                 </button>
             </form>
         </Show>
-        {shown}
+        <section aria-label="Those that you can change">
+            <h2>"Those that you can change"</h2>
+            {page.found.draw_with("There are none yet.", move |one| page.row(one))}
+        </section>
         {page.editor()}
         {page.once.dialog()}
         {page.sure.dialog()}

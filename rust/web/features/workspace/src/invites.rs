@@ -1,6 +1,6 @@
 //! Ways in for people who aren't here yet.
 use crate::{
-    asked::{NO_CHANCE, Once, Paged, Pick, button, options, origin, random, row},
+    asked::{Asked, NO_CHANCE, Once, Paged, Pick, button, options, origin, random, row},
     workspace,
 };
 use aulora_api::access::{
@@ -13,9 +13,9 @@ use aulora_client_settings::{
     words,
 };
 use aulora_web_identity::{moment, run};
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Place, Shell};
 use aulora_web_ui::{Show, TextField, empties};
-use leptos::{prelude::*, task::spawn_local};
+use leptos::prelude::*;
 
 const KINDS: &[(&str, &str)] = &[
     ("link", "Everyone with a link"),
@@ -171,7 +171,7 @@ fn form(shell: Shell, list: Paged<Invite>) -> AnyView {
     .into_any()
 }
 
-pub(crate) fn page(shell: Shell) -> AnyView {
+pub(crate) fn page(shell: Shell, place: Place) -> AnyView {
     let list = Paged::new(shell, |before| Invites { before }).follow("workspace", "invite");
     let shown = Pick::new(options(SHOWN));
     let wanted = Signal::derive(move || -> fn(&Invite) -> bool {
@@ -188,24 +188,16 @@ pub(crate) fn page(shell: Shell) -> AnyView {
             {shown.field("Which ones")}
             {list.draw_only("There are none like that here.", wanted, line)}
         </section>
-        <Addresses shell />
+        <Addresses shell visible=place.visible />
     }
     .into_any()
 }
 
-/// Addresses that can join without an invite.
+/// Addresses that can join without an invite. No stream announces them.
 #[component]
-fn Addresses(shell: Shell) -> impl IntoView {
-    let list = RwSignal::new(Vec::<AllowedAddress>::new());
+fn Addresses(shell: Shell, visible: Signal<bool>) -> impl IntoView {
+    let list = Asked::new(shell, Allowlist {}).seen(visible);
     let (pattern, note) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
-    let load = move || {
-        spawn_local(async move {
-            if let Ok(found) = shell.http().ask(&Allowlist {}).await {
-                list.try_set(found);
-            }
-        });
-    };
-    load();
     let add = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let command = AllowAddress {
@@ -213,11 +205,10 @@ fn Addresses(shell: Shell) -> impl IntoView {
             note: Some(note.get_untracked()).filter(|note| !note.trim().is_empty()),
         };
         let sent = [pattern, note].map(empties);
-        run(shell, command, move |_| {
+        list.then(command, move |_| {
             for empty in sent {
                 empty();
             }
-            load();
         });
     };
     let row = move |entry: AllowedAddress| {
@@ -233,20 +224,23 @@ fn Addresses(shell: Shell) -> impl IntoView {
                     class="button"
                     type="button"
                     aria-label=label
-                    on:click=move |_| {
-                        run(shell, DisallowAddress { entry: id.clone() }, move |()| load());
-                    }
+                    on:click=move |_| list.run(DisallowAddress { entry: id.clone() })
                 >
                     "Remove"
                 </button>
             </li>
         }
     };
+    let none = move || list.with(Vec::is_empty) == Some(true);
     view! {
         <section aria-labelledby="allowlist-title">
             <h2 id="allowlist-title">"Can join without an invite"</h2>
+            {list.state()}
+            <Show when=none>
+                <p>"Nobody."</p>
+            </Show>
             <ul role="list" class="rows">
-                {move || list.get().into_iter().map(row).collect_view()}
+                {move || list.get().unwrap_or_default().into_iter().map(row).collect_view()}
             </ul>
             <form class="inline" on:submit=add>
                 <TextField

@@ -50,7 +50,7 @@ pub(crate) use store::{
     require_owner, viewers_of, visible_channels,
 };
 pub(crate) use stream::superseded;
-pub(crate) use views::{browse, members as member_views};
+pub(crate) use views::{PAGE, browse, members as member_views, page, position};
 
 use crate::{Ctx, Error, Module, Result, new_id};
 use aulora_api::{Id, access as api};

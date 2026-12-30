@@ -18,7 +18,7 @@ use sqlx::PgConnection;
 use std::collections::HashMap;
 
 /// Rows on one page of a query.
-pub(super) const PAGE: i64 = 100;
+pub(crate) const PAGE: i64 = 100;
 /// Channels in a snapshot. With the longest names and topics they still fit
 /// in one frame.
 const CHANNELS: usize = 400;
@@ -28,12 +28,12 @@ pub(super) fn ids(ids: &[Id]) -> Vec<String> {
 }
 
 /// A cursor as two values for a row comparison.
-pub(super) fn position(cursor: Option<Cursor>) -> (Option<i64>, Option<String>) {
+pub(crate) fn position(cursor: Option<Cursor>) -> (Option<i64>, Option<String>) {
     cursor.map(|c| (c.at, c.id)).unzip()
 }
 
 /// Cuts off the row that was read to see whether there are more.
-pub(super) fn page<T>(mut items: Vec<T>, place: impl Fn(&T) -> (i64, String)) -> Page<T> {
+pub(crate) fn page<T>(mut items: Vec<T>, place: impl Fn(&T) -> (i64, String)) -> Page<T> {
     let more = items.len() > PAGE as usize;
     items.truncate(PAGE as usize);
     let next = items.last().filter(|_| more).map(|last| {

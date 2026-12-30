@@ -82,6 +82,12 @@ async fn ask<Q: Query>(server: &Fixture, user: &str, question: Q) -> Result<Q::O
     Ok(serde_json::from_value(output)?)
 }
 
+/// Those on the first page.
+async fn list(server: &Fixture, user: &str) -> Result<Vec<Webhook>> {
+    let page = ask(server, user, Webhooks { before: None }).await?;
+    Ok(page.items)
+}
+
 fn create(channel: &str, name: &str, token: &str) -> CreateWebhook {
     CreateWebhook {
         channel: id(channel),
@@ -142,7 +148,7 @@ async fn two_people_who_change_a_webhook_do_not_undo_each_other() {
         before_channel: Some(id(seen)),
     };
     let now = async || {
-        let one = ask(&server, "admin", Webhooks {}).await.unwrap().remove(0);
+        let one = list(&server, "admin").await.unwrap().remove(0);
         (one.name, one.channel.as_str().to_owned())
     };
     run(&server, "owner", rename("Builds", "CI")).await.unwrap();
@@ -204,12 +210,11 @@ async fn only_whoever_manages_a_channels_webhooks_can_touch_them() {
             assert_eq!(code(refused), expected, "{user}");
         }
     }
-    let list = async |user: &'static str| ask(&server, user, Webhooks {}).await;
-    assert_eq!(code(list("mira").await), Code::Denied);
-    let mine = list("admin").await.unwrap();
+    assert_eq!(code(list(&server, "mira").await), Code::Denied);
+    let mine = list(&server, "admin").await.unwrap();
     assert_eq!((mine.len(), mine[0].name.as_str()), (1, "CI"));
     assert_eq!(mine[0].user.as_str(), format!("webhook_{hook}"));
-    assert_eq!(list("owner").await.unwrap().len(), 2);
+    assert_eq!(list(&server, "owner").await.unwrap().len(), 2);
 
     for (channel, name, expected) in [
         ("voice", "x", Code::Invalid),
@@ -358,7 +363,7 @@ async fn an_address_works_until_it_is_changed_or_deleted() {
     assert_eq!(say(&server, &path, "two").await.0, 200);
     assert_eq!(history(&server, "general").await.len(), 1);
     assert_eq!(history(&server, "news").await.len(), 1);
-    let listed = ask(&server, "admin", Webhooks {}).await.unwrap().remove(0);
+    let listed = list(&server, "admin").await.unwrap().remove(0);
     assert_eq!(listed.name, "Builds");
     assert_eq!(listed.last_used_at, Some(server.now()));
 
@@ -510,7 +515,7 @@ async fn an_address_stops_with_whoever_made_it() {
         (hook, path)
     };
     let hook = async |id: &Id| {
-        let all = ask(&server, "owner", Webhooks {}).await.unwrap();
+        let all = list(&server, "owner").await.unwrap();
         all.into_iter().find(|one| one.id == *id).unwrap()
     };
     let (news, news_path) = make("admin", "news", "News").await;
@@ -553,5 +558,37 @@ async fn an_address_stops_with_whoever_made_it() {
     run(&server, "owner", renew).await.unwrap();
     assert_eq!(say(&server, &at(&general, &token), "x").await.0, 200);
     assert!(!hook(&general).await.lost);
+    server.close().await;
+}
+
+/// There can be ten in each of thousands of channels.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_of_webhooks_comes_in_pages() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    // Two of them at each time, so that a page ends between them.
+    sql(
+        &server,
+        "INSERT INTO users (id, created_at) SELECT 'webhook_' || md5(n::text), 1
+            FROM generate_series(1, 251) n;
+         INSERT INTO webhooks (id, user_id, channel_id, name, created_by, created_at)
+            SELECT md5(n::text), 'webhook_' || md5(n::text), 'general', repeat('n', 80), 'admin',
+                n / 2 FROM generate_series(1, 251) n",
+    )
+    .await;
+    let (mut found, mut before): (Vec<Webhook>, Option<Cursor>) = (vec![], None);
+    loop {
+        let page = ask(&server, "admin", Webhooks { before }).await.unwrap();
+        assert!(!page.items.is_empty() && page.items.len() <= 100);
+        found.extend(page.items);
+        before = page.next;
+        if before.is_none() {
+            break;
+        }
+    }
+    let ids: std::collections::BTreeSet<&Id> = found.iter().map(|one| &one.id).collect();
+    assert_eq!((ids.len(), found.len()), (251, 251));
+    assert!(found.is_sorted_by(|a, b| a.created_at >= b.created_at));
     server.close().await;
 }

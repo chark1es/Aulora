@@ -127,8 +127,9 @@ pub struct Bot {
     /// While it is off, no token of it works.
     pub enabled: bool,
     pub grants: Permissions,
-    /// `None` is every channel that the grants reach.
-    pub channels: Option<Vec<Id>>,
+    /// How many channels it is limited to. `None` is every channel that the grants reach.
+    /// [`GetGrants`] says which, because all of them for every bot wouldn't fit into one answer.
+    pub limited_to: Option<u32>,
     /// The last characters of the API token, if there is one.
     pub token_hint: Option<String>,
     pub created_by: Id,
@@ -137,6 +138,10 @@ pub struct Bot {
     pub revision: i64,
     /// What the server runs. `None` if the bot isn't hosted here.
     pub deployed: Option<i64>,
+    /// Whoever deployed it. It stops with them, unless somebody else deploys the same revision
+    /// before: then it goes on, and is theirs.
+    #[serde(default)]
+    pub deployed_by: Option<Id>,
     pub status: Status,
     pub status_message: Option<String>,
     pub status_at: i64,
@@ -479,6 +484,10 @@ pub struct Setting {
 
 requests! { Query:
     Bots("bots.list") -> Vec<Bot> {}
+    /// What one bot may do, and where.
+    GetGrants("bots.grants") -> Granted {
+        bot: Id,
+    }
     /// The newest first. The server keeps the last fifty and the deployed one.
     Revisions("bots.revisions") -> Vec<Revision> {
         bot: Id,

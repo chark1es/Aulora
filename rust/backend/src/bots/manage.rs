@@ -18,9 +18,9 @@ use crate::{
 use aulora_api::{
     Code, Id,
     bots::{
-        Author, BLOCKED, Bot, BotNames, Bots, CreateBot, DeleteBot, Deploy, Language, MAX_BOTS,
-        MAX_DESCRIPTION, MAX_NAME, RestartBot, RevokeToken, SetGrants, SetToken, SwitchBot,
-        TOKEN_PREFIX, Template, Undeploy, UpdateBot, is_secret,
+        Author, BLOCKED, Bot, BotNames, Bots, CreateBot, DeleteBot, Deploy, GetGrants, Granted,
+        Language, MAX_BOTS, MAX_DESCRIPTION, MAX_NAME, RestartBot, RevokeToken, SetGrants,
+        SetToken, SwitchBot, TOKEN_PREFIX, Template, Undeploy, UpdateBot, is_secret,
     },
 };
 use serde_json::json;
@@ -228,13 +228,14 @@ impl Handle for SetGrants {
         let actor = Actor::caller(ctx)?;
         let member = actor.changes(ctx).await?;
         let bot = store::lock(ctx.db(), &self.bot).await?;
+        let has = store::channels(ctx.db(), &bot).await?;
         if let Some(seen) = &self.before {
             check_seen(Some(&seen.grants), &bot.grants, &self.grants)?;
             // Everywhere, or in a list whose order says nothing.
             let set = |channels: &Option<Vec<Id>>| -> Option<BTreeSet<Id>> {
                 channels.as_ref().map(|all| all.iter().cloned().collect())
             };
-            let (now, wanted) = (set(&bot.channels), set(&self.channels));
+            let (now, wanted) = (set(&has), set(&self.channels));
             check_seen(Some(&set(&seen.channels)), &now, &wanted)?;
         }
         if !self.grants.both(BLOCKED).is_empty() {
@@ -248,7 +249,7 @@ impl Handle for SetGrants {
             let seen = visible_channels(ctx.db(), &actor.user, now).await?;
             let mut known: HashSet<Id> = seen.into_iter().map(|(channel, _)| channel).collect();
             // One that is already there can stay, also if the caller can't see it.
-            known.extend(bot.channels.iter().flatten().cloned());
+            known.extend(has.iter().flatten().cloned());
             if !channels.iter().all(|channel| known.contains(channel)) {
                 return Err(Error::not_found());
             }
@@ -469,6 +470,17 @@ impl Answer for Bots {
         managing(view).await?;
         let (user, now) = (view.caller.user.clone(), view.now);
         store::list(view.db(), &user, now).await
+    }
+}
+
+impl Answer for GetGrants {
+    async fn run(self, view: &mut View) -> Result<Granted> {
+        managing(view).await?;
+        let bot = store::find(view.db(), &self.bot).await?;
+        Ok(Granted {
+            grants: bot.grants,
+            channels: store::channels(view.db(), &bot).await?,
+        })
     }
 }
 

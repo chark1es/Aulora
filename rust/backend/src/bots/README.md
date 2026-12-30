@@ -46,6 +46,8 @@ Accounts that a program acts through. The wire types and addresses are in
   lose a right that the bot still has, in the workspace or in one channel, or a channel, a private board or a file that
   the bot still opens, but not in a timeout. A token that somebody else made goes on. Whoever manages bots reads it in the list, in `lost`, and gets
   a mail.
+- **Somebody else can take over what runs** by deploying the same revision (`deployed_by` says whose it is). The program
+  goes on without a restart, and from then on it is theirs. So whoever leaves can hand a bot over before.
 - **What others give to a bot later stops nothing,** such as a private channel, a board or a file that they let it
   into. That is noted in `beyond` and `above`, so that only a loss counts. `bots.set_grants` is refused if a holder
   would get further in a channel with the bot than by themselves. A right in `above`, which somebody gave the bot
@@ -65,6 +67,9 @@ Accounts that a program acts through. The wire types and addresses are in
   finds it empty, and also what the program said when it crashed. The program before may still send lines for some
   seconds, until the runner has stopped it. Everybody else who may read the log can find words there from
   conversations, private boards and files that they aren't in. The apps say so beside it.
+
+- **The list of bots only says how many channels each is limited to.** `bots.grants` has them for one bot. With all of
+  them for each bot, the list and its stream wouldn't fit into an answer, and nobody could take a right away any more.
 
 ## Which rights are compared in each channel
 

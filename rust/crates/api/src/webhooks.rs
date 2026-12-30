@@ -1,5 +1,9 @@
 //! Incoming webhooks: an address with a secret that posts texts into a channel.
-use crate::{Command, Id, Query, bots::Author};
+use crate::{
+    Command, Id, Query,
+    access::{Cursor, Page},
+    bots::Author,
+};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_PER_CHANNEL: usize = 10;
@@ -74,7 +78,10 @@ requests! { Command:
 
 requests! { Query:
     /// Those that the caller may manage, newest first.
-    Webhooks("webhooks.list") -> Vec<Webhook> {}
+    Webhooks("webhooks.list") -> Page<Webhook> {
+        #[serde(default)]
+        before: Option<Cursor>,
+    }
     /// What up to [`MAX_LOOKUP`](crate::people::MAX_LOOKUP) webhooks are called, by the accounts
     /// that they post with. Any member may ask, to label messages. Only those of the channels
     /// that they see, also deleted ones.

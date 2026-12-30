@@ -80,11 +80,11 @@ impl Page {
                     let own = bots.iter().filter(|bot| own.contains(&bot.id));
                     own.map(|bot| bot.name.clone()).collect::<Vec<_>>()
                 });
-                let names = names.unwrap_or_default();
-                if names.is_empty() {
-                    "bots that aren't here any more".into()
-                } else {
-                    names.join(", ")
+                match names {
+                    // Nobody knows yet, or could be asked.
+                    None => "some bots".into(),
+                    Some(names) if names.is_empty() => "bots that aren't here any more".into(),
+                    Some(names) => names.join(", "),
                 }
             },
         );
@@ -142,6 +142,7 @@ impl Page {
                     on_change=Callback::new(move |on: bool| self.only.set((!on).then(BTreeSet::new)))
                 />
                 <Show when=move || !every.get()>
+                    {self.bots.state()}
                     {move || self.bots.get().map(|bots| bots.into_iter().map(one).collect_view())}
                     <p class="hint">"With such a token nobody can make another bot."</p>
                 </Show>

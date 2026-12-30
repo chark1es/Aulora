@@ -101,6 +101,33 @@ async fn whoever_goes_takes_no_bot_along() {
     server.close().await;
 }
 
+/// Whoever goes can hand a bot over before, and it doesn't stop for a moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn somebody_else_takes_over_what_runs() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    manager(&server, "nora").await;
+    let bot = talking(&server, "Helper").await;
+    let deploy = |revision| Deploy {
+        bot: bot.id.clone(),
+        revision,
+    };
+    let runs = async || runner(&server, "GET", "desired", None).await.1;
+    assert_eq!(look(&server, &bot.id).await.deployed_by, None);
+    run(&server, "nora", deploy(1)).await.unwrap();
+    assert_eq!(look(&server, &bot.id).await.deployed_by, Some(id("nora")));
+    let before = runs().await;
+    run(&server, "admin", deploy(1)).await.unwrap();
+    assert_eq!(look(&server, &bot.id).await.deployed_by, Some(id("admin")));
+    run(&server, "owner", Kick { user: id("nora") })
+        .await
+        .unwrap();
+    assert_eq!(runs().await, before);
+    assert!(look(&server, &bot.id).await.lost.is_empty());
+    server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn whoever_loses_a_channel_loses_the_bot_that_reads_it() {
     let Some(server) = workspace().await else {

@@ -75,6 +75,7 @@ fn link(bot: &Bot) -> AnyView {
 
 pub fn page(shell: Shell) -> AnyView {
     let found = Asked::new(shell, Bots {}).follow(STREAM, &["bot"]);
+    let runs = runner(shell);
     let (name, about) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
     let written = Pick::new(options(LANGUAGES));
     let start = Pick::new(options(&[
@@ -92,7 +93,13 @@ pub fn page(shell: Shell) -> AnyView {
                 _ => Template::Hello,
             },
         };
+        let written = move || (name.try_get_untracked(), about.try_get_untracked());
+        let sent = written();
         found.then(command, move |id| {
+            if written() != sent {
+                // They write about the next one already.
+                return shell.say("The bot is made. What you have written since is still here.");
+            }
             name.try_set(String::new());
             about.try_set(String::new());
             shell.go(&Route::Bot(id));
@@ -119,7 +126,8 @@ pub fn page(shell: Shell) -> AnyView {
             <a href="/admin/bot-tokens">"Tokens for AI clients"</a>
         </p>
         {found.state()}
-        {warning(runner(shell))}
+        {runs.trouble()}
+        {warning(runs)}
         {shown}
         <form on:submit=make>
             <h2>"New bot"</h2>
