@@ -53,6 +53,9 @@ impl std::error::Error for Unfinished {}
 pub struct Options {
     /// From `--set` and `--answers`. They win over what `.env` says.
     pub answers: EnvFile,
+    /// The names that the file of `--answers` leaves empty. That is a question left open, and
+    /// `--set NAME=` is the answer that there shall be nothing.
+    pub open: Vec<String>,
     /// Never ask. Fail if something is missing.
     pub unattended: bool,
     pub dry_run: bool,
@@ -576,14 +579,16 @@ impl Installer<'_> {
     }
 
     /// Takes over what was answered. Somebody repairs an installation with the answers that made
-    /// it, and by then it has its keys. So an empty one takes away nothing that was made up here
-    /// or that opens the stored data, and none puts another root key in the place of that one.
+    /// it, and by then `.env` has more than those. So what the file leaves open changes nothing.
+    /// No empty answer takes away a secret, because that can be in no other place, and none puts
+    /// another root key in the place of the one that opens the stored data.
     fn answer(&self, env: &mut EnvFile, old: &EnvFile, name: &str) -> anyhow::Result<()> {
         let setting = settings::find(name);
         let setting = setting.with_context(|| format!("there is no setting called {name}"))?;
         let Some(value) = self.options.answers.exact(name) else {
-            let is_key = setting.group == settings::ENCRYPTION;
-            let stays = is_key || setting.default.starts_with(settings::MADE);
+            let is_open = self.options.open.iter().any(|open| open == name);
+            let is_key = setting.secret || setting.group == settings::ENCRYPTION;
+            let stays = is_open || is_key || setting.default.starts_with(settings::MADE);
             if !stays || old.get(name).is_none() {
                 env.set(name, "");
             }
@@ -1210,6 +1215,60 @@ mod tests {
             ("VAULT_TOKEN", ""),
         ]);
         run(&fake, &place.0, &empty).unwrap();
+        assert_eq!(place.0.load().unwrap(), env);
+    }
+
+    #[test]
+    fn an_empty_answer_takes_away_no_secret_and_an_open_one_nothing() {
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::create();
+        let mut old = EnvFile::default();
+        for setting in settings::SETTINGS {
+            old.set(setting.name, "here");
+        }
+        let after = |options: &Options| {
+            let installer = Installer {
+                machine: &fake,
+                folder: &place.0,
+                options,
+            };
+            let mut env = old.clone();
+            for name in options.answers.names() {
+                installer.answer(&mut env, &old, name).unwrap();
+            }
+            env
+        };
+        let mut options = Options::default();
+        for setting in settings::SETTINGS {
+            options.answers.set(setting.name, "");
+        }
+        let env = after(&options);
+        for setting in settings::SETTINGS.iter().filter(|setting| setting.secret) {
+            assert_eq!(env.get(setting.name), Some("here"), "{}", setting.name);
+        }
+        // This is how somebody turns a thing off.
+        for name in ["SMTP_USER", "COMPOSE_PROFILES", "LIVEKIT_API_URL"] {
+            assert_eq!(env.get(name), None, "{name}");
+        }
+        // The same from a file.
+        options.open = options.answers.names().map(str::to_owned).collect();
+        assert_eq!(after(&options), old);
+    }
+
+    #[test]
+    fn the_mail_account_from_env_survives_the_first_answers() {
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::create();
+        let account = [("SMTP_USER", ""), ("SMTP_PASSWORD", "")];
+        let mut first = answers(&account);
+        first.open = account.map(|(name, _)| name.to_owned()).to_vec();
+        run(&fake, &place.0, &first).unwrap();
+        // As the installer says when the relay refuses.
+        let mut env = place.0.load().unwrap();
+        env.set("SMTP_USER", "me");
+        env.set("SMTP_PASSWORD", "hunter2");
+        env.save(&place.0.env()).unwrap();
+        run(&fake, &place.0, &first).unwrap();
         assert_eq!(place.0.load().unwrap(), env);
     }
 

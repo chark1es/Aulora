@@ -17,7 +17,8 @@ in the app. It makes up every other password and key. It ends with a test mail, 
 can join (exit code 3). A restored copy and a rehearsal send nothing on purpose: there it skips the
 letter and says what comes next. Run it again to repair an installation or finish the setup: it keeps the
 settings and the version that are there, and takes `compose.yaml` from that version's image. The same answers do no harm
-then: an empty one never replaces a password or key that is there, and another root key is refused.
+then: a line of the file that is empty changes nothing, and another root key is refused. `--set NAME=` empties a setting,
+but never a secret. Remove those from `.env` by hand.
 [SETTINGS.md](SETTINGS.md) lists every setting.
 
 Every value arrives as it was given, also with `$`, `#`, quotes and spaces. In a file for `--answers`, put
@@ -285,10 +286,12 @@ auloractl go-live
   goes on without them, for good: their versions then say that they are lost, and older ones can be
   brought back. The same goes for `--undo` and for `auloractl rollback --restore-backup`. Both read every file whole,
   so with many files they take a while. `--undo` also stops if a root key isn't here that the old database needs.
+  `--force` goes on without an older key. Without the active one it doesn't, because then no server would start.
 - **Over a file that is there, a restore writes only what its database knows as the right one.** Others stay as they
   are, because the replaced database may need them, and the report says how many.
 - **The backup of another server** needs `--force`, because its data would take the place of yours. So does any backup
-  if the data that is here can't be read, because then nobody can tell whose it is.
+  if the data that is here can't be read, because then nobody can tell whose it is, and one from before its server had
+  an owner.
 - **A storage limit counts right after a restore.** Files from after the backup take up space without
   belonging to anyone, so they count as deleted ones. If those are more than the limit, nobody can upload
   until `--forget`, or until an owner raises the limit.
