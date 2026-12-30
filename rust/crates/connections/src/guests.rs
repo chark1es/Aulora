@@ -3,7 +3,7 @@
 
 use aulora_account::{Accounts, Now, is_unclear};
 use aulora_api::{
-    Failure, Id,
+    Code, Failure, Id,
     guests::{
         AdmitGuest, CreateGuestLink, DenyGuest, GetLobby, GuestLink, GuestLinks, Lobby,
         LobbyChange, RemoveGuest, RevokeGuestLink,
@@ -22,6 +22,8 @@ use crate::{
 const NO_CHANCE: &str = "This device can’t make a safe link right now. Try again.";
 /// How long a code stands for the same wish. Less than [`Accounts::change`] remembers it.
 const SAME: u64 = 30 * 60 * 1000;
+/// How long a question rests that a busy server left open.
+const AGAIN: i64 = 5_000;
 
 /// What a link leads to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +54,9 @@ pub struct Guests {
     looks: Vec<(u64, Id)>,
     /// Calls of which the server has said whether this person answers for their guests.
     known: Vec<Id>,
+    /// Calls whose question got no answer, and when to ask again.
+    unanswered: Vec<Id>,
+    again_at: Option<i64>,
     links: Option<(Hosted, Loaded<Vec<GuestLink>>)>,
     /// The link that is on its way to the server.
     making: Option<(Id, Hosted, Secret)>,
@@ -109,13 +114,29 @@ impl Guests {
 
     /// After a break, anything can be different.
     pub(crate) fn again(&mut self, ctx: &mut Ctx<'_>) {
-        self.looks.clear();
+        let looks = self.looks.drain(..);
+        self.unanswered.extend(looks.map(|(_, call)| call));
+        self.look_again(ctx);
         for call in std::mem::take(&mut self.known) {
             self.look(ctx, &call);
         }
         let shown = self.links.as_ref().map(|(hosted, _)| hosted.clone());
         if let Some(hosted) = shown {
             self.open(ctx, &hosted);
+        }
+    }
+
+    fn look_again(&mut self, ctx: &mut Ctx<'_>) {
+        self.again_at = None;
+        for call in std::mem::take(&mut self.unanswered) {
+            self.look(ctx, &call);
+        }
+    }
+
+    /// Only with a connection. The next one asks by itself.
+    pub(crate) fn tick(&mut self, ctx: &mut Ctx<'_>) {
+        if self.again_at.is_some_and(|at| at <= ctx.server) {
+            self.look_again(ctx);
         }
     }
 
@@ -138,6 +159,7 @@ impl Guests {
     /// call, so it counts as a call that nobody has asked about.
     fn lose(&mut self, ctx: &mut Ctx<'_>, call: Id) {
         self.known.retain(|known| *known != call);
+        self.unanswered.retain(|own| *own != call);
         let asked = self.looks.len();
         self.looks.retain(|(_, own)| *own != call);
         // The answer that is on its way can be older than this.
@@ -271,19 +293,30 @@ impl Guests {
             return false;
         };
         let (_, call) = self.looks.remove(at);
-        // An event that came meanwhile has all of it, and is newer. A failure says nothing, and
-        // the next connection asks again.
-        if !self.known.contains(&call)
-            && let Ok(lobby) = parse::<Option<Lobby>>(answer)
-        {
-            self.set(call, lobby);
-            ctx.changed(Part::Guests);
+        // An event that came meanwhile has all of it, and is newer.
+        if self.known.contains(&call) {
+            return true;
+        }
+        match parse::<Option<Lobby>>(answer) {
+            Ok(lobby) => {
+                self.set(call, lobby);
+                ctx.changed(Part::Guests);
+            }
+            // The stream says only what changes, so somebody who waits already would go unseen.
+            Err(failure) if matches!(failure.code, Code::Unavailable | Code::RateLimited) => {
+                let after = failure.retry_after_ms.and_then(|ms| i64::try_from(ms).ok());
+                let at = ctx.server + after.unwrap_or(0).max(AGAIN);
+                self.again_at = Some(self.again_at.map_or(at, |set| set.min(at)));
+                self.unanswered.push(call);
+            }
+            Err(_) => {}
         }
         true
     }
 
-    pub(crate) fn wake(&self, server: i64) -> Option<i64> {
-        self.lobbies.wake(server)
+    pub(crate) fn wake(&self, server: i64, online: bool) -> Option<i64> {
+        let again = self.again_at.filter(|_| online);
+        self.lobbies.wake(server).into_iter().chain(again).min()
     }
 }
 

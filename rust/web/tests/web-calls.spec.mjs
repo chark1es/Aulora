@@ -148,6 +148,58 @@ test("a planned meeting is joined from its page, whether the part for calls is t
   await expect.poll(() => hall.sent("meetings.join")).toHaveLength(2);
 });
 
+test("a host sees who waits at the door although the server was busy at first", async ({
+  page,
+  server,
+}) => {
+  const hall = new Hall(server);
+  await hall.opens({
+    sections: [["meetings", "available"]],
+    addons: ["scheduledCalls", "guestCalls"],
+    voiceEnabled: true,
+  });
+  await has(hall);
+  const now = Date.now();
+  const meeting = {
+    id: "m1",
+    title: "Trail review",
+    description: "",
+    startsAt: now - 60_000,
+    durationMinutes: 30,
+    leadMinutes: 5,
+    opensAt: now - 360_000,
+    endsAt: now + 1_740_000,
+    channel: null,
+    inviteOnly: true,
+    people: [],
+    roles: [],
+    createdBy: "eli",
+    status: "open",
+    locked: false,
+    call: "c1",
+    invited: true,
+    hosts: true,
+    early: true,
+    copied: false,
+  };
+  await hall.stream("meetings", { meetings: [meeting], own: [], waiting: [] });
+  await hall.busy("guests.lobby");
+  await start(page, "/meetings/m1");
+  await expect.poll(() => hall.questions("guests.lobby")).toBeGreaterThan(0);
+  const ada = {
+    guest: "g1",
+    linkBy: null,
+    name: "Ada",
+    affiliation: null,
+    requestedAt: now,
+    admittedAt: null,
+    expiresAt: now + 600_000,
+  };
+  // They knocked before this page was there, so no event says it.
+  await hall.answer("guests.lobby", { pending: [ada], admitted: [] });
+  await expect(button(page, "Let in Ada")).toBeVisible({ timeout: 15_000 });
+});
+
 test("sound and camera have a place in the settings, also before any call", async ({ page, server }) => {
   const hall = new Hall(server);
   await hall.opens({ channels: [channel("porch", "Porch")], voiceEnabled: true });

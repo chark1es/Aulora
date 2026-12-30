@@ -3,7 +3,7 @@
 //! in wherever they are in the client.
 use crate::{Known, Running, has, plan::NewMeeting, root};
 use aulora_api::{
-    Command, Id,
+    Code, Command, Id,
     access::Addon,
     guests::{GetLobby, LobbyChange},
     meetings::{AskToJoin, Asked, Meeting, StopAsking},
@@ -18,13 +18,15 @@ use aulora_client_connections::{
 use aulora_web_calls::join_meeting;
 use aulora_web_client::{StreamUpdate, Subscription};
 use aulora_web_identity::act;
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Shell, pause};
 use leptos::{prelude::*, task::spawn_local};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{cell::Cell, collections::BTreeMap, time::Duration};
 
 const TICK: Duration = Duration::from_secs(1);
+/// How long a question rests that a busy server left open.
+const AGAIN: Duration = Duration::from_secs(5);
 
 /// What the form begins with. The form itself is loaded when it is opened.
 #[derive(Clone, PartialEq)]
@@ -373,19 +375,28 @@ impl Book {
     }
 
     /// Asks who the guests of a call are. For someone who doesn't answer for them,
-    /// there is no answer.
+    /// there is no answer. The stream says only what changes, so a busy server is asked until
+    /// it says who waits already.
     pub fn ask_for_guests(self, call: Id) {
         let round = self.round.get_value();
         spawn_local(async move {
             loop {
                 let news = self.news.get_value();
                 let question = GetLobby { call: call.clone() };
-                let Ok(lobby) = self.shell.http().ask(&question).await else {
-                    return;
-                };
+                let answer = self.shell.http().ask(&question).await;
                 if self.round.get_value() != round {
                     return;
                 }
+                let lobby = match answer {
+                    Ok(lobby) => lobby,
+                    Err(failure)
+                        if matches!(failure.code, Code::Unavailable | Code::RateLimited) =>
+                    {
+                        pause(AGAIN).await;
+                        continue;
+                    }
+                    Err(_) => return,
+                };
                 // An event that came meanwhile can be newer than this answer.
                 if self.news.get_value() == news {
                     self.lobbies.update(|all| all.set(call, lobby));

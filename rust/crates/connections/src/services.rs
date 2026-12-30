@@ -279,7 +279,7 @@ impl Services {
             self.links.wake(server),
             self.agenda.wake(server),
             self.meetings.wake(server),
-            self.guests.wake(server),
+            self.guests.wake(server, self.online),
             self.transcripts.wake(server),
             self.letters.wake().filter(|_| self.online),
             self.reread,
@@ -744,6 +744,7 @@ impl Services {
             this.transcripts.tick(ctx);
             if this.online {
                 this.letters.tick(ctx);
+                this.guests.tick(ctx);
             }
             if this.reread.is_some_and(|at| at <= ctx.server) {
                 this.read_again(ctx);
