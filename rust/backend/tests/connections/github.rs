@@ -342,6 +342,53 @@ async fn the_queue_has_what_waits_for_each_person() {
     world.server.close().await;
 }
 
+/// GitHub gives a hundred at a time. Here it gives one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_queue_is_read_to_its_end() {
+    let Some((world, mira, _)) = world().await else {
+        return;
+    };
+    let hers = json!([{"id": 1, "login": "mira"}]);
+    {
+        let mut octo = world.net.octo.lock().unwrap();
+        for number in 31..34 {
+            octo.open("octo/app", number, true, 2, "Another change");
+            octo.change("octo/app", number, "requested_reviewers", hers.clone());
+        }
+        octo.page = Some(1);
+    }
+    world.advance(15 * MINUTE);
+    world.drain().await;
+    let entries = "github_queue WHERE reason = 'review'";
+    assert_eq!(world.count(entries).await, 3);
+    let ids = async || -> Vec<String> {
+        let sql = "SELECT id FROM github_queue ORDER BY id";
+        let all = sqlx::query_scalar(sql).fetch_all(world.server.state.pool());
+        all.await.unwrap()
+    };
+    let before = ids().await;
+    // One more comes in front, and the others keep their names, so nobody hears of them again.
+    {
+        let mut octo = world.net.octo.lock().unwrap();
+        octo.open("octo/app", 30, true, 2, "The first");
+        octo.change("octo/app", 30, "requested_reviewers", hers);
+    }
+    world.command(&mira, &RefreshQueue {}).await.ok();
+    world.drain().await;
+    let after = ids().await;
+    assert_eq!(after.len(), 4);
+    assert!(before.iter().all(|id| after.contains(id)));
+    // One that is over goes, because all of them were read.
+    {
+        let mut octo = world.net.octo.lock().unwrap();
+        octo.change("octo/app", 33, "requested_reviewers", json!([]));
+    }
+    world.command(&mira, &RefreshQueue {}).await.ok();
+    world.drain().await;
+    assert_eq!(world.count(entries).await, 3);
+    world.server.close().await;
+}
+
 pub struct Hook<'a> {
     pub event: &'a str,
     pub delivery: &'a str,

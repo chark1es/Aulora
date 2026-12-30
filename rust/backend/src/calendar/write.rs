@@ -4,6 +4,7 @@
 use super::{
     deliver, own,
     respond::{self, Reply},
+    seen::split_mark,
     series::{self, Ask, Plan, Planned},
     sync,
     view::editable,
@@ -173,7 +174,7 @@ pub(super) struct Found {
     pub zone: String,
 }
 
-type FoundRow = (Option<String>, Option<i64>, String, String, String);
+type FoundRow = (Option<String>, Option<i64>, String, String, String, bool);
 
 /// The event has to be one that this person `may` change, as they saw it.
 pub(super) async fn current(
@@ -186,7 +187,9 @@ pub(super) async fn current(
     let own = may_write(ctx, calendar).await?;
     let state = ctx.state.clone();
     let row = sqlx::query_as::<_, FoundRow>(
-        "SELECT e.series_id, e.original_at, e.version, e.details, c.time_zone
+        "SELECT e.series_id, e.original_at, e.version, e.details, c.time_zone,
+            EXISTS (SELECT 1 FROM calendar_meetings m WHERE m.calendar_id = e.calendar_id
+                AND m.event_id IN (e.external_id, e.series_id))
          FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id
          WHERE e.calendar_id = $1 AND e.external_id = $2 AND NOT e.cancelled",
     )
@@ -194,17 +197,17 @@ pub(super) async fn current(
     .bind(event)
     .fetch_optional(ctx.db())
     .await?;
-    let (series, original_at, now, details, zone) = row.ok_or_else(Error::not_found)?;
+    let (series, original_at, now, details, zone, is_copy) = row.ok_or_else(Error::not_found)?;
     let stored = sync::opened(&state, calendar.as_str(), event, &details)?;
     if !may(own.role, &stored) {
         return Err(Error::denied());
     }
-    if stored.meeting.is_some() {
+    if is_copy && stored.meeting.is_some() {
         return Err(Error::invalid(
             "This is a copy of an Aulora meeting. Change the meeting instead.",
         ));
     }
-    if now != version {
+    if now != split_mark(version).0 {
         return Err(Error::conflict(
             "The event has changed meanwhile. Look at it again.",
         ));
@@ -225,6 +228,7 @@ impl Handle for Update {
             event: &self.event,
             version: &self.version,
             series: self.series_version.as_deref(),
+            singles: None,
             reach: self.reach,
             at: self.at.as_ref(),
             draft: Some(&self.draft),
@@ -240,6 +244,7 @@ impl Handle for Delete {
             event: &self.event,
             version: &self.version,
             series: self.series_version.as_deref(),
+            singles: None,
             reach: self.reach,
             at: self.at.as_ref(),
             draft: None,
@@ -249,7 +254,12 @@ impl Handle for Delete {
 }
 
 /// Changes or deletes an event, one time of a series, or more of them.
-async fn change_one(ctx: &mut Ctx, ask: Ask<'_>, notify: bool) -> Result<Write> {
+async fn change_one(ctx: &mut Ctx, mut ask: Ask<'_>, notify: bool) -> Result<Write> {
+    let (version, own) = split_mark(ask.version);
+    let series = ask.series.map(split_mark);
+    ask.version = version;
+    ask.series = series.map(|(version, _)| version);
+    ask.singles = own.or(series.and_then(|(_, mark)| mark));
     let found = current(ctx, ask.calendar, ask.event, ask.version, editable).await?;
     let planned = series::plan(ctx, &ask, &found).await?;
     let (event, kind, version, content) = match planned {

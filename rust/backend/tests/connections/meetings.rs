@@ -7,6 +7,7 @@ use super::{
 use aulora_api::{
     Command, Id,
     access::RemoveChannelMember,
+    calendar::{Delete, EventList, Events, Reach},
     connections::{Access, Service},
     meetings::{CancelMeeting, CopyMeeting, CreateMeeting, GetMeeting, Meeting, UpdateMeeting},
 };
@@ -406,6 +407,32 @@ async fn a_copy_that_someone_has_built_on_keeps_its_times_and_stays() {
     assert_eq!(world.there(&filed.1)["attachments"], files);
     assert_eq!(world.there(&colored.1)["status"], "cancelled");
     assert_eq!(world.count("calendar_meetings").await, 0);
+    // They have no meeting any more, so they are Mira's to change here too.
+    let range = Events {
+        from: world.server.now(),
+        to: world.server.now() + 30 * 24 * HOUR,
+    };
+    let list: EventList = world.query(&mira, &range).await.read();
+    let kept: Vec<_> = list
+        .events
+        .iter()
+        .filter(|one| [&weekly.1, &invited.1, &filed.1].contains(&&one.event))
+        .collect();
+    assert!(kept.len() >= 3, "{kept:?}");
+    assert!(kept.iter().all(|one| one.meeting.is_none() && one.editable));
+    let own = kept.iter().find(|one| one.event == filed.1).unwrap();
+    let delete = Delete {
+        calendar: own.calendar.clone(),
+        event: own.event.clone(),
+        version: own.version.clone(),
+        series_version: None,
+        notify: false,
+        reach: Reach::One,
+        at: None,
+    };
+    world.command(&mira, &delete).await.ok();
+    world.drain().await;
+    assert_eq!(world.there(&filed.1)["status"], "cancelled");
     world.server.close().await;
 }
 

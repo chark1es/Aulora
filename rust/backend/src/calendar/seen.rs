@@ -1,10 +1,12 @@
 //! What a change was planned on. A change only touches what is still like this at Google, or
 //! already as somebody wanted it. Between the plan and its delivery anybody can change it there.
 use super::wire::{Stored, same_time};
+use crate::Result;
 use aulora_api::calendar::When;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use sqlx::PgConnection;
+use std::collections::{BTreeSet, HashMap};
 
 /// Names the change that was made last, in the private properties of an event. So a change whose
 /// answer got lost isn't mistaken for the same one by somebody else.
@@ -17,6 +19,49 @@ pub(super) fn sign(value: &mut Value, write: &str) {
 
 pub(super) fn is_signed(event: &Value, write: &str) -> bool {
     event["extendedProperties"]["private"][WRITE] == write
+}
+
+/// The mark of a series without any single changes.
+const NONE: &str = "00000000000000000000000000000000";
+
+/// Names all single changes of each series at once, by its calendar and its ID. The version of a
+/// series says nothing about them, and Google sets them back with it. So whoever sees a series sees
+/// this too, and sends it back with a change.
+pub(super) async fn marks(
+    db: &mut PgConnection,
+    calendars: &[String],
+    series: &[String],
+) -> Result<HashMap<(String, String), String>> {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT calendar_id, series_id, md5(string_agg(external_id || ' ' || version || ' '
+                || cancelled, ',' ORDER BY external_id))
+         FROM calendar_events WHERE calendar_id = ANY($1) AND series_id = ANY($2)
+         GROUP BY calendar_id, series_id",
+    )
+    .bind(calendars)
+    .bind(series)
+    .fetch_all(db)
+    .await?;
+    let rows = rows.into_iter();
+    Ok(rows
+        .map(|(calendar, series, mark)| ((calendar, series), mark))
+        .collect())
+}
+
+/// The version of a series as clients have it: Google's, and the mark of its single changes.
+pub(super) fn with_mark(version: &str, mark: Option<&String>) -> String {
+    format!("{version}~{}", mark.map_or(NONE, String::as_str))
+}
+
+/// Takes the two apart again. Without a mark it is all Google's.
+pub(super) fn split_mark(version: &str) -> (&str, Option<&str>) {
+    let parts = version.rsplit_once('~');
+    let is_mark =
+        |mark: &str| mark.len() == NONE.len() && mark.bytes().all(|b| b.is_ascii_hexdigit());
+    match parts.filter(|(_, mark)| is_mark(mark)) {
+        Some((own, mark)) => (own, Some(mark)),
+        None => (version, None),
+    }
 }
 
 /// What people can lose if it is written over.
@@ -142,6 +187,18 @@ mod tests {
             &[],
         ] {
             assert!(!same_lines(&ours, &lines(other)), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_version_and_its_mark_come_apart_as_they_were() {
+        let mark = "0123456789abcdef0123456789abcdef".to_owned();
+        let both = with_mark("\"123~4\"", Some(&mark));
+        assert_eq!(split_mark(&both), ("\"123~4\"", Some(mark.as_str())));
+        assert_eq!(split_mark(&with_mark("v", None)), ("v", Some(NONE)));
+        // Google's own can look like anything.
+        for own in ["", "\"123~4\"", "v~abc", "~"] {
+            assert_eq!(split_mark(own), (own, None));
         }
     }
 
