@@ -52,8 +52,14 @@ pub(crate) fn SessionList(shell: Shell) -> impl IntoView {
     // Each change asks again, and an answer to an older question comes too late.
     let round = StoredValue::new(0_u32);
     let load = move || {
-        round.update_value(|round| *round += 1);
-        let own = round.get_value();
+        let next = |round: &mut u32| {
+            *round += 1;
+            *round
+        };
+        // A command can have its answer after this view is gone.
+        let Some(own) = round.try_update_value(next) else {
+            return;
+        };
         spawn_local(async move {
             let answer = shell.http().ask(&Sessions {}).await;
             if round.try_get_value() != Some(own) {

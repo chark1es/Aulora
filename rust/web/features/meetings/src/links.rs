@@ -49,7 +49,8 @@ pub fn links(book: Book) -> AnyView {
     });
     let all = RwSignal::new(Vec::<GuestLink>::new());
     let load = move || {
-        let question = hosted.with_value(|hosted| match hosted {
+        // A command can have its answer after this dialog is gone.
+        let question = hosted.try_with_value(|hosted| match hosted {
             Hosted::Meeting(id) => GuestLinks {
                 call: None,
                 meeting: Some(id.clone()),
@@ -59,6 +60,7 @@ pub fn links(book: Book) -> AnyView {
                 meeting: None,
             },
         });
+        let Some(question) = question else { return };
         spawn_local(async move {
             // Whoever doesn't answer for the guests of a call may still make a link,
             // and answers for them from then on.
@@ -229,7 +231,7 @@ fn new_link(book: Book, hosted: StoredValue<Hosted>, made: Callback<()>) -> AnyV
                 Ok(_) => {
                     let origin = window().location().origin().unwrap_or_default();
                     link.try_set(Some(address(&origin, &code)));
-                    made.run(());
+                    made.try_run(());
                 }
                 Err(failure) => {
                     problem.try_set(Some(failure.message));
