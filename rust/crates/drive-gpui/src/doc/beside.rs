@@ -88,11 +88,6 @@ impl DocView {
         let mut own = doc
             .content()
             .and_then(|now| Meanwhile::in_region(region, of.unsaved.as_ref(), review, now, area));
-        if doc.stop() == Some(&Stop::Unsure)
-            && let Some(own) = &mut own
-        {
-            own.doubt_all();
-        }
         let before = self.beside.take();
         let same = before
             .as_ref()
@@ -112,11 +107,7 @@ impl DocView {
                 let last = own.len().saturating_sub(1);
                 (picks, at.min(last))
             }
-            (Some(own), None) => {
-                let picks = own.first_picks();
-                let open = picks.iter().position(Option::is_none);
-                (picks, open.unwrap_or(0))
-            }
+            (Some(own), None) => (own.first_picks(), 0),
             (None, _) => (vec![], 0),
         };
         self.beside = Some(Beside {

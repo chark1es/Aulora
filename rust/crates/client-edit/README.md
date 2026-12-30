@@ -102,8 +102,7 @@ steps that weren't saved and the document as it is now. Read that after the savi
    brings the format along that it was typed in.
    The same goes for a cell that reads as before: after a new row the same name is another cell, and a formula reads
    others. `is_as_before` says for which ones a client can offer one button. A text with
-   several looks isn't one of them: whatever is typed over it has one. After `Stop::Unsure`, call
-   `doubt_all`: what was typed can have arrived, and somebody can have taken it back.
+   several looks isn't one of them: whatever is typed over it has one.
 2. Read out `spoken`, and mark what `marks` says in both texts.
 3. Show `there`, which is in the document already, and `rest`, which has no place any more. Offer to copy the rest: it is
    gone once somebody goes on.

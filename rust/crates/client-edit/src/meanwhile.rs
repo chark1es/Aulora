@@ -797,16 +797,6 @@ impl Meanwhile {
         self.count();
     }
 
-    /// Nobody knows whether what was typed has arrived. Then somebody else can have taken it back
-    /// again, and the old words don't say that nobody has written since. So nothing is chosen by
-    /// itself.
-    pub fn doubt_all(&mut self) {
-        let parts = self.places.iter_mut().flat_map(|place| &mut place.parts);
-        for part in parts.filter(|part| part.by == By::Other) {
-            part.by = By::Unknown;
-        }
-    }
-
     /// The sheet is another one by now, so whoever took theirs for a cell looks once more.
     pub fn ask_again(&self, picks: &mut [Option<Side>]) {
         for (at, pick) in picks.iter_mut().enumerate() {
@@ -867,7 +857,8 @@ impl Meanwhile {
         [mine, words(Side::Current), words(Side::Other), before]
     }
 
-    /// Never [`By::Current`]: what only others have changed is no choice.
+    /// [`By::Both`] or [`By::Unknown`]. What only others have changed is no choice, and that nobody
+    /// else has changed the words doesn't say that this is still the same place.
     pub fn by(&self, change: usize) -> By {
         self.at(change).map_or(By::Unknown, |(_, part)| part.by)
     }
@@ -933,9 +924,8 @@ impl Meanwhile {
             return "This reads as before, but it can be another cell by now, such as after a new row. Choose one.";
         }
         match self.by(change) {
-            By::Current | By::Other => "Only you have changed this.",
             By::Both => "Others have changed this too. Choose one.",
-            By::Unknown => "This can be another place by now. Choose one.",
+            _ => "This can be another place by now. Choose one.",
         }
     }
 
@@ -969,10 +959,9 @@ impl Meanwhile {
         &self.rest
     }
 
-    /// What is chosen before anybody has looked: what nobody else has touched.
+    /// What is chosen before anybody has looked: nothing.
     pub fn first_picks(&self) -> Vec<Option<Side>> {
-        let pick = |change| (self.by(change) == By::Other).then_some(Side::Other);
-        (0..self.len()).map(pick).collect()
+        vec![None; self.len()]
     }
 
     /// The choices for a newer look at the same document. A choice stays where it still is between
@@ -1003,17 +992,8 @@ impl Meanwhile {
             let nth = own.iter().position(|one| *one == at)?;
             (old.len() == own.len()).then(|| old[nth])
         };
-        let before = self.first_picks();
-        let first = new.first_picks().into_iter().enumerate();
-        let pick = |(at, first): (usize, Option<Side>)| {
-            let kept = found(at).and_then(|old| {
-                let pick = picks.get(old).copied().flatten()?;
-                // What was chosen by itself isn't once somebody has to say.
-                (first.is_some() || before[old] != Some(pick)).then_some(pick)
-            });
-            kept.or(first)
-        };
-        first.map(pick).collect()
+        let pick = |at| picks.get(found(at)?).copied().flatten();
+        (0..new.len()).map(pick).collect()
     }
 
     /// What to send so that the document gets what was chosen, and nothing if all of it stays as
@@ -1871,16 +1851,6 @@ mod tests {
         assert!(!away.is_as_before(0) && away.who(0).contains("Scroll there first"));
         assert_eq!(away.steps(&[MINE; 2]), Err(0));
         assert!(matches!(away.steps(&[THEIRS, MINE]), Ok(Some(_))));
-    }
-
-    /// Google never said whether it has them. They can have been there, and somebody took them back.
-    #[test]
-    fn nothing_is_chosen_while_nobody_knows_what_arrived() {
-        let steps = || typed(0, &["The lake is cold", "The blue lake is cold"]);
-        let mut own = beside(steps(), &["The lake is cold"]).unwrap();
-        own.doubt_all();
-        assert_eq!((own.by(0), own.first_picks()), (By::Unknown, vec![None]));
-        assert_eq!(own.steps(&own.first_picks()), Err(0));
     }
 
     #[test]
