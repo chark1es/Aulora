@@ -33,7 +33,9 @@ The visit to the browser that connects an account is in
 
 **The form for an event keeps moments, and not only clock times.** Whoever travels with an unfinished form moves nothing.
 Call `Form::keep_up` when a form begins or is opened again, and after every change of its times: then it shows the same
-moments as the clocks do there.
+moments as the clocks do there. The start and the end each keep their exact moment until somebody changes that one. When
+the clocks go back, a day and a time are two moments: begin a form with `Form::at` if one of them is meant, such as that of
+an event, or `soon`. The form for a meeting does the same.
 
 **All times of a series share the ID of their event.** `invite::is_one` says whether a draft is about this very one, and
 `invite::concerns` whether a change on its way is. Show `Form::before` in the form, and `words::DRAFTED` if somebody

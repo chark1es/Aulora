@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     calendar::Span,
-    day::{Date, FULL, MINUTE, Moment, Offset, local, moment},
+    day::{Date, FULL, MINUTE, Moment, Offset, local, moment, whole_minute},
 };
 
 /// What the server takes, in characters.
@@ -66,6 +66,18 @@ impl Times {
         }
     }
 
+    /// Whether both show the same start.
+    fn begins_as(&self, other: &Self) -> bool {
+        let is_same = self.whole == other.whole && self.first == other.first;
+        is_same && (self.whole || self.from == other.from)
+    }
+
+    /// The same for the end.
+    fn ends_as(&self, other: &Self) -> bool {
+        let is_same = self.whole == other.whole && self.last == other.last;
+        is_same && (self.whole || self.to == other.to)
+    }
+
     /// In minutes on the clock.
     fn length(&self) -> i32 {
         self.first.until(self.last) * i32::from(FULL) + i32::from(self.to) - i32::from(self.from)
@@ -108,6 +120,14 @@ struct Meant {
     end: When,
     /// How far the clocks were ahead at both.
     ahead: (i64, i64),
+}
+
+/// Nothing for a day, which isn't one moment.
+fn moment_of(when: &When) -> i64 {
+    match when {
+        When::Time { at, .. } => *at,
+        When::Day { .. } => 0,
+    }
 }
 
 fn ahead(start: &When, end: &When, offset: Offset) -> (i64, i64) {
@@ -169,6 +189,26 @@ impl Form {
         }
     }
 
+    /// A new one that begins at this very moment. When the clocks go back, a day and a time are two
+    /// of them.
+    pub fn at(at: i64, zone: &str, offset: Offset) -> Self {
+        let at = whole_minute(at, offset);
+        let (first, from) = local(at, offset);
+        let mut form = Self::new(first, from, zone);
+        let time = |at| When::Time {
+            at,
+            zone: zone.into(),
+        };
+        let (start, end) = (time(at), time(form.end_after(at, offset)));
+        form.meant = Some(Meant {
+            times: form.times.clone(),
+            ahead: ahead(&start, &end, offset),
+            start,
+            end,
+        });
+        form
+    }
+
     /// Nothing if its times can't be read.
     pub fn of(event: &Event, zone: &str, offset: Offset) -> Option<Self> {
         let text = |text: &Option<String>| text.clone().unwrap_or_default();
@@ -198,26 +238,28 @@ impl Form {
     ///
     /// Call it when a form begins or is opened again, and after every change of its times.
     pub fn keep_up(&mut self, offset: Offset) -> bool {
-        let meant = self.meant.take();
-        let Some(mut meant) = meant.filter(|meant| meant.times == self.times) else {
-            self.meant = self.moments(offset).ok().map(|(start, end)| Meant {
-                times: self.times.clone(),
-                ahead: ahead(&start, &end, offset),
-                start,
-                end,
-            });
-            return false;
-        };
-        // Not what they show: a time that the clocks skip would become another one by itself.
-        let now = ahead(&meant.start, &meant.end, offset);
-        let times = Times::of(&meant.start, &meant.end, offset);
-        let times = times.filter(|_| now != meant.ahead);
-        let is_other = times.is_some();
-        if let Some(times) = times {
-            self.times.clone_from(&times);
-            (meant.times, meant.ahead) = (times, now);
+        let (start, end) = self.stands(offset);
+        let now = ahead(&start, &end, offset);
+        let before = self.times.clone();
+        let shown = Times::of(&start, &end, offset);
+        if let Some((meant, shown)) = self.meant.as_ref().zip(shown) {
+            // Not what they show: a time that the clocks skip would become another one by itself.
+            let is_start = meant.start == start && before.begins_as(&meant.times);
+            if is_start && meant.ahead.0 != now.0 {
+                (self.times.first, self.times.from) = (shown.first, shown.from);
+            }
+            let is_end = meant.end == end && before.ends_as(&meant.times);
+            if is_end && meant.ahead.1 != now.1 {
+                (self.times.last, self.times.to) = (shown.last, shown.to);
+            }
         }
-        self.meant = Some(meant);
+        let is_other = self.times != before;
+        self.meant = Some(Meant {
+            times: self.times.clone(),
+            start,
+            end,
+            ahead: now,
+        });
         is_other
     }
 
@@ -268,44 +310,45 @@ impl Form {
     }
 
     fn moments(&self, offset: Offset) -> Result<(When, When), Problem> {
+        let (start, end) = self.stands(offset);
+        let is_over = if self.times.whole {
+            self.times.last < self.times.first
+        } else {
+            moment_of(&end) <= moment_of(&start)
+        };
+        // One from another app can end when it begins, and stays like that.
+        let was = self.was.as_ref();
+        let is_as_it_was = was.is_some_and(|was| (&was.start, &was.end) == (&start, &end));
+        if is_over && !is_as_it_was {
+            return Err(Problem::Order);
+        }
+        Ok((start, end))
+    }
+
+    /// What its times stand for, in whatever order. The start and the end each stay as they were
+    /// until somebody changes that one: seconds, the zone in which it was planned, and which one it
+    /// is of two hours that look alike don't show, so they must not get lost.
+    fn stands(&self, offset: Offset) -> (When, When) {
         let times = &self.times;
-        if let Some(meant) = self.meant.as_ref().filter(|meant| meant.times == *times) {
-            return Ok((meant.start.clone(), meant.end.clone()));
-        }
-        if let Some(was) = &self.was {
-            // Seconds and the zone it was planned in don't show, so they must not get lost.
-            let shown = Times::of(&was.start, &was.end, offset);
-            let same = shown.is_some_and(|shown| {
-                let days = (shown.whole, shown.first, shown.last);
-                let clocks = times.whole || (shown.from, shown.to) == (times.from, times.to);
-                days == (times.whole, times.first, times.last) && clocks
-            });
-            if same {
-                return Ok((was.start.clone(), was.end.clone()));
-            }
-        }
+        let meant = self.meant.as_ref();
+        let meant = meant.map(|it| (it.times.clone(), &it.start, &it.end));
+        let was = self.was.as_ref().and_then(|was| {
+            let shown = Times::of(&was.start, &was.end, offset)?;
+            Some((shown, &was.start, &was.end))
+        });
+        let known: Vec<_> = meant.into_iter().chain(was).collect();
+        let start = known.iter().find(|(shown, ..)| times.begins_as(shown));
+        let start = start.map(|(_, start, _)| (*start).clone());
         if times.whole {
-            if times.last < times.first {
-                return Err(Problem::Order);
-            }
             let day = |date: Date| When::Day {
                 date: date.to_string(),
             };
-            return Ok((day(times.first), day(times.last.plus(1))));
-        }
-        let start = moment(times.first, times.from, offset);
-        let from = start.first();
-        let mut to = match moment(times.last, times.to, offset) {
-            Moment::Twice(first, second) if first <= from => second,
-            to => to.first(),
-        };
-        let length = i64::from(times.length()) * MINUTE;
-        if to <= from && length > 0 && matches!(start, Moment::Skipped(_)) {
-            // The start is later than it looks, and the end isn't.
-            to = from + length;
-        }
-        if to <= from {
-            return Err(Problem::Order);
+            let end = known.iter().find(|(shown, ..)| times.ends_as(shown));
+            let end = end.map(|(_, _, end)| (*end).clone());
+            return (
+                start.unwrap_or_else(|| day(times.first)),
+                end.unwrap_or_else(|| day(times.last.plus(1))),
+            );
         }
         let zones = match &self.was {
             Some(Draft {
@@ -319,7 +362,37 @@ impl Form {
             at,
             zone: zone.clone(),
         };
-        Ok((time(from, zones.0), time(to, zones.1)))
+        let start = start.unwrap_or_else(|| {
+            let at = moment(times.first, times.from, offset).first();
+            time(at, zones.0)
+        });
+        let from = moment_of(&start);
+        let end = known.iter().find(|(shown, own, end)| {
+            // Not before another start, if the clocks show that time once more after it.
+            times.ends_as(shown) && (moment_of(end) > from || **own == start)
+        });
+        let end = end.map(|(_, _, end)| (*end).clone());
+        let end = end.unwrap_or_else(|| time(self.end_after(from, offset), zones.1));
+        (start, end)
+    }
+
+    /// Which moment the end is, if the start is this one.
+    fn end_after(&self, from: i64, offset: Offset) -> i64 {
+        let times = &self.times;
+        let to = match moment(times.last, times.to, offset) {
+            Moment::Twice(first, second) if first <= from => second,
+            to => to.first(),
+        };
+        let length = i64::from(times.length()) * MINUTE;
+        let is_skipped = || {
+            let start = moment(times.first, times.from, offset);
+            matches!(start, Moment::Skipped(_))
+        };
+        if to <= from && length > 0 && is_skipped() {
+            // The start is later than it looks, and the end isn't.
+            return from + length;
+        }
+        to
     }
 
     /// The clocks skip the start or the end on that day, so it is a bit later. Say so.
@@ -355,12 +428,12 @@ fn text(
 }
 
 /// The next full half hour, where a new event begins if nobody said when.
-pub fn soon(now: i64, offset: Offset) -> (Date, u16) {
+pub fn soon(now: i64, offset: Offset) -> i64 {
     let half = 30 * MINUTE;
     let next = now.div_euclid(half).saturating_add(1).saturating_mul(half);
-    let (date, minutes) = local(next, offset);
     // Some places are a quarter of an hour apart from the others.
-    (date, minutes / 15 * 15)
+    let (_, minutes) = local(next, offset);
+    next - i64::from(minutes % 15) * MINUTE
 }
 
 #[cfg(test)]
@@ -547,6 +620,81 @@ mod tests {
         assert_eq!(to - from, 45 * MINUTE);
     }
 
+    /// The clocks in Berlin show half past two twice that night. This is the second time, in UTC.
+    fn second() -> i64 {
+        at("2027-10-31", 90)
+    }
+
+    fn moments_of(form: &Form) -> (i64, i64) {
+        let draft = form.draft(&berlin).unwrap();
+        (moment_of(&draft.start), moment_of(&draft.end))
+    }
+
+    #[test]
+    fn an_end_that_nobody_touched_keeps_its_moment() {
+        // The second that it begins at shows as little as which of the two hours it is.
+        let from = second() + 12_345;
+        let event = timed("Call", from, from + HOUR);
+        let mut form = Form::of(&event, ZONE, &berlin).unwrap();
+        assert_eq!((form.times.from, form.times.to), (150, 210));
+        // On the way to four o'clock somebody types an end that comes too early.
+        for (to, end) in [(120, None), (240, Some(at("2027-10-31", 180)))] {
+            form.times.to = to;
+            for _ in 0..2 {
+                let draft = form.draft(&berlin);
+                assert_eq!(
+                    draft.as_ref().err(),
+                    end.is_none().then_some(&Problem::Order)
+                );
+                if let Ok(draft) = draft {
+                    assert_eq!(draft.start, event.start);
+                    assert_eq!(Some(moment_of(&draft.end)), end);
+                }
+                form.keep_up(&berlin);
+            }
+        }
+        // Whoever puts the old time back has the old moment.
+        form.times.from = 165;
+        form.keep_up(&berlin);
+        assert_eq!(moments_of(&form).0, at("2027-10-31", 45));
+        form.times.from = 150;
+        form.keep_up(&berlin);
+        assert_eq!(moments_of(&form).0, from);
+
+        // The same for the end, where a form lets somebody type the start alone.
+        let event = timed("Night", at("2027-10-30", 23 * 60), second());
+        let mut form = Form::of(&event, ZONE, &berlin).unwrap();
+        form.times.from = 90;
+        form.keep_up(&berlin);
+        let start = at("2027-10-30", 23 * 60 + 30);
+        assert_eq!(moments_of(&form), (start, second()));
+    }
+
+    #[test]
+    fn a_new_event_can_begin_in_the_second_of_two_hours() {
+        let now = second() - 10 * MINUTE;
+        let mut form = Form::at(soon(now, &berlin), ZONE, &berlin);
+        assert_eq!((form.times.from, form.times.to), (150, 210));
+        for _ in 0..2 {
+            assert_eq!(moments_of(&form), (second(), second() + HOUR));
+            form.keep_up(&berlin);
+        }
+    }
+
+    #[test]
+    fn whoever_travels_and_changes_the_end_moves_no_start() {
+        let from = at("2027-06-24", 600);
+        let event = timed("Call", from, from + HOUR);
+        let mut form = Form::of(&event, ZONE, &utc).unwrap();
+        form.times.to = 14 * 60;
+        // The form still shows the start as the clocks did before.
+        assert!(form.keep_up(&ahead_of_utc));
+        assert_eq!((form.times.from, form.times.to), (720, 14 * 60));
+        let draft = form.draft(&ahead_of_utc).unwrap();
+        assert_eq!(draft.start, event.start);
+        assert_eq!(moment_of(&draft.end), at("2027-06-24", 720));
+    }
+
     #[test]
     fn a_draft_survives_a_restart() {
         let event = timed("Call", at("2027-06-24", 600), at("2027-06-24", 660));
@@ -559,7 +707,7 @@ mod tests {
     #[test]
     fn a_new_event_begins_at_the_next_half_hour() {
         let now = at("2027-06-24", 23 * 60 + 31);
-        assert_eq!(soon(now, &utc), (date("2027-06-25"), 0));
-        assert_eq!(soon(at("2027-06-24", 60), &utc), (date("2027-06-24"), 90));
+        assert_eq!(soon(now, &utc), at("2027-06-25", 0));
+        assert_eq!(soon(at("2027-06-24", 60), &utc), at("2027-06-24", 90));
     }
 }

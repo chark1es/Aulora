@@ -227,14 +227,11 @@ impl Desk {
         let Some(calendar) = calendar else { return };
         let (now, on) = (self.face.now.get_untracked(), self.face.on.get_untracked());
         // The chosen day, unless nobody chose one.
-        let (day, from) = at.unwrap_or_else(|| {
-            if on == local(now, &offset).0 {
-                soon(now, &offset)
-            } else {
-                (on, 9 * 60)
-            }
-        });
-        let mut form = Form::new(day, from, &zone());
+        let other = (on != local(now, &offset).0).then_some((on, 9 * 60));
+        let mut form = match at.or(other) {
+            Some((day, from)) => Form::new(day, from, &zone()),
+            None => Form::at(soon(now, &offset), &zone(), &offset),
+        };
         form.keep_up(&offset);
         self.begin(Rough {
             form,

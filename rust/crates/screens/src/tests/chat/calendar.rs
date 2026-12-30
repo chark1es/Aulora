@@ -478,6 +478,31 @@ fn whoever_travels_with_an_unfinished_change_moves_no_event() {
     }
 }
 
+/// The clocks go back by an hour that day, and show half past ten twice.
+#[test]
+fn whoever_changes_only_the_end_keeps_the_second_of_two_hours() {
+    fn back(at: i64) -> i64 {
+        if at < NOW.unix + 2 * HOUR { HOUR } else { 0 }
+    }
+    let late = standup_at(NOW.unix + 2 * HOUR + 30 * MINUTE);
+    let mut phone = Phone::new();
+    phone.client.use_zone("Europe/Berlin".into(), back);
+    let mut phone = phone.with_events("write", std::slice::from_ref(&late));
+    phone.press("Calendar");
+    phone.answer(EVENTS, events(std::slice::from_ref(&late)));
+    phone.press("Standup");
+    phone.press("Change");
+    assert_eq!(phone.row("Starts at").detail, "10:30");
+    phone.press("Ends at");
+    phone.press("12:00");
+    phone.press("12:15");
+    assert_eq!(phone.row("Ends at").detail, "12:15");
+    phone.button(&FORM, "Save");
+    let draft = phone.args("calendar.update")["draft"].clone();
+    assert_eq!(draft["start"], late["start"]);
+    assert_eq!(draft["end"]["at"], NOW.unix + 4 * HOUR + 15 * MINUTE);
+}
+
 #[test]
 fn someone_answers_an_invitation_with_a_note() {
     let dinner = || {

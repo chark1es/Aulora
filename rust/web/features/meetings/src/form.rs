@@ -11,7 +11,7 @@ use aulora_api::{
     meetings::Meeting,
 };
 use aulora_client_connections::{
-    day::{Date, MINUTE, clock, local, read_clock},
+    day::{Date, MINUTE, clock, read_clock},
     meeting::{Form, Noted},
     words::length,
 };
@@ -30,8 +30,7 @@ fn new(book: Book, starts_at: Option<i64>, minutes: Option<i64>) -> Form {
         let now = book.shell.live().server_time();
         (now.div_euclid(half) + 1) * half
     });
-    let (first, from) = local(at, &offset);
-    let mut form = Form::new(first, from);
+    let mut form = Form::at(at, &offset);
     if minutes.is_some() {
         form.minutes = minutes;
     }

@@ -948,12 +948,18 @@ impl Client {
         })
     }
 
-    pub(crate) fn ask_about_for_card(&mut self, account: u64, file: u64, picked: Picked) {
-        let desk = self.sections.board.get_mut(account);
-        let own = desk.and_then(|desk| desk.coming.iter_mut().find(|own| own.file == file));
-        if let Some(own) = own {
+    /// False if someone took it out meanwhile. Then its copy goes, and there is nothing to ask.
+    pub(crate) fn ask_about_for_card(&mut self, account: u64, file: u64, picked: Picked) -> bool {
+        let Some(desk) = self.sections.board.get_mut(account) else {
+            return false;
+        };
+        if let Some(own) = desk.coming.iter_mut().find(|own| own.file == file) {
             own.asks = Some(picked);
+            return true;
         }
+        let (owner, source) = (desk.owner.clone(), picked.source);
+        self.rooms.chores.push(Chore::Free { owner, source });
+        false
     }
 
     /// Someone sends it, although it may say where it was taken.

@@ -218,6 +218,11 @@ pub fn local(at: i64, offset: Offset) -> (Date, u16) {
     (Date(day), (there.rem_euclid(DAY) / MINUTE) as u16)
 }
 
+/// When the minute began that the clocks show then.
+pub(crate) fn whole_minute(at: i64, offset: Offset) -> i64 {
+    at - at.saturating_add(offset(at)).rem_euclid(MINUTE)
+}
+
 /// Which moment a clock time of a day is. Twice a year that isn't a simple question.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Moment {

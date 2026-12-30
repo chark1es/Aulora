@@ -475,6 +475,12 @@ camera of someone who hid their room elsewhere stays off until they have agreed 
 `crates/person` a phone could do it too. First measure its time and warmth on real ones, and leave out every other
 picture as computers do.
 
+## The hour that comes twice in autumn
+
+A form for an event or a meeting keeps the exact moment that it began with. Whoever chooses another time in the hour that
+the clocks show twice gets the first of the two, on every client, and nothing asks which one they mean. That is one hour
+of one night in a year. If somebody needs it, the form can offer both where `day::moment` says `Moment::Twice`.
+
 ## A meeting that another host opens to everybody
 
 Somebody writes the description of a meeting for invited people, and another host opens it to its whole channel
