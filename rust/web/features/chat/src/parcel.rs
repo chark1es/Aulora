@@ -117,21 +117,38 @@ impl Parcels {
         (draft, Some(left).filter(|left| !left.is_empty()))
     }
 
-    /// Puts back what an earlier page had to leave behind.
-    pub fn restore(&self, room: Room, thread: Option<&Id>, draft: Draft) {
-        let (kept, left) = self.kept(room, thread);
-        let Some(left) = left else { return };
-        draft.text.update(|text| {
-            if !text.trim().is_empty() {
-                text.push_str("\n\n");
+    /// Puts back what an earlier page had to leave behind, also if this browser says late that
+    /// there is something.
+    pub fn restore(&self, room: Room, thread: Option<Id>, draft: Draft) {
+        let (kept, left) = self.kept(room, thread.as_ref());
+        let back = move |left: &str| {
+            draft.text.update(|text| {
+                if !text.trim().is_empty() {
+                    text.push_str("\n\n");
+                }
+                text.push_str(left);
+            });
+            room.shell.tell(LOST);
+        };
+        if let Some(left) = left {
+            back(&left);
+            kept.text.set(String::new());
+        }
+        let parcels = *self;
+        Effect::new(move |_| {
+            let there = kept.text.get();
+            let words = untrack(|| parcels.words(thread.as_ref()));
+            let left = there.strip_suffix(words.as_str()).unwrap_or_default();
+            let left = left.trim_end().to_owned();
+            if !left.is_empty() {
+                kept.text.set(words);
+                untrack(|| back(&left));
             }
-            text.push_str(&left);
         });
-        kept.text.set(String::new());
-        room.shell.tell(LOST);
     }
 
-    fn keep(&self, room: Room, thread: Option<&Id>) {
+    /// What waits here.
+    fn words(&self, thread: Option<&Id>) -> String {
         let words: Vec<String> = self.all.with_untracked(|all| {
             let bodies = all.iter().map(|one| {
                 one.written.with_value(|written| {
@@ -141,7 +158,11 @@ impl Parcels {
             });
             bodies.flatten().filter(|body| !body.is_empty()).collect()
         });
-        self.kept(room, thread).0.text.set(words.join("\n\n"));
+        words.join("\n\n")
+    }
+
+    fn keep(&self, room: Room, thread: Option<&Id>) {
+        self.kept(room, thread).0.text.set(self.words(thread));
     }
 
     /// Takes a message whose files aren't all there. The tray goes along.

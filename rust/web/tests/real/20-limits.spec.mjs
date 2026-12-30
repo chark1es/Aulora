@@ -1,6 +1,39 @@
 // What happens at the edge of what a browser gives: without storage, with a full disk, after
 // weeks without the server, with an older client in an open page, and after many pages.
-import { choose, composer, expect, heading, measure, row, stage, test, view, write } from "./people.mjs";
+import {
+  PASSWORD,
+  SITE,
+  choose,
+  composer,
+  expect,
+  heading,
+  measure,
+  only,
+  row,
+  stage,
+  test,
+  view,
+  write,
+} from "./people.mjs";
+
+/** Goes somewhere in the client without loading the page again. */
+const go = async (page, path) => {
+  await page.evaluate((path) => {
+    const link = document.createElement("a");
+    link.href = path;
+    document.querySelector("[data-view]:not([inert])").append(link);
+    link.click();
+    link.remove();
+  }, path);
+  await expect(page).toHaveURL(new RegExp(`${path}$`));
+};
+/** From now on the page can be told that weeks have gone by: `window.shift` is in milliseconds. */
+const canWait = (person) =>
+  person.context.addInitScript(() => {
+    const now = Date.now;
+    window.shift = 0;
+    Date.now = () => now() + window.shift;
+  });
 
 test("a page that loses its server while it starts says so, and goes on by itself", async ({ owner }) => {
   // The server says which version it is, and then no connection comes about.
@@ -122,6 +155,63 @@ test("a draft outlasts weeks without the server", async ({ owner, newChannel }) 
   await expect(page.getByText(/^Reconnecting/)).toHaveCount(0, { timeout: 60_000 });
   await go(one);
   await expect(composer(page)).toHaveValue("Written before the journey\n\nAnd after it", { timeout: 30_000 });
+});
+
+test("a change to a note outlasts weeks without the server", async ({ owner }) => {
+  await owner.run("access.set_addon", { addon: "notes", enabled: true });
+  const id = await owner.run("notes.create", { title: only("Journey"), body: "Packed" });
+  await canWait(owner);
+  const page = await owner.open(`/notes/${id}`);
+  const words = view(page).getByRole("textbox", { name: "Text, with Markdown" });
+  await view(page).getByRole("button", { name: "Edit", exact: true }).click();
+  await words.fill("Written before the journey");
+  // Before it saves itself.
+  await page.goto("/notes");
+  await expect(heading(page)).toHaveText("Notes");
+  expect((await owner.ask("notes.note", { note: id })).body).toBe("Packed");
+  await stage(owner.context, "outage", { on: true });
+  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+  // Nothing that is stored can be read after two weeks, until the server says yes again.
+  await page.evaluate(() => (window.shift = 15 * 24 * 60 * 60 * 1000));
+  await go(page, `/notes/${id}`);
+  await expect(words).toHaveCount(0);
+  await stage(owner.context, "outage", { on: false });
+  await expect(page.getByText(/^Reconnecting/)).toHaveCount(0, { timeout: 60_000 });
+  await expect(words).toHaveValue("Written before the journey", { timeout: 30_000 });
+});
+
+test("an answer that comes after its page is gone breaks nothing", async ({
+  owner,
+  member,
+  newChannel,
+  browser,
+  contextOptions,
+}) => {
+  const theo = await member("Theo Park");
+  const channels = [];
+  for (let n = 0; n < 6; n++) channels.push(await newChannel("gone"));
+  const other = await browser.newContext(contextOptions);
+  const data = { email: theo.email, password: PASSWORD };
+  const signed = await other.request.post(`${SITE}/v2/auth/sign-in`, { data, headers: { origin: SITE } });
+  expect(signed.ok()).toBe(true);
+  const page = await theo.open("/settings");
+  const list = view(page).getByRole("region", { name: "Where you're signed in" });
+  const end = list.getByRole("button", { name: /^End the session of/ });
+  await expect(end).toHaveCount(1);
+  await stage(owner.context, "outage", { on: true, only: "sync" });
+  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+  await end.click();
+  // More pages than stay open, so the settings are gone.
+  for (const id of channels) await go(page, `/chat/${id}`);
+  await stage(owner.context, "outage", { on: false });
+  const sessions = async () => (await theo.ask("identity.sessions")).length;
+  await expect.poll(sessions, { timeout: 60_000 }).toBe(1);
+  // The client is still there. Whatever stops it also fails this test.
+  await page.waitForTimeout(1_000);
+  await composer(page).fill("still here");
+  await go(page, `/chat/${channels[0]}`);
+  await expect(composer(page)).toHaveValue("");
+  await other.close();
 });
 
 test("a reply outlasts weeks without the server, also when its thread is closed", async ({

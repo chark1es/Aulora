@@ -75,7 +75,7 @@ pub fn Writer(
     let thread_id = move || root.get_value();
     let slot = thread_id().map(|id| id.to_string()).unwrap_or_default();
     let draft = Draft::new(shell, chat_stream(&room.id()), slot);
-    room.parcels.restore(room, thread_id().as_ref(), draft);
+    room.parcels.restore(room, thread_id(), draft);
     let quoting = actions.quoting;
     let problem = RwSignal::new(None::<String>);
     let also = RwSignal::new(false);

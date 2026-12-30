@@ -288,15 +288,16 @@ fn EditForm(
     let draft = whole.draft(&format!("edit:{}", own.id), "Change to a comment on", None);
     let rewrite = Rewrite::new(draft, own.body.clone().unwrap_or_default());
     // Nobody knows any more what it said when they began, so they see what it says now.
-    let earlier = own.body.clone().filter(|_| rewrite.is_restored);
-    let earlier = earlier.map(|body| {
-        view! {
+    let body = own.body.clone();
+    let earlier = move || {
+        let body = body.clone().filter(|_| rewrite.is_restored.get())?;
+        Some(view! {
             <p class="hint">
                 "You began this change earlier. It isn't saved yet. The comment says now:"
             </p>
             <p class="text">{body}</p>
-        }
-    });
+        })
+    };
     // What the text goes over: the comment as someone saw it last.
     let seen = RwSignal::new(own);
     let now = move || {
