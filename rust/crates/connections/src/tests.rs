@@ -95,6 +95,8 @@ struct App {
     locked: bool,
     /// Nobody can read this draft until somebody gives it up.
     damaged: Option<String>,
+    /// The device takes no other words for this draft.
+    refuses: Option<String>,
 }
 
 fn at(ticks: u64) -> Now {
@@ -158,6 +160,7 @@ impl App {
             full: None,
             locked: false,
             damaged: None,
+            refuses: None,
         };
         this.carry(first);
         this.take(step);
@@ -342,7 +345,14 @@ impl App {
             if is_damaged && job.gives_up() {
                 self.damaged = None;
             }
-            let back = if is_damaged && self.damaged.is_some() && job.is_read() {
+            let is_refused = |name: &String| !job.is_read() && job.slot().ends_with(name.as_str());
+            let back = if self.refuses.as_ref().is_some_and(is_refused) {
+                Back {
+                    slot: job.slot().to_owned(),
+                    came: Came::Lost,
+                    place: job.place,
+                }
+            } else if is_damaged && self.damaged.is_some() && job.is_read() {
                 Back {
                     slot: job.slot().to_owned(),
                     came: Came::Unread { damaged: true },
@@ -1719,7 +1729,7 @@ fn a_card_is_made_after_reading_what_others_will_see() {
     let make = |app: &mut App| {
         let mut sent = None;
         app.call(|services, accounts, now| {
-            let (op, step) = services.make_card(accounts, " Faster maps ", now);
+            let (op, step) = services.make_card(accounts, PULL, " Faster maps ", now);
             sent = op;
             step
         });
@@ -1733,7 +1743,7 @@ fn a_card_is_made_after_reading_what_others_will_see() {
     assert_eq!(making.title(), Some("Faster maps"));
     let question = making.question().unwrap();
     assert!(question.starts_with("Everyone who can see the board will see “Faster maps”"));
-    app.call(|services, accounts, now| services.choose_column(accounts, "done", now));
+    app.call(|services, accounts, now| services.choose_column(accounts, PULL, "done", now));
     let op = make(&mut app).unwrap();
     let args = json!({"board": "b", "column": "done", "title": "Faster maps", "githubLink": PULL});
     assert_eq!(app.left("board.create_card")[0]["args"], args);
@@ -1741,13 +1751,24 @@ fn a_card_is_made_after_reading_what_others_will_see() {
     assert_eq!(app.services.ended(&op), Some(Ok(json!("c7"))));
 
     // Another board has other columns.
-    app.call(|services, accounts, now| services.choose_board(accounts, &id("z"), now));
+    app.call(|services, accounts, now| services.choose_board(accounts, PULL, &id("z"), now));
     assert!(app.services.making(PULL).unwrap().columns().is_empty());
     assert_eq!(make(&mut app), None);
-    // The form of another tab is gone. This one stays.
+    // Another tab makes one from something else, and a third one from the same. This one stays as it is.
     let other = "https://github.com/ridgeline/maps/issues/12";
-    app.call(|services, accounts, now| services.close_making(accounts, other, now));
-    assert!(app.services.making(PULL).is_some());
+    for url in [other, PULL] {
+        app.call(|services, accounts, now| services.open_making(accounts, url, now));
+    }
+    assert!(app.services.making(other).unwrap().title().is_none());
+    let making = app.services.making(PULL).unwrap();
+    assert_eq!(
+        (making.title(), making.board()),
+        (Some("Faster maps"), Some(&id("z")))
+    );
+    for url in [other, PULL] {
+        app.call(|services, accounts, now| services.close_making(accounts, url, now));
+    }
+    assert!(app.services.making(other).is_none() && app.services.making(PULL).is_some());
     app.close("workspace");
     assert!(app.services.making(PULL).is_none());
 }
@@ -2129,6 +2150,72 @@ fn a_meeting_that_was_sent_right_before_the_end_is_planned_once() {
     });
     assert_eq!(app.services.draft("meeting"), Some(""));
     assert!(!app.services.is_sending("meeting"));
+    assert_eq!(has_unsaved(&app.store, &id("mira")), Ok(false));
+}
+
+/// Otherwise the next start knows only the form, and somebody plans it a second time.
+#[test]
+fn a_meeting_does_not_leave_before_the_device_has_its_record() {
+    let mut app = App::online();
+    write(&mut app, "meeting", "{}");
+    app.locked = true;
+    let op = plan(&mut app, "Roadmap");
+    assert!(planned(&app).is_empty() && app.services.is_sending("meeting"));
+    // Nobody says that it wasn't sent, and it is tried again.
+    let words = "Your meeting hasn’t left yet";
+    let told = |app: &App| {
+        app.told()
+            .iter()
+            .filter(|own| own.starts_with(words))
+            .count()
+    };
+    app.pass(1000);
+    assert!(planned(&app).is_empty() && told(&app) == 1);
+    app.locked = false;
+    app.pass(5000);
+    assert_eq!(planned(&app), [(op.to_string(), "Roadmap".to_owned())]);
+    app.done("meetings.create", json!("m1"));
+
+    // The app ends while it waits. Nothing has left, and the form is still there.
+    write(&mut app, "meeting", "{}");
+    app.locked = true;
+    let lost = plan(&mut app, "Roof");
+    app.locked = false;
+    app.restart();
+    app.reconnect();
+    assert!(!app.services.is_sending("meeting"));
+    assert_eq!(app.services.draft("meeting"), Some("{}"));
+    assert!(planned(&app).iter().all(|(op, _)| *op != lost.to_string()));
+}
+
+/// Each of the two can fail alone: the draft, and the record of what has left from it.
+#[test]
+fn the_record_of_a_meeting_stays_until_its_draft_is_settled() {
+    let mut app = App::online();
+    write(&mut app, "meeting", "{}");
+    let op = plan(&mut app, "Roadmap");
+    let first = (op.to_string(), "Roadmap".to_owned());
+    // It is there, and the device still has the form as one for a new meeting.
+    app.refuses = Some("draft.meeting".into());
+    app.done("meetings.create", json!("m1"));
+    assert_eq!(app.services.draft("meeting"), Some(""));
+    app.refuses = None;
+    // The next start can't read the form at first. Until then nothing goes again.
+    app.damaged = Some("draft.meeting".into());
+    app.restart();
+    app.frames.clear();
+    app.reconnect();
+    assert!(planned(&app).is_empty());
+    app.damaged = None;
+    app.pass(60_000);
+    // The same one, so the server makes no second meeting.
+    assert_eq!(planned(&app), [first]);
+    app.done("meetings.create", json!("m1"));
+    assert_eq!(app.services.draft("meeting"), Some(""));
+    app.restart();
+    app.frames.clear();
+    app.reconnect();
+    assert!(planned(&app).is_empty());
     assert_eq!(has_unsaved(&app.store, &id("mira")), Ok(false));
 }
 

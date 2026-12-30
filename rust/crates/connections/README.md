@@ -57,7 +57,9 @@ an ID: keep the form and its draft until `ended` says what came of it.
 
 **A new meeting is planned once,** also if the app ends before the answer. The device writes the command and its ID down
 beside the draft before it leaves. Without a clear answer the same one goes again, with the next connection or the next
-`plan`, and the server recognizes it. A form that didn't send it itself finds its ID with `sending`. After a week nobody
+`plan`, and the server recognizes it. It only leaves once the device surely has its record. If that can't be stored,
+nothing leaves, the form stays on its way, and it is tried again. Nobody says that it wasn't sent, because the next start
+can find the record after all. The record goes after the draft is settled on the device, and not before. A form that didn't send it itself finds its ID with `sending`. After a week nobody
 can be sure any more, so it says that somebody has to look. A draft goes by itself once the server has what was sent from it, also if its form is
 closed by then. What somebody has typed since stays, and for a new meeting the draft gets its ID as `of`: whoever saves
 it then changes that meeting and makes no second one.
@@ -72,7 +74,8 @@ what its author showed to everyone, or what this person's own account sees. For 
 takes it back. `Say::NotOffered` says why one of these didn't work.
 
 **A card from an issue.** `open_making` begins it, and `making` has the boards, the columns and what others will see.
-Show that before `make_card`. `ended` has the card's ID. Call `close_making` when the form is gone.
+Show that before `make_card`. `ended` has the card's ID. Call `close_making` when the form is gone. Each link has a form
+of its own, and views with the same link share it.
 
 **Guests.** `guests` has who waits at each call that this person answers for. Meetings that they host are asked about
 by themselves, and `open_lobby` is for the call of a channel. Whoever doesn't answer for a call any more loses its
