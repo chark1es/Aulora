@@ -119,7 +119,9 @@ named in a reply, follows it from then on, so the button can change by itself.
 
 After each call that returns something to do, an app also takes:
 
-- `errands()`, for `Stores::carry_out`. What `Stores::events` returns goes to `stored`. Neither waits for a disk.
+- `errands()`, for `Stores::carry_out`. What `Stores::events` returns goes to `stored`. Neither waits for a disk. Only
+  when somebody leaves the app, it has to wait for the last words: an iPhone gives time in the background for that, while
+  `Stores::watch` is on. Android gives none, so there `Stores::settle` waits for a second at most.
 - `wake()`, the time to call `tick`. It is another one after every call.
 - `hints()`, after drawing: what to read out, to copy, or to bring into view.
 

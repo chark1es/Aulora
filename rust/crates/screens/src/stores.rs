@@ -6,11 +6,12 @@
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
         mpsc::{Receiver, Sender, channel},
     },
     thread,
+    time::Duration,
 };
 
 use aulora_account::shelf::{Place, Shelf};
@@ -46,7 +47,30 @@ struct Load {
     left: AtomicUsize,
     /// The main thread wants to hear when that is nothing.
     is_awaited: AtomicBool,
+    /// For a thread that waits for that by itself.
+    lock: Mutex<()>,
+    is_over: Condvar,
     desk: Arc<Desk<Stored>>,
+}
+
+impl Load {
+    fn new(desk: Arc<Desk<Stored>>) -> Self {
+        Self {
+            left: AtomicUsize::new(0),
+            is_awaited: AtomicBool::new(false),
+            lock: Mutex::default(),
+            is_over: Condvar::new(),
+            desk,
+        }
+    }
+
+    fn wait(&self, most: Duration) -> bool {
+        let guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_busy = |_: &mut ()| self.left.load(SeqCst) > 0;
+        let waited = self.is_over.wait_timeout_while(guard, most, is_busy);
+        let (_, how) = waited.unwrap_or_else(PoisonError::into_inner);
+        !how.timed_out()
+    }
 }
 
 /// One piece of it, until it is done, broke off, or never began.
@@ -62,6 +86,11 @@ impl Piece {
 impl Drop for Piece {
     fn drop(&mut self) {
         let is_last = self.0.left.fetch_sub(1, SeqCst) == 1;
+        if is_last {
+            // Whoever has just looked and is about to wait has the lock until then.
+            drop(self.0.lock.lock().unwrap_or_else(PoisonError::into_inner));
+            self.0.is_over.notify_all();
+        }
         if is_last && self.0.is_awaited.load(SeqCst) {
             self.0.desk.nudge();
         }
@@ -231,11 +260,7 @@ impl<K: KeyProvider + 'static> Stores<K> {
                 }
             });
         }
-        let load = Load {
-            left: AtomicUsize::new(0),
-            is_awaited: AtomicBool::new(false),
-            desk: desk.clone(),
-        };
+        let load = Load::new(desk.clone());
         Self {
             place,
             shelves: HashMap::new(),
@@ -256,6 +281,13 @@ impl<K: KeyProvider + 'static> Stores<K> {
     /// written. Whoever has asked it to [`Stores::watch`] is woken once that is over.
     pub fn is_busy(&self) -> bool {
         self.load.left.load(SeqCst) > 0
+    }
+
+    /// Waits until everything that the stores have got is done, but no longer than this. For a system
+    /// that can end the app without a word as soon as the main thread comes back, and only then.
+    /// Whether it is done.
+    pub fn settle(&self, most: Duration) -> bool {
+        self.load.wait(most)
     }
 
     /// Whether the main thread wants to hear when there is nothing more to do, because the system
@@ -396,6 +428,24 @@ mod tests {
 
     use super::*;
     use crate::{chores::Helper, rooms::Rooms};
+
+    #[test]
+    fn whoever_leaves_waits_for_the_last_word_but_not_for_ever() {
+        let (desk, _events) = Desk::new(|| true);
+        let load = Arc::new(Load::new(desk));
+        assert!(load.wait(Duration::ZERO), "there is nothing to do");
+        let (first, second) = (Piece::new(&load), Piece::new(&load));
+        drop(first);
+        assert!(!load.wait(Duration::from_millis(20)), "one is left");
+        let (go, waits) = mpsc::channel::<()>();
+        let writes = thread::spawn(move || {
+            waits.recv().unwrap();
+            drop(second);
+        });
+        go.send(()).unwrap();
+        assert!(load.wait(Duration::from_secs(20)));
+        writes.join().unwrap();
+    }
 
     const SOON: Duration = Duration::from_secs(20);
     const NOW: Now = Now {

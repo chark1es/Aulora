@@ -1056,6 +1056,17 @@ impl Talks {
         self.finish(step, now)
     }
 
+    /// Someone leaves the app, and the system can end it. What couldn't be written down before is
+    /// tried once more now, and not only after a while.
+    pub fn write_again(&mut self, now: Clock) -> Step {
+        let mut step = Step::default();
+        if self.keep_at.is_some() {
+            self.read_again(&mut step);
+            self.keep_again(&mut step);
+        }
+        self.finish(step, now)
+    }
+
     /// Everything that waits, also for its files. Those come last, as they leave last.
     fn gather(&mut self, step: &mut Step) {
         // For a moment one can be in both.
