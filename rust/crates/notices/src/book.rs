@@ -2,7 +2,7 @@
 //! decided already, and what the system shows.
 
 use aulora_api::Id;
-use aulora_storage::{DraftSave, Store};
+use aulora_storage::{DraftSave, Error, Store};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -172,7 +172,7 @@ pub struct Back {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Came {
     Opened {
-        /// Nothing if the store can't be read now.
+        /// Nothing if the store can't be read now. Then the list says nothing either.
         book: Option<Box<Book>>,
         list: Box<Kept>,
     },
@@ -185,10 +185,20 @@ fn written(what: &impl Serialize) -> Option<String> {
     Some(serde_json::to_value(what).ok()?.to_string())
 }
 
-fn read<T: Default + Read>(store: &Store, stream: &str, slot: &str) -> Option<T> {
-    let draft = store.draft(stream, slot).ok()?;
+/// Nothing if the store can't say now what it has. That isn't the same as an empty one, so nothing
+/// may be written there before it was read.
+fn read<T: Default + Read>(store: &mut Store, stream: &str, slot: &str) -> Option<T> {
+    let text = match store.draft(stream, slot) {
+        Ok(draft) => draft.text,
+        // Waiting doesn't help, and nobody has written any of it.
+        Err(Error::Damaged(_)) => {
+            let _ = store.give_up_draft(stream, slot);
+            String::new()
+        }
+        Err(_) => return None,
+    };
     // Without an older one, or with one that this version can't read, it starts anew.
-    Some(short::read(&draft.text).unwrap_or_default())
+    Some(short::read(&text).unwrap_or_default())
 }
 
 /// If it can't be saved, everything still works until the app ends. Then something may be
@@ -207,7 +217,7 @@ fn keep(store: &mut Store, stream: &str, slot: &str, what: &impl Serialize) -> b
 
 impl Job {
     /// What to hand to [`Notices::back`](crate::Notices::back) if there is no store to run it on.
-    /// It is tried again then, and in the end nothing is remembered.
+    /// It is tried again then, and until there is one nothing is remembered.
     pub fn lost(self) -> Option<Back> {
         let what = Came::Opened {
             book: None,
@@ -225,9 +235,17 @@ impl Job {
         let account = self.account;
         match self.work {
             Work::Open => {
-                let what = Came::Opened {
-                    book: read(store, &stream, SLOT).map(Box::new),
-                    list: read(store, &stream, LIST).map(Box::new).unwrap_or_default(),
+                let book = read(store, &stream, SLOT);
+                let list = read(store, &stream, LIST);
+                let what = match (book, list) {
+                    (Some(book), Some(list)) => Came::Opened {
+                        book: Some(Box::new(book)),
+                        list: Box::new(list),
+                    },
+                    _ => Came::Opened {
+                        book: None,
+                        list: Box::default(),
+                    },
                 };
                 return Some(Back { account, what });
             }

@@ -222,17 +222,6 @@ closes, so 2.0 doesn't wait for it.
 - **What that doesn't take over:** formats other than that of a number, and whole paragraphs, rows, slides and tabs
   that were added, moved or deleted. It says what was done, and somebody does it again.
 
-## Drafts that a device can't read
-
-A draft that can't be read isn't taken for none: nothing is written over it, and it is read again. Three things are left:
-
-- **A draft of a board or a note that is damaged for good keeps its message.** The app says that it tries again, and nobody
-  can throw the draft away. In Drive somebody can (`Drive::start_without_draft`). Boards and notes need such a choice too.
-- **Drive's list of files with unsaved words can be damaged itself.** Then a new one takes its place, and the person is told.
-  The drafts are still there, but each is only found when somebody opens its file.
-- **If somebody has left a workspace and that list can't be read, erasing waits until it can.** Nothing of the workspace is on
-  screen meanwhile. Erasing without it would take unsaved words along that nobody was offered.
-
 ## Larger files in Drive
 
 A file has at most 100 MB (`MAX_FILE` in `backend/src/files/mod.rs`), which is short for a phone's film. Uploads come in
@@ -493,3 +482,23 @@ bot leaves instead ([bots](backend/src/bots/README.md)).
 it with each new token, and the bot's page can't show today which files those are.
 
 **Proposal:** once the apps list what a bot owns, let whoever makes the token choose what goes along.
+
+## What a device can't read of its own words
+
+A store that can't be read for a while counts as unread. Nothing is written over what it has, and it is read again. Five
+small things are left as they are:
+
+- **A draft of a board or a note that is damaged for good keeps its message.** The app says that it tries again, and
+  nobody can throw the draft away. In Drive somebody can (`Drive::start_without_draft`). Boards and notes need such a
+  choice too.
+- **Drive's list of files with unsaved words can be damaged itself.** Then a new one takes its place, and the person is
+  told. The drafts are still there, but each is only found when somebody opens its file.
+- **If somebody has left a workspace and that list can't be read, erasing waits until it can.** Nothing of the workspace
+  is on screen meanwhile. Erasing without it would take unsaved words along that nobody was offered.
+- **A slot that opens, but whose text this version doesn't understand,** counts as empty in the unsaved notes about
+  people, in unsaved settings and in what a phone keeps of new channels. Only this app writes there, and the store finds
+  everything that is damaged, so it takes going back to an older version whose format is another one. Change such a
+  format only with a new name for its slot.
+- **Drafts of comments and forms for Google and GitHub:** if two changes wait for the store when it finds older words,
+  the second one is written over them there. The app has them in memory by then and writes both a moment later, so they
+  are lost only if it ends in between. Refusing the second write would join the older words twice.

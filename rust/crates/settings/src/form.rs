@@ -1,9 +1,10 @@
 //! What someone is changing and hasn't saved. It is held here and not in a view, so two
 //! windows on one page show the same words, and a change by somebody else takes nothing away.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 
 use aulora_api::Id;
+use aulora_client_chat::merge::both;
 use serde::{Deserialize, Serialize};
 
 use crate::Page;
@@ -211,16 +212,42 @@ impl Drafts {
         serde_json::to_string(&own).ok()
     }
 
-    /// Nothing that was typed since is replaced.
+    /// It can come late, if the device couldn't read it at first. Then a text that was typed since
+    /// stands beside it. Of a value, such as a number or a choice, the newer one counts.
     pub fn restore(&mut self, page: &Page, kept: &str) {
         let kept: Vec<(Field, Draft)> = serde_json::from_str(kept).unwrap_or_default();
         for (field, draft) in kept {
-            self.0.entry((page.clone(), field)).or_insert(draft);
+            match self.0.entry((page.clone(), field)) {
+                Entry::Vacant(place) => {
+                    place.insert(draft);
+                }
+                Entry::Occupied(mut place) => {
+                    let is_text = place.key().1.is_text();
+                    let now = place.get_mut();
+                    if now.saved && is_text {
+                        // Nobody typed anything after that. If the server has another text than
+                        // the one that this began from, both are shown.
+                        *now = draft;
+                    } else if is_text {
+                        now.base = draft.base.or(now.base.take());
+                        let base = now.base.as_deref().unwrap_or_default();
+                        now.text = both(base, &now.text, &draft.text);
+                    }
+                }
+            }
         }
     }
 }
 
 impl Field {
+    /// Whether it is a text of any length, and not one value.
+    fn is_text(&self) -> bool {
+        matches!(
+            self,
+            Self::About | Self::Status | Self::Domains | Self::Style | Self::File(_)
+        )
+    }
+
     /// Whether a person can do something with the text itself.
     pub(crate) fn is_words(&self) -> bool {
         let numbers = [

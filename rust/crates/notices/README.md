@@ -91,6 +91,8 @@ In that process nobody knows the channels, so the title has only the person's na
   it has the person's name too.
 - **Nothing is announced** that is in front of someone, that they have read, that is older than ten minutes, or
   that the account can't see at the moment of showing it. That is looked at again after each answer.
+- **Nothing is written before it was read.** A store that can't be read, such as after too long without a connection,
+  isn't an empty one. Notices go on without it after a few seconds, and join what it has as soon as they can.
 - **A mention is found behind many other messages,** in a channel and in a thread, as long as it is among the newest
   few hundred there.
 - **What was shown goes** as soon as it is read elsewhere, deleted, over, or not for this person any more.

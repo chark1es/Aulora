@@ -10,6 +10,7 @@ use aulora_api::{
     Failure, Id,
     people::{GetNote, MAX_NOTE, WriteNote},
 };
+use aulora_client_chat::merge::both;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -44,6 +45,16 @@ struct Draft {
     /// What the server had when they began. Nothing if that wasn't known.
     base: Option<String>,
     text: String,
+}
+
+impl Draft {
+    /// With what an earlier start left, which nobody knew of when they wrote this.
+    fn join(self, left: Self) -> Self {
+        // The older one: if the server has another note since then, they are told.
+        let base = left.base.or(self.base);
+        let text = both(base.as_deref().unwrap_or_default(), &self.text, &left.text);
+        Self { base, text }
+    }
 }
 
 pub(crate) struct Note {
@@ -328,13 +339,16 @@ impl People {
         serde_json::to_string(&drafts).ok()
     }
 
-    /// The app has started again with this from [`People::keep`]. Nothing that was typed since is
-    /// replaced.
+    /// The app has started again with this from [`People::keep`]. It can come late, if the device
+    /// couldn't read it at first. Then what was typed since stands beside it, and nothing is lost.
     pub fn restore(&mut self, kept: &str) {
         let kept: BTreeMap<Id, Draft> = serde_json::from_str(kept).unwrap_or_default();
-        for (about, draft) in kept {
+        for (about, left) in kept {
             let note = self.notes.entry(about).or_default();
-            note.draft.get_or_insert(draft);
+            note.draft = Some(match note.draft.take() {
+                Some(now) => now.join(left),
+                None => left,
+            });
         }
     }
 }

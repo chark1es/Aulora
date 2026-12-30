@@ -438,6 +438,10 @@ impl One {
     }
 
     pub(crate) fn keep_list(&mut self, cx: &mut Cx<'_>) {
+        // What an earlier run left there isn't known yet.
+        if !self.is_read {
+            return;
+        }
         self.kept.seen = self.seeing.iter().map(|own| own.seen.clone()).collect();
         let work = Work::KeepList(Box::new(self.kept.clone()));
         cx.step.jobs.push(self.job(work));

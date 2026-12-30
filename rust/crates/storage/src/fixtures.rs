@@ -1,11 +1,15 @@
-//! Stores for tests: one whose disk can be full, and one whose disk fails now and then.
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+//! Stores for tests: one whose disk can be full, one whose disk fails now and then, and one whose
+//! time a test moves on.
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
+    },
+    time::Duration,
 };
 
 use crate::{
-    Account, DataKey, Error, KeyError, KeyProvider, MemoryBackend, Options, Store,
+    Account, Clock, DataKey, Error, KeyError, KeyProvider, MemoryBackend, Options, Store,
     backend::{Address, Backend, Cell, CommitError, Range, Table, Tag, Write},
 };
 
@@ -98,4 +102,47 @@ pub fn on_tired_disk(account: Account) -> (Store, Arc<AtomicU32>) {
     let misses = disk.misses.clone();
     let store = Store::open(disk, Keys, account, Options::default());
     (store.expect("a new store opens"), misses)
+}
+
+/// Since when, in milliseconds since 1970.
+const START: u64 = 1_800_000_000_000;
+
+/// How long the store was there, in milliseconds.
+struct Time(Arc<AtomicU64>);
+
+impl Clock for Time {
+    fn unix_ms(&self) -> u64 {
+        START + self.0.load(Relaxed)
+    }
+
+    fn monotonic(&self) -> Duration {
+        Duration::from_millis(self.0.load(Relaxed))
+    }
+}
+
+/// How a test lets the lease of a store run out.
+pub struct Lease(Arc<AtomicU64>);
+
+impl Lease {
+    /// This device was without a connection for too long. Nothing can be read before
+    /// [`Store::authorize`].
+    pub fn runs_out(&self) {
+        let lease = Options::default().lease + Duration::from_secs(1);
+        let lease = u64::try_from(lease.as_millis()).unwrap_or(u64::MAX);
+        self.0.fetch_add(lease, Relaxed);
+    }
+}
+
+/// A new store, and its lease.
+pub fn with_lease(account: Account) -> (Store, Lease) {
+    let time = Arc::new(AtomicU64::new(0));
+    let clock = Time(time.clone());
+    let store = Store::open_with_clock(
+        MemoryBackend::default(),
+        Keys,
+        account,
+        Options::default(),
+        clock,
+    );
+    (store.expect("a new store opens"), Lease(time))
 }

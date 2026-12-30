@@ -79,6 +79,7 @@ aulora-client-edit = { path = "../../crates/client-edit" }
 aulora-account = { path = "../../crates/account", features = ["fixtures"] }
 aulora-calls = { path = "../../crates/calls", features = ["fixtures"] }
 aulora-drive-gpui = { path = "../../crates/drive-gpui", features = ["fixtures"] }
+aulora-feature = { path = "../../crates/feature", features = ["fixtures"] }
 aulora-player = { path = "../../crates/player", features = ["fixtures"] }
 aulora-ui-gpui = { path = "../../crates/ui-gpui", features = ["fixtures"] }
 gpui = { workspace = true, features = ["test-support"] }

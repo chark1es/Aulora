@@ -624,6 +624,13 @@ impl App {
         }
     }
 
+    /// The device was without a connection for longer than its stores may be read. Call it while
+    /// the app is closed.
+    pub fn lets_leases_run_out(&mut self) {
+        let lease = Options::default().lease + Duration::from_secs(1);
+        self.pass(lease.as_millis() as u64);
+    }
+
     /// The app starts again on the same device.
     pub fn launch(&mut self) {
         self.sign_in();
