@@ -69,8 +69,11 @@ fn batch(edits: &Edits) -> usize {
         Some(next) => !belong(&steps[at - 1], next),
         None => true,
     };
-    // Somebody can't have gone back and forth in one cell for so long.
-    (1..=most).rev().find(is_whole).unwrap_or(most)
+    // Somebody who goes back and forth in one cell for so long gives each amount its format after it.
+    let after = |at: &usize| matches!(steps[at - 1], SheetEdit::FormatCells { .. });
+    let mut cuts = (1..=most).rev();
+    let found = cuts.clone().find(is_whole).or_else(|| cuts.find(after));
+    found.unwrap_or(most)
 }
 
 /// Takes the first steps away, as many as one batch may have.
@@ -479,11 +482,12 @@ impl Session {
                 revision: known,
                 merged,
                 review,
-                ..
+                checked,
             }) => {
                 self.landed();
-                // Without a revision nobody knows what the next step would count places in.
-                let read = merged || known.is_none() || !review.is_empty();
+                // Without a revision nobody knows what the next step would count places in. Nor does
+                // anybody if nobody has compared what stands there now.
+                let read = merged || !checked || known.is_none() || !review.is_empty();
                 if let (Target::Google { revision, .. }, Some(known)) =
                     (&mut self.draft.target, known)
                 {
@@ -759,9 +763,13 @@ mod tests {
                 assert_eq!((all, session.state()), (steps, State::Saved));
             }
         }
-        // More than one batch of one cell is still sent.
-        let steps = (0..90).flat_map(|_| [set("B1"), euros("B1")]).collect();
-        assert_eq!(batch(&Edits::Workbook(steps)), 100);
+        // More than one batch of one cell is still sent, each amount with its format.
+        let steps = |first: Vec<SheetEdit>| {
+            let more = (0..90).flat_map(|_| [set("B1"), euros("B1")]);
+            Edits::Workbook(first.into_iter().chain(more).collect())
+        };
+        assert_eq!(batch(&steps(Vec::new())), 100);
+        assert_eq!(batch(&steps(vec![euros("B1")])), 99);
     }
 
     #[test]
@@ -916,7 +924,7 @@ mod tests {
         let done = |revision: Option<&str>, merged| EditedGoogle::Saved {
             revision: revision.map(str::to_owned),
             merged,
-            checked: true,
+            checked: revision != Some("unseen"),
             review: Vec::new(),
         };
         let mut session = Session::new(google("r1"));
@@ -939,6 +947,11 @@ mod tests {
         // Saved, and nobody could read what it came to.
         send(&mut session, "s3");
         let effect = session.answered_google(Ok(done(None, false)), 0);
+        assert_eq!(effect, Effect::Stopped);
+        session.resume(google("r4"), None);
+        // Nor could anybody compare it.
+        send(&mut session, "s3b");
+        let effect = session.answered_google(Ok(done(Some("unseen"), false)), 0);
         assert_eq!(effect, Effect::Stopped);
         session.resume(google("r4"), None);
         // Nobody knows. It isn't sent again, and it isn't forgotten.

@@ -17,6 +17,7 @@ mod fit;
 mod grid;
 mod journal;
 mod plan;
+mod proof;
 mod shapes;
 mod sheets;
 mod slides;

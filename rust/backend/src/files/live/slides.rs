@@ -6,12 +6,13 @@
 //! soon as there is another revision.
 use super::{
     KEPT, KEPT_MS, MARK, READ_MS, Trip, VIEW_MS, WRITE_MS, call,
-    deck::{self, Deck, Shape, Slide},
-    doc::{Par, same_looks},
+    deck::{self, Deck, Shape},
+    doc::Par,
     expired,
     journal::Known,
     on_its_way,
     plan::STEPS,
+    proof::{Looked, Places, Proof},
     refused,
     shapes::Plan,
     throttle, unknown, unreached,
@@ -247,7 +248,7 @@ impl Decks<'_> {
         }
     }
 
-    /// The same for these letters and how each of them looks.
+    /// The same for these letters and all that Google says of how each of them looks.
     fn agree_in(
         &self,
         own: (usize, usize, usize),
@@ -256,7 +257,7 @@ impl Decks<'_> {
     ) -> Result<(), Refusal> {
         self.agree(own, theirs, |deck, par| {
             let units = par.units.get(range.clone()).unwrap_or_default().iter();
-            let looks = units.map(|unit| deck.looks.get(unit.look as usize).cloned());
+            let looks = units.map(|unit| deck.whole_looks.get(unit.look as usize).copied());
             looks.collect::<Vec<_>>()
         })
     }
@@ -308,13 +309,9 @@ impl Decks<'_> {
                 let find = |deck: &Deck, slide: usize, shape: u32| {
                     let slide = &deck.slides[slide];
                     let shape = &slide.shapes[slide.shape(shape)?];
-                    let line = line.as_ref();
-                    let paint = line.filter(|line| line.paint.is_some());
-                    let width = line.filter(|line| line.width.is_some());
                     Some((
-                        fill.as_ref().map(|_| shape.fill.clone()),
-                        paint.map(|_| shape.line.paint.clone()),
-                        width.map(|_| shape.line.width),
+                        fill.as_ref().map(|_| shape.whole_fill),
+                        line.as_ref().map(|_| shape.whole_line),
                     ))
                 };
                 if find(self.own, *slide, *shape) != find(self.theirs, at, there) {
@@ -332,7 +329,7 @@ impl Decks<'_> {
                 self.text(slide, text, paragraph, true)?;
                 let now = (*slide, *text, *paragraph + 1);
                 // The look of the second goes, and its text stays.
-                self.agree(was, now, |_, par| (par.align, par.list, par.right_to_left))?;
+                self.agree(was, now, |_, par| par.whole)?;
             }
             // Letters that are typed over go, with their look. If there are none, nothing goes.
             SlideEdit::FormatText {
@@ -369,9 +366,9 @@ impl Decks<'_> {
                 self.text(slide, text, paragraph, false)?;
                 let lists = level.is_some() || list.is_some() || *no_list;
                 let align = align.is_some();
-                self.agree(was, (*slide, *text, *paragraph), |_, par| {
-                    (align.then_some(par.align), lists.then_some(par.list))
-                })?;
+                if align || lists {
+                    self.agree(was, (*slide, *text, *paragraph), |_, par| par.whole)?;
+                }
             }
             SlideEdit::SplitParagraph {
                 slide,
@@ -507,37 +504,6 @@ fn order(deck: &Deck) -> Vec<&str> {
     deck.slides.iter().map(|slide| slide.id.as_str()).collect()
 }
 
-/// Whether nobody has given anything on a slide another look than it should have after an edit. Both
-/// read alike.
-fn dressed_alike(expected: (&Deck, &Slide), now: (&Deck, &Slide)) -> bool {
-    let mut shapes = expected.1.shapes.iter().zip(&now.1.shapes);
-    shapes.all(|(a, b)| {
-        let mut pars = a.text.iter().flatten().zip(b.text.iter().flatten());
-        (&a.fill, &a.line.paint) == (&b.fill, &b.line.paint)
-            && pars.all(|(one, other)| {
-                same_looks((one, &expected.0.looks), (other, &now.0.looks))
-                    && (one.touched || (one.align, one.list) == (other.align, other.list))
-            })
-    })
-}
-
-/// Whether both read alike, as far as an edit here can change it.
-fn alike(expected: &Deck, now: &Deck) -> bool {
-    let shapes = |slide: &Slide| -> Vec<(String, Vec<String>)> {
-        let each = slide.shapes.iter();
-        each.map(|shape| (shape.id.clone(), shape.texts()))
-            .collect()
-    };
-    let slides = expected.slides.iter().zip(&now.slides);
-    order(expected) == order(now)
-        && slides.into_iter().all(|(a, b)| {
-            a.fresh
-                || (shapes(a) == shapes(b)
-                    && a.shapes.iter().zip(&b.shapes).all(|(a, b)| close(a, b))
-                    && dressed_alike((expected, a), (now, b)))
-        })
-}
-
 /// What became of an edit whose answer was lost, now that there is another revision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Became {
@@ -614,34 +580,16 @@ impl Trip<'_> {
         fetch(state, google, self.connection, self.drive_file).await
     }
 
-    /// It is in the presentation. Reads that back and says what is different. `after` is the
-    /// revision that Google said it made, and `others` that it was fitted into what somebody
-    /// else had written.
-    async fn landed_deck(
-        &self,
-        after: Option<String>,
-        expected: Option<&Deck>,
-        others: bool,
-    ) -> Result<EditedGoogle> {
+    /// It is in the presentation. Reads that back and says what is different.
+    async fn landed_deck(&self, proof: Proof, expected: Option<&Deck>) -> Result<EditedGoogle> {
         let found = self.deck().await.ok();
-        let answer = match (found, expected) {
-            (Some((revision, now)), Some(expected)) => {
-                let review = review(expected, &now);
-                let alone = after.as_ref() == Some(&revision) || alike(expected, &now);
-                EditedGoogle::Saved {
-                    revision: Some(revision),
-                    merged: others || !alone || !review.is_empty(),
-                    checked: true,
-                    review,
-                }
-            }
-            (found, _) => EditedGoogle::Saved {
-                revision: found.map(|(revision, _)| revision).or(after),
-                merged: true,
-                checked: false,
-                review: Vec::new(),
-            },
-        };
+        let mut looked = Looked::default();
+        if let (Some((_, now)), Some(expected)) = (&found, expected) {
+            looked.review = review(expected, now);
+            looked.checked = true;
+        }
+        let found = found.map(|(revision, _)| revision);
+        let answer = proof.saved(found, Places::Counted, looked);
         self.edit.done(answer).await
     }
 
@@ -712,9 +660,7 @@ impl Trip<'_> {
                 let (became, expected) = self.settle_deck(asked, &base, &now, steps).await?;
                 match became {
                     Became::Landed => {
-                        return self
-                            .landed_deck(None, expected.as_ref(), base != asked)
-                            .await;
+                        return self.landed_deck(Proof::Missing, expected.as_ref()).await;
                     }
                     Became::Never => {}
                     // Another server can be about to find out.
@@ -741,14 +687,15 @@ impl Trip<'_> {
                 Err(Refusal::Moved(why)) => return Ok(gone(revision, why)),
                 Err(why) => return Err(refused(why)),
             };
-            let others = revision != asked;
+            // Google takes it for no other revision than this one.
+            let only = revision == asked;
             if prepared.requests.is_empty() {
                 // It is like that already.
-                let (none, expected) = (Some(revision), &prepared.expected);
+                let proof = Proof::of(only, Some(revision));
                 if !self.edit.send(asked, before, state.now()).await? {
                     return Err(on_its_way());
                 }
-                return self.landed_deck(none, Some(expected), others).await;
+                return self.landed_deck(proof, Some(&prepared.expected)).await;
             }
             let at = state.now();
             if !self.edit.send(&revision, before, at).await? {
@@ -762,10 +709,9 @@ impl Trip<'_> {
             let call = call(self.connection, WRITE_MS);
             let sent = adapter.change_presentation(&call, self.drive_file, &body);
             let e = match sent.await {
-                Ok(after) => {
-                    return self
-                        .landed_deck(after, Some(&prepared.expected), others)
-                        .await;
+                Ok(made) => {
+                    let proof = Proof::of(only, made);
+                    return self.landed_deck(proof, Some(&prepared.expected)).await;
                 }
                 Err(e) => e,
             };

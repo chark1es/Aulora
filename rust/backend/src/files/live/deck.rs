@@ -157,8 +157,8 @@ struct RawPlaceholder {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct RawShapeProperties {
-    shape_background_fill: RawFill,
-    outline: RawOutline,
+    shape_background_fill: Value,
+    outline: Value,
 }
 
 #[derive(Default, Deserialize)]
@@ -170,13 +170,13 @@ struct RawImage {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawImageProperties {
-    outline: RawOutline,
+    outline: Value,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct RawLineElement {
-    line_properties: RawLineProperties,
+    line_properties: Value,
 }
 
 #[derive(Default, Deserialize)]
@@ -241,8 +241,8 @@ struct RawPiece {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawMarker {
-    style: RawParagraph,
-    bullet: Option<RawBullet>,
+    style: Value,
+    bullet: Option<Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -263,7 +263,7 @@ struct RawBullet {
 #[serde(default)]
 struct RawRun {
     content: String,
-    style: RawStyle,
+    style: Value,
 }
 
 #[derive(Default, Deserialize)]
@@ -414,8 +414,11 @@ pub(super) struct Deck {
     pub masters: Vec<String>,
     pub layouts: Vec<Layout>,
     pub slides: Vec<Slide>,
-    /// Every look of a letter. The first says nothing.
+    /// Every look of a letter, as far as it is shown here. The first says nothing.
     pub looks: Vec<TextFormat>,
+    /// For each of those everything that Google says of it, such as a colour of the theme. **Whoever
+    /// compares looks takes these.**
+    pub whole_looks: Vec<Whole>,
 }
 
 #[derive(Clone, Debug)]
@@ -452,6 +455,10 @@ pub(super) struct Shape {
     pub grouped: bool,
     pub fill: Option<Paint>,
     pub line: Line,
+    /// Everything that Google says of both, such as a colour of the theme, how much shines through, and
+    /// dashes. **Whoever compares them takes these.**
+    pub whole_fill: Whole,
+    pub whole_line: Whole,
     /// `None` for what can't hold text. An empty text is one empty paragraph.
     pub text: Option<Vec<Par>>,
     /// Its places are what Google says they are.
@@ -551,12 +558,27 @@ fn placeholder(kind: &str) -> Option<String> {
     Some(name.into())
 }
 
+/// What is known here of something that Google says. The rest only counts for comparing it.
+fn parsed<'a, T: Default + Deserialize<'a>>(raw: &'a Value) -> T {
+    T::deserialize(raw).unwrap_or_default()
+}
+
+/// Nothing at all is the same as nothing to say.
+fn all_of(raw: &Value) -> Whole {
+    match raw {
+        Value::Null => whole([&Value::Object(serde_json::Map::new())]),
+        raw => whole([raw]),
+    }
+}
+
 struct Reader {
     looks: Vec<TextFormat>,
+    wholes: Vec<Whole>,
 }
 
 impl Reader {
-    fn look(&mut self, raw: &RawStyle) -> u32 {
+    fn look(&mut self, all: &Value) -> u32 {
+        let (raw, all) = (parsed::<RawStyle>(all), all_of(all));
         let size = raw.font_size.map(|size| emu(size) / POINT * 2.0);
         let ink = raw.foreground_color.as_ref();
         let font = raw.weighted_font_family.as_ref();
@@ -573,9 +595,11 @@ impl Reader {
                 .map(|font| font.font_family.clone())
                 .filter(|name| !name.is_empty()),
         };
-        let known = self.looks.iter().rposition(|look| *look == format);
-        let at = known.unwrap_or_else(|| {
+        let mut same = self.wholes.iter().zip(&self.looks);
+        let same = same.rposition(|(own, look)| *own == all && *look == format);
+        let at = same.unwrap_or_else(|| {
             self.looks.push(format);
+            self.wholes.push(all);
             self.looks.len() - 1
         });
         u32::try_from(at).unwrap_or(0)
@@ -602,7 +626,6 @@ impl Reader {
                     look: 0,
                     link: None,
                     lock: Some(NUMBER),
-                    fresh: false,
                 });
                 continue;
             };
@@ -615,7 +638,6 @@ impl Reader {
                 look,
                 link: None,
                 lock: None,
-                fresh: false,
             }));
         }
         exact &= pars.iter().all(|(par, size)| par.size() == *size);
@@ -666,6 +688,8 @@ impl Reader {
             grouped: depth > 0,
             fill: None,
             line: Line::default(),
+            whole_fill: Whole::default(),
+            whole_line: Whole::default(),
             text: None,
             exact: true,
             moved: false,
@@ -675,22 +699,26 @@ impl Reader {
             let kind = found.placeholder.as_ref().map(|it| it.kind.as_str());
             shape.placeholder = kind.and_then(placeholder);
             let looks = &found.shape_properties;
-            let fill = &looks.shape_background_fill;
-            shape.fill = paint(fill, &fill.property_state);
-            shape.line = outline(&looks.outline);
+            let fill: RawFill = parsed(&looks.shape_background_fill);
+            shape.fill = paint(&fill, &fill.property_state);
+            shape.line = outline(&parsed(&looks.outline));
+            shape.whole_fill = all_of(&looks.shape_background_fill);
+            shape.whole_line = all_of(&looks.outline);
             let none = RawTextContent::default();
             let (text, exact) = self.text(found.text.as_ref().unwrap_or(&none));
             (shape.text, shape.exact) = (Some(text), exact);
         } else if let Some(found) = &raw.image {
             shape.kind = ShapeKind::Picture;
-            shape.line = outline(&found.image_properties.outline);
+            shape.line = outline(&parsed(&found.image_properties.outline));
+            shape.whole_line = all_of(&found.image_properties.outline);
         } else if let Some(found) = &raw.line {
             shape.kind = ShapeKind::Connector;
-            let looks = &found.line_properties;
+            let looks: RawLineProperties = parsed(&found.line_properties);
             shape.line = Line {
                 paint: paint(&looks.line_fill, ""),
                 width: weight(looks.weight),
             };
+            shape.whole_line = all_of(&found.line_properties);
         } else if raw.table.is_some() {
             shape.kind = ShapeKind::Table;
         } else if raw.element_group.is_some() {
@@ -706,8 +734,9 @@ impl Reader {
 }
 
 fn paragraph(marker: &RawMarker) -> Par {
-    let right_to_left = marker.style.direction == "RIGHT_TO_LEFT";
-    let align = match (marker.style.alignment.as_str(), right_to_left) {
+    let style: RawParagraph = parsed(&marker.style);
+    let right_to_left = style.direction == "RIGHT_TO_LEFT";
+    let align = match (style.alignment.as_str(), right_to_left) {
         ("START", false) | ("END", true) => Some(Align::Left),
         ("END", false) | ("START", true) => Some(Align::Right),
         ("CENTER", _) => Some(Align::Center),
@@ -715,6 +744,7 @@ fn paragraph(marker: &RawMarker) -> Par {
         _ => None,
     };
     let list = marker.bullet.as_ref().map(|bullet| {
+        let bullet: RawBullet = parsed(bullet);
         // Google only gives the sign that is drawn.
         let counts = bullet.glyph.chars().any(char::is_alphanumeric);
         let kind = if counts {
@@ -733,6 +763,7 @@ fn paragraph(marker: &RawMarker) -> Par {
         align,
         right_to_left,
         list,
+        whole: whole([&marker.style].into_iter().chain(&marker.bullet)),
         ..Par::default()
     }
 }
@@ -766,6 +797,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Deck, Refusal> {
         .collect();
     let mut reader = Reader {
         looks: vec![TextFormat::default()],
+        wholes: vec![all_of(&Value::Null)],
     };
     let mut slides = Vec::with_capacity(raw.slides.len());
     for (at, page) in raw.slides.iter().enumerate() {
@@ -800,6 +832,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Deck, Refusal> {
         layouts,
         slides,
         looks: reader.looks,
+        whole_looks: reader.wholes,
     })
 }
 
