@@ -5,7 +5,7 @@ use aulora_api::{
     people::{Choice as Wanted, GetStatus, SetStatus, SetStatusText},
 };
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Choice, Text, TextField};
+use aulora_web_ui::{Choice, Show, Text, TextField};
 use leptos::{prelude::*, task::spawn_local};
 
 const CHOICES: [(&str, &str, Wanted); 4] = [
@@ -20,18 +20,26 @@ const CHOICES: [(&str, &str, Wanted); 4] = [
 pub fn StatusForm(shell: Shell) -> impl IntoView {
     let (says, status) = (Text::new(""), Text::new("automatic"));
     shell.protect(Signal::derive(move || says.is_changed()));
+    // Nobody knows what it is now.
+    let lost = RwSignal::new(false);
     let look = move || async move {
-        let found = shell.http().ask(&GetStatus {}).await?;
+        let asked = (status.ask(), says.ask());
+        let found = shell.http().ask(&GetStatus {}).await;
+        lost.try_set(found.is_err());
+        let found = found?;
         let own = CHOICES.iter().find(|(.., choice)| *choice == found.choice);
-        status.follow(own.map_or("automatic", |own| own.0).to_owned());
+        let own = own.map_or("automatic", |own| own.0);
+        status.answer(asked.0, own.to_owned());
         let text = found.presence.text.map(|text| text.text);
-        says.follow(text.unwrap_or_default());
+        says.answer(asked.1, text.unwrap_or_default());
         Ok::<(), Failure>(())
     };
-    spawn_local(async move {
-        // Someone who isn't a member yet has none. Saving asks again.
-        let _ = look().await;
-    });
+    let load = move || {
+        spawn_local(async move {
+            let _ = look().await;
+        });
+    };
+    load();
     let tell = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let taken = says.take();
@@ -66,10 +74,20 @@ pub fn StatusForm(shell: Shell) -> impl IntoView {
         };
         let choice = *choice;
         run(shell, SetStatus { choice }, move |()| {
-            status.value.try_set(id);
+            // The first answer can come after this one, and say what was chosen before.
+            status.value.try_set(id.clone());
+            status.saved(id);
         });
     });
     view! {
+        <Show when=move || lost.get()>
+            <p class="problem" role="alert">
+                "Your status couldn't be loaded."
+            </p>
+            <button class="button" type="button" on:click=move |_| load()>
+                "Load the status again"
+            </button>
+        </Show>
         <Choice label="Status" options value=status.value on_change=choose />
         <form class="inline" on:submit=tell>
             <TextField label="Status text" value=says.value required=false />

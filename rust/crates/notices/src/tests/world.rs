@@ -103,6 +103,8 @@ pub(crate) struct World {
     pub status: &'static str,
     pub cards: BTreeMap<String, &'static str>,
     pub queue: Value,
+    /// When GitHub was asked for that. Null before the first time.
+    pub synced_at: Value,
     pub connections: Value,
     pub files: Value,
     /// What the server keeps for For you.
@@ -150,6 +152,7 @@ impl World {
             status: "automatic",
             cards: BTreeMap::new(),
             queue: json!([]),
+            synced_at: json!(START),
             connections: json!([]),
             files: json!([]),
             waits: vec![],
@@ -224,7 +227,8 @@ impl World {
         Unread {
             channel: id(channel),
             read,
-            unread: new.count() as u32,
+            // The server stops counting there.
+            unread: new.count().min(100) as u32,
             mentions: named + mass,
             mass_mentions: mass,
             threads,
@@ -324,7 +328,10 @@ impl World {
                     let last = self.root(thread).replies.map_or(0, |own| own.last_at);
                     (self.mentions(thread), last)
                 };
-                let mut all: Vec<&String> = self.threads.keys().collect();
+                // One whose last reply was deleted is no thread any more.
+                let all = self.threads.keys();
+                let all = all.filter(|own| self.replies(own).next().is_some());
+                let mut all: Vec<&String> = all.collect();
                 all.sort_by_key(|thread| std::cmp::Reverse(key(thread)));
                 let before = &args["before"];
                 if let Some(at) = before["last"]["at"].as_i64() {
@@ -383,7 +390,7 @@ impl World {
                 });
                 json!(known.collect::<Vec<_>>())
             }
-            "github.queue" => json!({"items": self.queue, "syncedAt": START}),
+            "github.queue" => json!({"items": self.queue, "syncedAt": self.synced_at}),
             "github.waiting" => self.queue.get(0).cloned().unwrap_or_default(),
             "connections.list" => self.connections.clone(),
             "files.notices" => self.files.clone(),
@@ -749,6 +756,20 @@ impl App {
         self.settle();
     }
 
+    /// The server says no to what was held back.
+    pub fn refuse_all(&mut self) {
+        self.slow.clear();
+        for (ticket, _) in std::mem::take(&mut self.held) {
+            let failure = no(Code::Denied, "Not yours.");
+            let reply = Some(Reply {
+                status: 403,
+                body: serde_json::to_string(&failure).unwrap(),
+            });
+            self.reply(ticket, reply);
+        }
+        self.settle();
+    }
+
     /// The server is too busy for what was held back.
     pub fn too_busy(&mut self) {
         self.slow.clear();
@@ -1069,6 +1090,25 @@ impl App {
     pub fn read_elsewhere(&mut self, channel: &str) {
         let seq = self.world.messages.len() as i64;
         self.world.read.insert(channel.into(), seq);
+        self.emit("user:mira", "read", json!({"id": channel, "seq": seq}));
+    }
+
+    /// Only those who have the conversation open are told of that.
+    pub fn edit(&mut self, message: &str, text: &str) {
+        let mut all = self.world.messages.iter_mut();
+        let own = all.find(|own| own.id.as_str() == message).unwrap();
+        own.body = Some(text.into());
+    }
+
+    /// The app follows as many channels as it may, and this one isn't among them.
+    pub fn follows_no_more(&mut self, channel: &str) {
+        let stream = format!("activity:{channel}");
+        self.follows.retain(|(_, own)| *own != stream);
+    }
+
+    /// It asks for the counts of a channel without being told of anything new there.
+    pub fn asks_for_counts(&mut self, channel: &str) {
+        let seq = self.world.read.get(channel).copied().unwrap_or_default();
         self.emit("user:mira", "read", json!({"id": channel, "seq": seq}));
     }
 

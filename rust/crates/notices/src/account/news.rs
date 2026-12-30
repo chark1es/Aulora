@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// How many reviews of the first answer are written down.
+const LATE: usize = 50;
+
+fn replied(root: &Message) -> Replied {
+    let replies = root.replies.as_ref();
+    replies.map_or((0, 0), |own| (own.count, own.last_at))
+}
+
 impl One {
     pub(super) fn say(
         &self,
@@ -204,67 +212,100 @@ impl One {
     }
 
     pub(super) fn all_threads(&mut self, page: ThreadPage, cx: &mut Cx<'_>) {
-        let server = cx.server(self.number);
         self.second.clone_from(&page.next);
-        let before = mem::replace(&mut self.threads, page.items);
-        match &mut self.older {
-            // Newer ones may have pushed some off the first page.
-            Some(older) => older.extend(before),
-            None => self.next = page.next,
+        self.threads = page.items;
+        // Those after them can have gone too, or be others. As many as someone sees are asked for
+        // again, and an answer for the list from before counts no more.
+        let shown = self.older.as_ref().map(Vec::len);
+        let asked = usize::from(self.is_loading_older());
+        let wanted = self.renewing.take().map(|(_, wanted)| wanted);
+        let wanted = shown.map_or(0, |shown| (shown + asked).max(wanted.unwrap_or(0)));
+        self.pages += 1;
+        self.todo.retain(|one| !matches!(one, Question::Older(..)));
+        match page.next {
+            Some(next) if wanted > 0 => {
+                self.renewing = Some((vec![], wanted));
+                self.want(Question::Older(next, self.pages));
+            }
+            next => {
+                if let Some(older) = &mut self.older {
+                    older.clear();
+                }
+                self.next = next;
+            }
         }
         self.sort_older();
+        let server = cx.server(self.number);
         let since = self.book.as_ref().map_or(server, |book| book.since);
         let from = self.threads_looked.unwrap_or(since.max(server - FRESH));
-        let mut newest = from;
-        let mut asks = vec![];
-        let mut seen = vec![];
-        let mut others = vec![];
-        for one in &self.threads {
-            let replies = one.root.replies.as_ref();
-            let now = replies.map_or((0, 0), |own| (own.count, own.last_at));
-            let last = now.1;
-            newest = newest.max(last);
-            if !one.mentioned {
-                seen.push(one.root.id.clone());
-            }
-            let channel = Some(&one.root.channel);
-            let wanted = self.is_wanted(Reason::Message, channel, server)
-                || one.mentioned && self.is_wanted(Reason::Mention, channel, server);
-            let said = self.said.get(&one.root.id);
-            let is_same = said.is_some_and(|said| said.of == Some(now));
-            let for_list = self.listed && !is_same && (one.mentioned || said.is_some());
-            let is_asked = last > from && wanted || for_list && asks.len() < WORDS;
-            if is_asked {
-                let (thread, burst) = (one.root.id.clone(), Burst::default());
-                asks.push(Question::Thread(thread, from, one.mentioned, now, burst));
-            }
-            if is_asked || said.is_some() && !is_same {
-                // What was said can be deleted. While nobody looks, nobody asks whether it is.
-                let before = said.and_then(|said| said.of);
-                let is_less = before.is_some_and(|old| now.0 < old.0 || now.1 < old.1);
-                let stays = self.listed && !is_less;
-                others.push((one.root.id.clone(), is_asked.then_some(now), stays));
-            }
-        }
-        for (thread, of, stays) in others {
-            let old = self.said.remove(&thread);
-            let message = old.and_then(|said| said.message).filter(|_| stays);
-            self.said.insert(thread, LastSaid { of, message });
-        }
-        self.threads_looked = Some(newest);
-        let all = self.threads.iter().chain(self.older.iter().flatten());
-        let there: Vec<&Id> = all.map(|one| &one.root.id).collect();
-        self.said.retain(|thread, _| there.contains(&thread));
-        for question in asks {
-            self.want(question);
-        }
+        let last = self.threads.iter().map(|one| replied(&one.root).1).max();
+        self.threads_looked = Some(last.map_or(from, |last| last.max(from)));
+        self.look_at_replies(from, cx);
         // Seen on another device.
+        let seen = self.threads.iter().filter(|one| !one.mentioned);
+        let seen: Vec<Id> = seen.map(|one| one.root.id.clone()).collect();
         self.hide(cx, |one| match &one.place {
             Place::Thread { thread, .. } => {
                 one.id.starts_with("message:") && one.seq < 0 && seen.contains(thread)
             }
             _ => false,
         });
+    }
+
+    /// Asks for the replies after this time, and for the words that the list shows of a thread.
+    /// Those of an older question, or of the thread as it was before, stay only until the answer.
+    /// If nobody asks for them, they don't stay.
+    fn look_at_replies(&mut self, from: i64, cx: &Cx<'_>) {
+        let server = cx.server(self.number);
+        let mut asks = vec![];
+        let mut others = vec![];
+        for one in self.threads.iter().chain(self.older.iter().flatten()) {
+            let id = &one.root.id;
+            let now = replied(&one.root);
+            let channel = Some(&one.root.channel);
+            let wanted = self.is_wanted(Reason::Message, channel, server)
+                || one.mentioned && self.is_wanted(Reason::Mention, channel, server);
+            let said = self.said.get(id);
+            let is_same = said.is_some_and(|said| said.of == now && said.turn.is_some());
+            let for_list = self.listed && !is_same && (one.mentioned || said.is_some());
+            let is_asked = now.1 > from && wanted || for_list && asks.len() < WORDS;
+            if is_asked {
+                asks.push((id.clone(), one.mentioned));
+            }
+            if is_asked || said.is_some() && !is_same {
+                // Fewer replies: what was said last can be the one that is gone.
+                let is_less = said.is_some_and(|old| now.0 < old.of.0 || now.1 < old.of.1);
+                let stays = self.listed && is_asked && !is_less;
+                others.push((id.clone(), now, stays));
+            }
+        }
+        for (thread, of, stays) in others {
+            let old = self.said.remove(&thread);
+            let message = old.and_then(|said| said.message).filter(|_| stays);
+            let turn = None;
+            self.said.insert(thread, LastSaid { of, turn, message });
+        }
+        for (thread, mentioned) in asks {
+            self.turn += 1;
+            if let Some(said) = self.said.get_mut(&thread) {
+                said.turn = Some(self.turn);
+            }
+            // One that hasn't left is of no use any more, but nobody has heard yet of the replies
+            // that it was to look for.
+            let mut from = from;
+            self.todo.retain(|one| match one {
+                Question::Thread(own, since, ..) if *own == thread => {
+                    from = from.min(*since);
+                    false
+                }
+                _ => true,
+            });
+            let burst = Burst::default();
+            self.want(Question::Thread(thread, from, mentioned, self.turn, burst));
+        }
+        let all = self.threads.iter().chain(self.older.iter().flatten());
+        let there: Vec<&Id> = all.map(|one| &one.root.id).collect();
+        self.said.retain(|thread, _| there.contains(&thread));
     }
 
     /// Each thread is there once, and as it was said last.
@@ -284,20 +325,33 @@ impl One {
         }
     }
 
-    pub(super) fn older_threads(&mut self, page: ThreadPage) {
+    pub(super) fn older_threads(&mut self, page: ThreadPage, cx: &Cx<'_>) {
         // Nothing if the list was closed meanwhile.
-        if let Some(older) = &mut self.older {
+        let Some(older) = &mut self.older else {
+            return;
+        };
+        if let Some((mut found, wanted)) = self.renewing.take() {
+            found.extend(page.items);
+            if let Some(next) = page.next.clone().filter(|_| found.len() < wanted) {
+                self.renewing = Some((found, wanted));
+                self.want(Question::Older(next, self.pages));
+                return;
+            }
+            *older = found;
+        } else {
             older.extend(page.items);
-            self.next = page.next;
-            self.sort_older();
         }
+        self.next = page.next;
+        self.sort_older();
+        // Nothing of these is news.
+        self.look_at_replies(i64::MAX, cx);
     }
 
     pub(super) fn thread(
         &mut self,
         view: ThreadView,
         mut burst: Burst,
-        (from, mentioned, of): (i64, bool, Replied),
+        (from, mentioned, turn): (i64, bool, u32),
         cx: &mut Cx<'_>,
     ) {
         let server = cx.server(self.number);
@@ -314,7 +368,7 @@ impl One {
             && let Some((seq, _)) = older.filter(|(_, at)| *at > from.max(server - FRESH))
         {
             burst.before = Some(seq);
-            self.want(Question::Thread(root.id, from, mentioned, of, burst));
+            self.want(Question::Thread(root.id, from, mentioned, turn, burst));
             return;
         }
         let news = burst.messages.into_iter();
@@ -322,11 +376,10 @@ impl One {
         // What names this person comes before what only came last.
         let named = news.iter().rfind(|message| message.mentions_me);
         let message = named.or(news.last()).cloned();
-        // The thread can be another one by now, and this from before something was deleted there.
-        let is_current = |said: &LastSaid| said.of == Some(of);
-        if self.said.get(&root.id).is_some_and(is_current) {
-            let of = Some(of);
-            self.said.insert(root.id.clone(), LastSaid { of, message });
+        // Otherwise it was asked for again since, or the list comes and does that.
+        let said = self.said.get_mut(&root.id);
+        if let Some(said) = said.filter(|said| said.turn == Some(turn)) {
+            said.message = message;
         }
         for message in news.into_iter().filter(|message| message.at > from) {
             let reason = match message.mentions_me {
@@ -655,9 +708,9 @@ impl One {
         self.hide(cx, |one| one.id == id);
     }
 
-    pub(super) fn all_reviews(&mut self, items: Vec<Queued>, cx: &mut Cx<'_>) {
+    pub(super) fn all_reviews(&mut self, queue: Queue, cx: &mut Cx<'_>) {
         let server = cx.server(self.number);
-        let first = self.queue.is_none();
+        let items = queue.items;
         self.queue = Some(items.clone());
         // The same can be there for another reason too, such as because it is assigned to them.
         // Only this one is announced.
@@ -672,10 +725,23 @@ impl One {
             let gone = |id: &str| id.starts_with("review:") && !there.iter().any(|own| own == id);
             book.decided.retain(|(id, _)| !gone(id));
         }
-        for one in items {
+        // What the book forgets isn't new for that, however many there are.
+        let before = mem::take(&mut self.requested);
+        self.requested = queue.synced_at.map(|_| there);
+        for (at, one) in items.into_iter().enumerate() {
             let id = review(&one.item);
-            // Only the first answer tells what was there before.
-            if first || self.choices.no_reviews() {
+            let Some(before) = &before else {
+                // Only the first answer tells what was there before. A push for one of the newest
+                // can still come.
+                if at < LATE {
+                    self.decide(&id, server);
+                }
+                continue;
+            };
+            if before.contains(&id) {
+                continue;
+            }
+            if self.choices.no_reviews() {
                 self.decide(&id, server);
                 continue;
             }

@@ -4,6 +4,7 @@
 mod avatar;
 mod composer;
 mod dialog;
+mod draft;
 mod drag;
 mod field;
 mod grid;
@@ -18,6 +19,7 @@ pub use aulora_web_theme::icons::{self, Icon};
 pub use avatar::{Face, Paint, Painter, avatar, begin as begin_faces, for_good};
 pub use composer::{Assist, Composer, composes, sends};
 pub use dialog::{Confirm, Dialog};
+pub use draft::Taken;
 pub use drag::{Drag, Point, scroll_near_edge};
 pub use field::{Choice, Field, TextArea, TextField, Toggle, empties, focus_when_drawn, set_back};
 pub use grid::{Grid, GridCell};
@@ -27,7 +29,7 @@ pub use menu::{Menu, MenuItem};
 pub use near::{follows, when_near};
 pub use once::{For, Show};
 pub use rows::{Rows, Timeline};
-pub use text::{Flag, Taken, Text, merged};
+pub use text::{Flag, Text, merged};
 
 use leptos::{
     prelude::{Effect, untrack},

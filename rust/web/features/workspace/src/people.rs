@@ -205,7 +205,7 @@ fn person(shell: Shell, id: Id) -> AnyView {
         let at = last_online.get().filter(|_| offline.get())?;
         Some(view! { <p class="hint">{format!("Last online {}", moment(at))}</p> })
     };
-    let about = user();
+    let (about, asked) = (user(), note.ask());
     spawn_local(async move {
         let http = shell.http();
         let user = about.clone();
@@ -214,7 +214,10 @@ fn person(shell: Shell, id: Id) -> AnyView {
         }
         if let Ok(Some(found)) = http.ask(&GetNote { about }).await {
             let saved = found.body.unwrap_or_default();
-            note.follow(saved.clone());
+            if !note.answer(asked, saved.clone()) {
+                // They have saved another one since.
+                return;
+            }
             seen.try_set(Some(found.updated_at));
             // Somebody who was quicker hasn't seen it, and saving would replace it.
             let typed = note.value.try_get_untracked();
