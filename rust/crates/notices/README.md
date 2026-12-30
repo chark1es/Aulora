@@ -111,7 +111,7 @@ In that process nobody knows the channels, so the title has only the person's na
 
 - **Someone at the door of a meeting** is new until a host answers. Nobody can mark that.
 - **Reviews:** only what GitHub asks this person to review is new. The rest of their queue is in the list, and
-  never counts.
+  never counts. With another GitHub account, what waits there already is no news either.
 
 A reply that names nobody is announced in threads that someone follows, and in all threads of a channel that they
 set to all messages by itself. That is the rule for pushes, too. Notes have no notices.
