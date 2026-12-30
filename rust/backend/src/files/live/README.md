@@ -60,6 +60,9 @@ tab don't add up to what Google says, it can be read and not edited.
    once more. If a place is gone or changed, or what the edit would replace isn't as the person saw it, nothing is
    done and the answer is `Moved`.
 
+`merged` also says that others have only given something in the tab another look. What waits behind this edit goes on from its
+answer, and could replace that look unseen.
+
 ## Once, in a Doc
 
 Google has no operation IDs. So every edit also leaves a **named range** in the document, in the same request:
@@ -94,15 +97,22 @@ as a view of an Excel file. `EditGoogle` takes the same `SheetEdit` steps. Texts
    edit replaces, and for a number if the cell shows numbers in another way by now. **Whatever isn't compared needs the
    very version that the person saw,** by the time of its last change: a formula, because it reads other cells, and
    everything about rows, columns, merged cells and sheets. After half an hour the server has forgotten the screen, and
-   then any change of the spreadsheet counts.
+   then any change of the spreadsheet counts. A new value takes away the looks that parts of a text have, so those have to
+   be the ones that the person saw.
 2. All steps go to Google in one request, which it carries out as a whole or not at all.
 3. The cells are read back. `review` lists each that holds something else by now, with what the person typed, so
-   that they can put it back. **The server never does that by itself.**
+   that they can put it back, and the format that a number was meant in: 20 dollars aren't 20 euros. **The server never
+   does that by itself.**
+
+**Whoever types on while a save is on its way goes on from its answer.** If somebody had changed the spreadsheet before that
+save, the revision in the answer ends with a `+`, also if nothing on the screen is another. From there on plain values still
+go in, compared with what the person saw and has written since. A formula, or anything else that needs the very version, is
+`Moved` until the document has been read again. Clients need to know nothing of the `+`.
 
 **What isn't certain:** if somebody writes into the same cell between steps 1 and 2, which are about a second
 apart, their text is overwritten, and neither of them is told. Google keeps it in the version history. The same
-goes for rows that somebody adds in that second: then the edit lands beside its place, and `review` shows it only
-for cells that were set, not for formats.
+goes for whatever they do elsewhere in it, which then has no `+`, and for rows that somebody adds in that second: then
+the edit lands beside its place, and `review` shows it only for cells that were set, not for formats.
 
 Google's data doesn't show afterwards that this has happened. The last person who changed the file is then the one
 whose edit overwrote the other's, the time is that edit's, and Drive's `version` rises by a number that nobody states,
@@ -130,9 +140,9 @@ the server knows which name each one has. A shape inside a group says where it i
 
 **An edit is made only to the revision that it was planned for** (`requiredRevisionId`), so nothing of anybody else's
 is overwritten, not even within a second. If there is a newer one, the server finds the same slides, shapes and
-paragraphs in it by their names and plans the edit there. If one of them is gone or reads differently, nothing is done
-and the answer is `Moved`. A slide that somebody has changed isn't removed. After three tries against others who
-keep writing it is `Moved` too.
+paragraphs in it by their names and plans the edit there. If one of them is gone or reads differently, or if letters that
+the edit replaces look different, nothing is done and the answer is `Moved`. A slide that somebody has changed isn't
+removed. After three tries against others who keep writing it is `Moved` too.
 
 **Once.** A request whose answer was lost can't get in any more as soon as there is another revision, and until then
 it can be sent again without a danger: Google takes one of the two. If there is another revision, the server compares

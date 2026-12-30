@@ -8,7 +8,7 @@
 use crate::trouble::{Trouble, again};
 use aulora_api::{
     Failure, Id,
-    documents::Edits,
+    documents::{Edits, SheetEdit},
     files::{Edit, EditGoogle, Edited, EditedGoogle, GoogleChange, Once, Review},
 };
 use serde::{Deserialize, Serialize};
@@ -34,13 +34,53 @@ fn count(edits: &Edits) -> usize {
     steps!(edits, steps => steps.len())
 }
 
+/// A cell and the format that its number is meant in, whichever comes first. `20` alone would be
+/// another amount: dollars where somebody has typed euros.
+fn belong(one: &SheetEdit, next: &SheetEdit) -> bool {
+    match (one, next) {
+        (
+            SheetEdit::Set { sheet, cell, .. },
+            SheetEdit::FormatCells {
+                sheet: other,
+                range,
+                format,
+            },
+        )
+        | (
+            SheetEdit::FormatCells {
+                sheet: other,
+                range,
+                format,
+            },
+            SheetEdit::Set { sheet, cell, .. },
+        ) => format.number.is_some() && sheet == other && cell == range,
+        _ => false,
+    }
+}
+
+/// How many steps leave together: as many as the server takes, but nothing that only means
+/// something with the next one goes without it.
+fn batch(edits: &Edits) -> usize {
+    let most = count(edits).min(STEPS);
+    let Edits::Workbook(steps) = edits else {
+        return most;
+    };
+    let is_whole = |at: &usize| match steps.get(*at) {
+        Some(next) => !belong(&steps[at - 1], next),
+        None => true,
+    };
+    // Somebody can't have gone back and forth in one cell for so long.
+    (1..=most).rev().find(is_whole).unwrap_or(most)
+}
+
 /// Takes the first steps away, as many as one batch may have.
 fn first(edits: &mut Edits) -> Edits {
+    let most = batch(edits);
     macro_rules! cut {
         ($($kind:ident),*) => {
             match edits {
                 $(Edits::$kind(steps) => {
-                    let rest = steps.split_off(steps.len().min(STEPS));
+                    let rest = steps.split_off(most);
                     Edits::$kind(std::mem::replace(steps, rest))
                 })*
             }
@@ -544,7 +584,11 @@ impl Session {
 mod tests {
     use super::*;
     use crate::trouble::failure;
-    use aulora_api::{Code, documents::TextEdit, files::Saved};
+    use aulora_api::{
+        Code,
+        documents::{CellContent, CellFormat, TextEdit},
+        files::Saved,
+    };
 
     fn id(text: &str) -> Id {
         Id::new(text).unwrap()
@@ -671,6 +715,53 @@ mod tests {
         }
         assert_eq!(all, many);
         assert_eq!(session.state(), State::Saved);
+    }
+
+    /// `20` for a cell that shows dollars, and the euros that it was typed in. The server takes 100
+    /// steps, and between two batches somebody else can be faster, or the app ends.
+    #[test]
+    fn an_amount_never_leaves_without_its_currency() {
+        let set = |cell: &str| SheetEdit::Set {
+            sheet: "Costs".into(),
+            cell: cell.into(),
+            seen: CellContent::Empty,
+            content: CellContent::Number(20.),
+            number: None,
+        };
+        let euros = |cell: &str| SheetEdit::FormatCells {
+            sheet: "Costs".into(),
+            range: cell.into(),
+            format: CellFormat {
+                number: Some("\"€\"0".into()),
+                ..CellFormat::default()
+            },
+        };
+        for pair in [[set("B1"), euros("B1")], [euros("B1"), set("B1")]] {
+            for (before, expected) in [(98, [100, 1]), (99, [99, 3]), (100, [100, 3])] {
+                let mut steps: Vec<_> =
+                    (0..before).map(|at| set(&format!("A{}", at + 1))).collect();
+                steps.extend(pair.clone());
+                steps.push(set("C1"));
+                let mut session = Session::new(file(1));
+                assert!(session.push(Edits::Workbook(steps.clone())));
+                let mut all = Vec::new();
+                for (save, count) in [("s1", expected[0]), ("s2", expected[1])] {
+                    let Some(Request::File(edit)) = session.next(|| id(save), 1, 0) else {
+                        panic!("nothing leaves");
+                    };
+                    let Edits::Workbook(batch) = edit.edits else {
+                        panic!("another kind");
+                    };
+                    assert_eq!(batch.len(), count, "{before}");
+                    all.extend(batch);
+                    session.answered(Ok(saved(2, false, None)), 0);
+                }
+                assert_eq!((all, session.state()), (steps, State::Saved));
+            }
+        }
+        // More than one batch of one cell is still sent.
+        let steps = (0..90).flat_map(|_| [set("B1"), euros("B1")]).collect();
+        assert_eq!(batch(&Edits::Workbook(steps)), 100);
     }
 
     #[test]

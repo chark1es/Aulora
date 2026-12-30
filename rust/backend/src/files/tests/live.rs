@@ -512,6 +512,40 @@ async fn others_who_write_at_the_same_time_lose_nothing() {
     rig.world.server.close().await;
 }
 
+/// Google puts new letters together with a look that somebody has just given to others. What waits
+/// behind this save goes on from its answer and can replace those, so the person hears of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_that_somebody_has_just_given_is_heard_of() {
+    let Some(rig) = Rig::new(&["one", "two"]).await else {
+        return;
+    };
+    // The first letters of the first paragraph, and those of the second.
+    for (save, start) in [("a", 1), ("b", 7)] {
+        let seen = rig.revision().await;
+        let range = json!({"startIndex": start, "endIndex": start + 2, "tabId": "t.0"});
+        let first = rig.text().lines().next().unwrap().to_owned();
+        let count = first.chars().count();
+        let edit = rig.steps(save, &seen, vec![typed(0, &first, count, count, "!")]);
+        rig.theirs(json!([{"updateTextStyle":
+            {"range": range, "textStyle": {"italic": true}, "fields": "italic"}}]));
+        let answer = rig.send(&edit).await.unwrap();
+        let EditedGoogle::Saved {
+            merged: true,
+            review,
+            ..
+        } = &answer
+        else {
+            panic!("{answer:?}");
+        };
+        assert!(review.is_empty(), "{review:?}");
+    }
+    // Nobody else is there.
+    let seen = rig.revision().await;
+    let edit = rig.steps("c", &seen, vec![typed(0, "one!!", 5, 5, "?")]);
+    alone(&rig.send(&edit).await.unwrap());
+    rig.world.server.close().await;
+}
+
 /// Google would put a deletion together with what others have just written there, and delete
 /// that too. So nothing is removed but from the very revision that the person saw, or from one
 /// where it is still the same.

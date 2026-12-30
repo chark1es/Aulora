@@ -862,7 +862,9 @@ pub enum GoogleChange {
 pub enum EditedGoogle {
     /// It is in the document.
     Saved {
-        /// The document's by now. `None` if it couldn't be read again.
+        /// The document's by now, to go on from. `None` if it couldn't be read again. For a
+        /// spreadsheet that others have changed where this person may not have looked, only plain
+        /// values can go on from it: anything else is `Moved` until the document was read again.
         revision: Option<String>,
         /// The tab reads differently than after this change alone: read it again.
         merged: bool,
@@ -903,6 +905,11 @@ pub struct Review {
 #[serde(rename_all = "camelCase")]
 pub struct ReviewedCell {
     pub yours: CellContent,
+    /// The format that the number in `yours` was meant in, and `General` for none, as in
+    /// [`SheetEdit::Set`](crate::documents::SheetEdit::Set). `20` dollars aren't `20` euros. Nothing if
+    /// nobody said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<String>,
     pub now: Option<CellContent>,
 }
 

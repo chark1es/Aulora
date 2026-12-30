@@ -124,6 +124,13 @@ impl RawCell {
         (!none).then(|| serde_json::to_string(&rest).unwrap_or_default())
     }
 
+    /// The looks of parts of its text, as Google says them.
+    fn runs(&self) -> Option<String> {
+        let runs = self.text_format_runs.as_ref()?;
+        let none = runs.as_array().is_some_and(Vec::is_empty);
+        (!none).then(|| runs.to_string())
+    }
+
     /// Whether its text looks one way in one part and another way in the next. Each entry goes to
     /// the next one, and the first is left out if it says nothing.
     fn is_parted(&self) -> bool {
@@ -349,6 +356,8 @@ pub(super) struct Held {
     rest: Rest,
     /// See [`RawCell::unseen`].
     unseen: Option<String>,
+    /// Which of its letters look another way than the cell. They go with its value.
+    runs: Option<String>,
     is_parted: bool,
 }
 
@@ -378,6 +387,8 @@ impl RawFormat {
     }
 }
 
+/// What each row or column holds, by its number, see [`Window::lines`].
+pub(super) type Lines = BTreeMap<u32, Vec<(u32, String)>>;
 /// Cells that say something of their look, by row and column.
 pub(super) type Looks = BTreeMap<(u32, u32), (CellFormat, Rest)>;
 /// A column or a row, how wide or high it is if somebody has changed that, and whether it is hidden.
@@ -544,6 +555,7 @@ fn window(sheet: i64, area: Area, raw: &RawData) -> Window {
                 format: u32::try_from(look).unwrap_or(0),
                 rest,
                 unseen,
+                runs: cell.runs(),
                 is_parted: cell.is_parted(),
             };
             cells.insert((row, column), held);
@@ -581,6 +593,12 @@ fn window(sheet: i64, area: Area, raw: &RawData) -> Window {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often this thread has worked out what the lines of a window hold.
+    pub(super) static WORKED_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Window {
     pub fn content(&self, row: u32, column: u32) -> CellContent {
         let held = self.cells.get(&(row, column));
@@ -589,8 +607,10 @@ impl Window {
 
     /// What each row holds, or each column, by its number, to see whether any was added or taken
     /// away. Those that hold nothing are left out.
-    pub fn lines(&self, columns: bool) -> BTreeMap<u32, Vec<(u32, String)>> {
-        let mut lines: BTreeMap<u32, Vec<(u32, String)>> = BTreeMap::new();
+    pub fn lines(&self, columns: bool) -> Lines {
+        #[cfg(test)]
+        WORKED_OUT.set(WORKED_OUT.get() + 1);
+        let mut lines = Lines::new();
         for ((row, column), held) in &self.cells {
             if held.content == CellContent::Empty {
                 continue;
@@ -660,6 +680,50 @@ impl Window {
         Some((pattern, held.and_then(|held| held.rest[0].as_deref())))
     }
 
+    /// Which letters of a cell look another way than the rest. `None` if the window doesn't show the
+    /// cell, and `Some(None)` if there are none.
+    pub fn runs(&self, row: u32, column: u32) -> Option<Option<&str>> {
+        let held = self.cells.get(&(row, column));
+        let runs = held.and_then(|held| held.runs.as_deref());
+        self.area.holds(row, column).then_some(runs)
+    }
+
+    /// The same window after somebody has written `content` into a cell of it. If they have also given
+    /// it a format for its number, that comes from how the cell is `now`. Whatever else is another
+    /// one there stays as it was in this window: they haven't seen it.
+    pub fn write(&mut self, (row, column): (u32, u32), content: CellContent, now: Option<&Self>) {
+        if !self.area.holds(row, column) {
+            return;
+        }
+        let place = (row, column);
+        let held = self.cells.entry(place).or_insert_with(|| Held {
+            content: CellContent::Empty,
+            result: None,
+            format: 0,
+            rest: Rest::default(),
+            unseen: None,
+            runs: None,
+            is_parted: false,
+        });
+        (held.content, held.result) = (content, None);
+        (held.runs, held.is_parted) = (None, false);
+        let Some((pattern, kind)) = now.and_then(|now| now.number(row, column)) else {
+            return;
+        };
+        held.rest[0] = kind.map(str::to_owned);
+        let look = self.formats.get(held.format as usize);
+        let look = CellFormat {
+            number: pattern.map(str::to_owned),
+            ..look.cloned().unwrap_or_default()
+        };
+        let known = self.formats.iter().rposition(|it| *it == look);
+        let at = known.unwrap_or_else(|| {
+            self.formats.push(look);
+            self.formats.len() - 1
+        });
+        held.format = u32::try_from(at).unwrap_or(0);
+    }
+
     /// The widths of these columns, or the heights of these rows, and whether they are hidden.
     /// None if the window doesn't show them all.
     pub fn sizes(&self, columns: bool, (from, to): (u32, u32)) -> Option<Vec<Size>> {
@@ -712,7 +776,8 @@ impl Window {
                 CellContent::Text(text) | CellContent::Formula(text) => text.len(),
                 _ => 0,
             };
-            own + held.unseen.as_ref().map_or(0, String::len)
+            let runs = held.runs.as_ref().map_or(0, String::len);
+            own + runs + held.unseen.as_ref().map_or(0, String::len)
         };
         self.cells
             .values()
