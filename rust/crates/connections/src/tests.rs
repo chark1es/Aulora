@@ -1868,6 +1868,49 @@ fn a_title_that_is_only_a_number_can_be_copied_too() {
     assert_eq!(app.services.unwritten_words(), ["404"]);
 }
 
+/// Nobody can do anything with IDs, days and time zones.
+#[test]
+fn of_a_form_only_what_somebody_has_written_can_be_copied() {
+    let mut app = App::connected();
+    app.slow = true;
+    let words = |app: &mut App, name: &str, form: Value| {
+        app.call(|services, accounts, now| services.typed(accounts, name, form.to_string(), now));
+        let words = app.services.unwritten_words();
+        app.call(|services, accounts, now| services.typed(accounts, name, String::new(), now));
+        words
+    };
+    let event = |title: &str, place: &str, was: Value| {
+        json!({
+            "form": {
+                "title": title, "place": place, "description": "", "zone": "Europe/Berlin",
+                "times": {"first": "2027-03-01", "from": 600}, "was": was,
+            },
+            "typed": ["2027-03-01", "10:00", "2027-03-01", "11:00"],
+            "calendar": "work", "of": null,
+        })
+    };
+    let new = event("Pack the maps", "Boat house", Value::Null);
+    let both = "Title: Pack the maps\nPlace: Boat house";
+    assert_eq!(words(&mut app, "event", new), [both]);
+    // They have only changed the title of this one.
+    let was = json!({"title": "Pack", "location": "Boat house", "description": ""});
+    let changed = event("Pack the maps", "Boat house", was);
+    assert_eq!(words(&mut app, "event", changed), ["Pack the maps"]);
+    let times_only = event("", "", Value::Null);
+    assert!(words(&mut app, "event", times_only).is_empty());
+
+    let meeting = json!({
+        "form": {"title": "Pack the maps", "description": "Bring a lamp", "first": "2027-03-01",
+            "people": ["theo"], "channel": "general"},
+        "typed": ["2027-03-01", "10:00", "30", "5"], "of": "m1",
+        "was": {"title": "Pack the maps", "description": "", "first": "2027-03-01"},
+    });
+    assert_eq!(words(&mut app, "meeting", meeting), ["Bring a lamp"]);
+    // It is a title, even if it looks like something else.
+    let name = card_draft(PULL);
+    assert_eq!(words(&mut app, &name, json!({"a": 1})), ["{\"a\":1}"]);
+}
+
 #[test]
 fn a_calendar_without_a_connection_shows_what_it_knows_and_reminds_once() {
     let mut app = App::connected();
