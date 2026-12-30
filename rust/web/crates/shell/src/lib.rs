@@ -38,7 +38,7 @@ mod tips;
 mod worker;
 #[cfg(target_family = "wasm")]
 pub use {
-    again::{again, failed, follow_stream},
+    again::{again, follow_stream},
     draft::{Draft, Rewrite, UNSTORED, settled},
     frame::{Options, Section, run},
     part::{
@@ -51,6 +51,8 @@ pub use {
     theme::ThemePicker,
 };
 
+#[cfg(target_family = "wasm")]
+pub use again::failed;
 pub use aulora_web_client::{Badge, Feature, Owner, Route, mistakes};
 
 #[cfg(target_family = "wasm")]

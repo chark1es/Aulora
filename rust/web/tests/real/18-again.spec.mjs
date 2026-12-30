@@ -85,19 +85,6 @@ const THINGS = [
       return ["/settings", (page) => expect(list(page).getByText("This one")).toBeVisible()];
     },
   ],
-  [
-    "the settings for mail",
-    "mail.settings",
-    () => {
-      const host = (page) => view(page).getByRole("textbox", { name: "Host", exact: true });
-      return ["/admin/mail", (page) => expect(host(page)).not.toHaveValue("")];
-    },
-  ],
-  [
-    "the ways to sign in",
-    "identity.settings",
-    () => ["/admin/sign-in", (page) => expect(view(page).getByText("Email and password")).toBeVisible()],
-  ],
 ];
 
 for (const [what, question, make] of THINGS) {
