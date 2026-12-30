@@ -1737,6 +1737,68 @@ fn two_who_fill_the_same_empty_field_do_not_write_it_together() {
     assert!(is_moved(&made(Format::Text, base, Some(head), edits)));
 }
 
+/// What somebody has put at the end can end in another way than the file did.
+#[test]
+fn a_row_at_the_end_is_never_joined_to_another() {
+    let edit = |base: &str, head: &str, steps| {
+        let (base, head) = (base.as_bytes(), head.as_bytes());
+        made(Format::Text, base, Some(head), steps)
+    };
+    let row = GridEdit::InsertRow {
+        row: 2,
+        values: vec!["c".into(), "3".into()],
+    };
+    // Whether it goes there depends on both ends.
+    for (base, head, wanted) in [
+        (
+            "n,m\na,1\n",
+            "n,m\na,1\nb,2\n",
+            Some("n,m\na,1\nb,2\nc,3\n"),
+        ),
+        ("n,m\na,1\n", "n,m\na,1\nb,2", None),
+        ("n,m\na,1", "n,m\na,1\nb,2", None),
+        ("n,m\na,1", "n,m\na,1\n", None),
+        ("n,m\na,1", "n,m\nb,2\na,1", Some("n,m\nb,2\na,1\nc,3")),
+        // The new one ends as the one that it stands behind.
+        (
+            "n,m\r\na,1\r\n",
+            "n,m\r\na,1\r\nb,2\r\n",
+            Some("n,m\r\na,1\r\nb,2\r\nc,3\r\n"),
+        ),
+        ("n,m\r\na,1\r\n", "n,m\na,1\n", None),
+        ("n,m\r\na,1\r\n", "n,m\r\na,1\r\nb,2", None),
+        // Quotes that somebody left open would take it in, and a row can end on another line.
+        ("n,m\na,1\n", "n,m\na,1\nb,\"2\n", None),
+        (
+            "n,m\na,1\n",
+            "n,m\na,1\nb,\"2\n2\"\n",
+            Some("n,m\na,1\nb,\"2\n2\"\nc,3\n"),
+        ),
+        ("n,m\na,1\n", "n,m\na,1\nb,\"2\n2\"", None),
+    ] {
+        let done = edit(base, head, Edits::Grid(vec![row.clone()]));
+        match wanted {
+            Some(wanted) => assert_eq!(done.unwrap(), wanted.as_bytes(), "{base:?} {head:?}"),
+            None => assert!(is_moved(&done), "{base:?} {head:?} {done:?}"),
+        }
+    }
+    // The last row goes, and what came behind it stays.
+    let gone = Edits::Grid(vec![GridEdit::RemoveRow { row: 1 }]);
+    let done = edit("n,m\na,1\n", "n,m\na,1\nb,2", gone);
+    assert_eq!(done.unwrap(), b"n,m\nb,2");
+    // A text: the last line loses its break, or another one comes behind it.
+    let typed = |start: usize, seen: &str, new: &str| {
+        Edits::Text(vec![TextEdit {
+            start,
+            end: start + seen.len(),
+            seen: seen.into(),
+            new: new.into(),
+        }])
+    };
+    assert!(is_moved(&edit("a\nb\n", "a\nb\nc\n", typed(2, "b\n", "B"))));
+    assert!(is_moved(&edit("a\nb\n", "a\nb\nc", typed(4, "", "d\n"))));
+}
+
 /// Chance that is the same in every run.
 fn dice(seed: u64) -> impl FnMut(usize) -> usize {
     let mut number = seed;

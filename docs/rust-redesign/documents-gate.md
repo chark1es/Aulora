@@ -85,9 +85,9 @@ that no file has: `whatever_happens_to_a_sheet_an_old_edit_gets_into_its_own_cel
 | PDF: a highlight, a drawing, a comment | What the page shows but for its marks | `an_old_mark_goes_only_onto_the_page_that_it_was_made_for` ◦, `a_page_shows_the_same_until_something_but_a_mark_changes_it` ◦ |
 | PDF: taking a mark off | Its name and its text | `a_mark_is_taken_off_again_unless_somebody_was_faster` |
 | A picture: turning, cutting | Nothing: with another version there it is always `Moved` | `an_old_change_of_a_picture_is_never_made_to_another` ◦ |
-| Text | The lines that it touches, and one beside whatever is put in | `what_is_put_at_an_edge_needs_a_line_that_stayed` ◦, `text_and_tables_keep_what_others_wrote`, `an_old_change_of_columns_fits_only_the_same_rows` ◦ |
+| Text | The lines that it touches, and one beside whatever is put in. At the end also whether what others added there ends with a break | `what_is_put_at_an_edge_needs_a_line_that_stayed` ◦, `a_row_at_the_end_is_never_joined_to_another` ◦, `text_and_tables_keep_what_others_wrote`, `an_old_change_of_columns_fits_only_the_same_rows` ◦ |
 | CSV: a field, removing a row | The whole row, also one on several lines | `text_and_tables_keep_what_others_wrote`, `two_who_fill_the_same_empty_field_do_not_write_it_together` ◦ |
-| CSV: a new row | The first row, how many columns there are, and the row that it goes in front of | `an_old_change_of_columns_fits_only_the_same_rows` ◦ |
+| CSV: a new row | The first row, how many columns there are, and the row that it goes in front of or, at the end, behind. There also whether what others added ends with a break | `an_old_change_of_columns_fits_only_the_same_rows` ◦, `a_row_at_the_end_is_never_joined_to_another` ◦ |
 | CSV: a new column, removing one | The whole file | The same |
 | Google Docs: typing, new paragraphs, tables, rows and columns | Nothing: Google puts them together with what others write, as long as it still knows the revision. After that as in Word | `others_who_write_at_the_same_time_lose_nothing` |
 | Google Docs: typing over, a look, a link, joining | All that Google says of the paragraph, and only for the very revision | `a_stale_edit_of_a_google_doc_needs_the_same_place_and_the_same_look` ◦, `letters_that_are_typed_over_go_and_new_ones_take_nothing` ◦ |
