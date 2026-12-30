@@ -30,6 +30,7 @@ use serde_json::{Map, Value};
 use crate::{
     Agenda, Back, Ctx, GitHub, Goal, Guests, Letter, Linked, Links, Making, Meetings, Part, Say,
     Shown, Step, Subject, Transcripts, Wish,
+    authors::{self, Authors},
     cabinet::{Came, Job, LETTERS, Place},
     drafts::{Drafts, Release},
     github::Look,
@@ -40,8 +41,12 @@ const WORKSPACE: &str = "workspace";
 const NO_ID: &str = "This device can’t do that right now. Try again.";
 const BUSY: &str = "What you sent before this is still being saved. Try again in a moment.";
 const NO_GITHUB: &str = "Connect your GitHub account first. What you wrote stays here.";
+const OTHER_GITHUB: &str = "Another GitHub account is connected by now. Look at your comment again, and \
+                            send it once more.";
 const NO_CALENDAR: &str =
     "There is no calendar to put it in. Connect Google Calendar and allow changes first.";
+/// How the names of the drafts for comments begin.
+const COMMENT: &str = "comment.";
 /// The name of the draft for a meeting, in every client.
 const MEETING: &str = "meeting";
 const UNSTORED: &str = "Your meeting hasn’t left yet, because this device can’t store it right now. It \
@@ -150,6 +155,7 @@ pub struct Services {
     pub(crate) transcripts: Transcripts,
     letters: Letters,
     drafts: Drafts,
+    authors: Authors,
     /// What the device couldn't say, until it can.
     unread: BTreeSet<String>,
     /// When to ask it again, and how often somebody has.
@@ -190,6 +196,7 @@ impl Services {
             transcripts: Transcripts::default(),
             letters: Letters::default(),
             drafts: Drafts::default(),
+            authors: Authors::default(),
             unread: BTreeSet::new(),
             reread: None,
             tries: 0,
@@ -201,6 +208,7 @@ impl Services {
         let step = this.act(accounts, now, |this, ctx| {
             this.links.begin(ctx);
             this.drafts.begin(ctx);
+            Authors::begin(ctx);
             this.letters.begin(ctx);
             this.agenda.begin(ctx);
             this.meetings.begin(ctx);
@@ -390,6 +398,7 @@ impl Services {
         if account.is_some_and(|own| own.lists.standing() == Standing::Outside) {
             self.end_making(ctx);
             self.drafts.forget(ctx);
+            self.authors.retain(ctx, |_| false);
             self.letters.forget(ctx);
             self.acts.retain(|act| act.waits.is_none());
             self.over = None;
@@ -697,7 +706,8 @@ impl Services {
                     this.reads = this.reads.saturating_sub(1);
                 }
                 let is_letter = place == Place::Letters;
-                if is_unread && (is_letter || Drafts::is_own(&slot)) {
+                let is_kept = Drafts::is_own(&slot) || slot == authors::SLOT;
+                if is_unread && (is_letter || is_kept) {
                     this.unread.insert(slot.clone());
                     this.later(ctx);
                 }
@@ -705,10 +715,17 @@ impl Services {
                     this.letters.came(ctx, &slot, came);
                     continue;
                 }
+                if slot == authors::SLOT {
+                    this.authors.came(ctx, &came);
+                    this.sweep_authors(ctx);
+                    continue;
+                }
                 if Drafts::is_own(&slot) {
                     let is_found = matches!(came, Came::Found(_));
                     let is_lost = matches!(came, Came::Lost);
                     this.drafts.came(ctx, &slot, came);
+                    // The outbox can have taken a comment at the very end of the last run.
+                    this.sweep_authors(ctx);
                     this.leave(ctx);
                     this.settle(ctx);
                     if is_lost {
@@ -764,6 +781,7 @@ impl Services {
     ) -> Step {
         self.act(accounts, now, |this, ctx| {
             let is_back = this.drafts.ended(ctx, op, result.is_ok());
+            this.sweep_authors(ctx);
             this.letters
                 .written(ctx, op, result, is_back.unwrap_or_default());
         })
@@ -1090,9 +1108,68 @@ impl Services {
         })
     }
 
+    /// The name of the GitHub account that is connected now. Show it where somebody writes a comment.
+    pub fn commenter(&self) -> Option<&str> {
+        let account = self.links.active(Service::Github)?.account.as_ref()?;
+        Some(account.name.as_str())
+    }
+
+    /// The same name, if somebody has begun the comment there with another account. Then ask before it
+    /// goes out, and call [`Services::comment_as`] after a yes.
+    pub fn other_commenter(&self, subject: &Subject) -> Option<&str> {
+        let account = self.links.active(Service::Github)?.account.as_ref()?;
+        let begun = self.authors.of(&comment_draft(subject))?;
+        (begun != account.id).then_some(account.name.as_str())
+    }
+
+    /// Notes with which account a comment is begun.
+    fn sign(&mut self, ctx: &mut Ctx<'_>, draft: &str) {
+        let is_written = self.drafts.get(draft).is_some_and(|text| !text.is_empty());
+        let account = self.links.active(Service::Github);
+        let account = account.and_then(|one| one.account.as_ref());
+        if draft.starts_with(COMMENT)
+            && is_written
+            && let Some(account) = account
+        {
+            self.authors.begun(ctx, draft, &account.id);
+        }
+        self.sweep_authors(ctx);
+    }
+
+    /// The next comment there is a new one. Words that are only on their way can still come back.
+    fn sweep_authors(&mut self, ctx: &mut Ctx<'_>) {
+        let drafts = &self.drafts;
+        self.authors.retain(ctx, |draft| {
+            drafts.get(draft) != Some("") || drafts.is_sending(draft)
+        });
+    }
+
     /// Sends what is written in the draft [`comment_draft`] of this subject, and clears it.
-    /// [`Services::letters`] has the comment until GitHub does.
+    /// [`Services::letters`] has the comment until GitHub does. Nothing leaves if it was begun with
+    /// another GitHub account, see [`Services::other_commenter`].
     pub fn comment(&mut self, accounts: &mut Accounts, subject: &Subject, now: Now) -> Step {
+        self.send_comment(accounts, subject, None, now)
+    }
+
+    /// The same with the GitHub account that is connected now, whoever began it. `name` is the one
+    /// that the person has read: if it is another one by now, nothing leaves.
+    pub fn comment_as(
+        &mut self,
+        accounts: &mut Accounts,
+        subject: &Subject,
+        name: &str,
+        now: Now,
+    ) -> Step {
+        self.send_comment(accounts, subject, Some(name), now)
+    }
+
+    fn send_comment(
+        &mut self,
+        accounts: &mut Accounts,
+        subject: &Subject,
+        agreed: Option<&str>,
+        now: Now,
+    ) -> Step {
         self.act(accounts, now, |this, ctx| {
             let name = comment_draft(subject);
             let body = match this.drafts.get(&name).and_then(check) {
@@ -1104,6 +1181,11 @@ impl Services {
             let Some(account) = account.and_then(|one| one.account.as_ref()) else {
                 return ctx.tell(NO_GITHUB);
             };
+            let begun = this.authors.of(&name);
+            let is_own = begun.is_none_or(|begun| begun == account.id);
+            if agreed.map_or(!is_own, |agreed| agreed != account.name) {
+                return ctx.tell(OTHER_GITHUB);
+            }
             let wish = Wish::Comment {
                 account: account.id.clone(),
                 repository: subject.repository.clone(),
@@ -1517,6 +1599,7 @@ impl Services {
                 this.drafts.typed(ctx, &leaving_draft(name), String::new());
             }
             this.drafts.typed(ctx, name, text);
+            this.sign(ctx, name);
         })
     }
 }
@@ -1540,5 +1623,5 @@ pub fn reply_draft(key: &Key) -> String {
 /// The name of the draft for a comment there.
 pub fn comment_draft(subject: &Subject) -> String {
     let repository = subject.repository.to_lowercase();
-    format!("comment.{repository}#{}", subject.number)
+    format!("{COMMENT}{repository}#{}", subject.number)
 }

@@ -39,6 +39,9 @@ pub struct ThreadView {
     host: Host,
     subject: Subject,
     comment: Written,
+    /// Somebody wants to send it, and has begun it with another GitHub account than the one with this
+    /// name. It waits for their yes.
+    asks: Option<String>,
     /// Whether the changes are shown instead of the conversation.
     changes: bool,
     /// The files that are open, and those of which every line is shown.
@@ -62,6 +65,7 @@ impl ThreadView {
         });
         Self {
             comment: Written::new(field, comment_draft(&subject)),
+            asks: None,
             model: None,
             host,
             subject,
@@ -116,13 +120,33 @@ impl ThreadView {
         cx.notify();
     }
 
+    /// The name of the GitHub account that is connected now, if this comment was begun with another.
+    fn other_name(&self, model: &Entity<Model>, cx: &App) -> Option<String> {
+        let services = model.read(cx).services(cx)?;
+        services.other_commenter(&self.subject).map(str::to_owned)
+    }
+
+    /// Asks first if somebody else would be its author. Pressing twice sends nothing then.
     fn send(&mut self, cx: &mut Context<Self>) {
         let Some(model) = &self.model else { return };
         self.comment.typed(model, cx);
+        self.asks = self.other_name(model, cx);
+        if self.asks.is_none() {
+            self.leave(None, cx);
+        }
+        cx.notify();
+    }
+
+    /// `name` is the account that somebody has read and said yes to.
+    fn leave(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        let Some(model) = &self.model else { return };
+        self.asks = None;
+        self.comment.typed(model, cx);
         let subject = self.subject.clone();
         model.update(cx, |model, cx| {
-            model.drive(cx, |services, accounts, now| {
-                services.comment(accounts, &subject, now)
+            model.drive(cx, |services, accounts, now| match &name {
+                Some(name) => services.comment_as(accounts, &subject, name, now),
+                None => services.comment(accounts, &subject, now),
             });
         });
         self.comment.follow(model, cx);
@@ -521,7 +545,41 @@ impl ThreadView {
                 .border_color(kit::color(look.colors.border))
                 .child(unknown);
         }
+        let other = self.other_name(model, cx);
+        if let Some(name) = self
+            .asks
+            .clone()
+            .filter(|name| other.as_ref() == Some(name))
+        {
+            let words = format!("You wrote this with another GitHub account. Send it as {name}?");
+            let send = format!("Send as {name}");
+            let keep = cx.listener(|this: &mut Self, _, _, cx| {
+                this.asks = None;
+                cx.notify();
+            });
+            let go = cx.listener(move |this: &mut Self, _, _, cx| {
+                this.leave(Some(name.clone()), cx);
+            });
+            return div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap_2()
+                .px_6()
+                .py_3()
+                .border_t_1()
+                .border_color(kit::color(look.colors.border))
+                .child(self.comment.field.show(look.colors, w, cx))
+                .child(look.problem("comment.question", words))
+                .child(
+                    line()
+                        .child(look.button("comment.keep", "Keep it here", Kind::Other, keep))
+                        .child(look.button("comment.yes", send, Kind::Main, go)),
+                );
+        }
         let online = services.is_some_and(Services::is_online);
+        let author = services.and_then(Services::commenter);
+        let author = author.map(|name| format!(" You write as {name}."));
         let empty = self.comment.field.value(cx).trim().is_empty();
         let send = if empty {
             look.waiting("send", "Comment")
@@ -545,9 +603,12 @@ impl ThreadView {
                         look.note(
                             "comment.about",
                             if online {
-                                "Everyone who can see this on GitHub sees your comment."
+                                format!(
+                                    "Everyone who can see this on GitHub sees your comment.{}",
+                                    author.unwrap_or_default()
+                                )
                             } else {
-                                "You’re offline. Your comment is sent once you’re connected."
+                                "You’re offline. Your comment is sent once you’re connected.".into()
                             },
                         )
                         .flex_1(),

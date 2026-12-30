@@ -177,6 +177,8 @@ pub enum Act {
     /// Shows all lines of a file.
     Whole(Pane),
     SendComment(Subject),
+    /// The same with the GitHub account of this name, although it was begun with another one.
+    CommentAs(Subject, String),
     /// Something that GitHub or Google refused, by its ID.
     TryAgain(Id),
     /// A refused comment, with the GitHub account of this name.
@@ -243,6 +245,17 @@ impl Default for Zone {
 
 pub(crate) fn action(account: u64, act: Act) -> Action {
     Action::Services(account, act)
+}
+
+/// Everybody sees who has written a comment, so nobody becomes that by itself.
+fn send_as(name: &str, then: Action) -> Ask {
+    Ask {
+        title: format!("Send it as {name}?"),
+        text: "You wrote this with another GitHub account.".into(),
+        word: format!("Send as {name}"),
+        is_danger: false,
+        then,
+    }
 }
 
 fn open(account: u64, pane: Pane) -> Action {
@@ -541,7 +554,20 @@ impl Client {
                 })
             }
             Act::SendComment(subject) => {
-                self.with_services(|desks, accounts| desks.comment(accounts, account, subject, now))
+                let desk = self.sections.services.of(account);
+                let other = desk.and_then(|desk| desk.services.other_commenter(subject));
+                if let Some(name) = other.map(str::to_owned) {
+                    let then = action(account, Act::CommentAs(subject.clone(), name.clone()));
+                    let ask = send_as(&name, then);
+                    self.panes.push(account, crate::Pane::Ask(Box::new(ask)));
+                    return vec![];
+                }
+                let of = (subject, None);
+                self.with_services(|desks, accounts| desks.comment(accounts, account, of, now))
+            }
+            Act::CommentAs(subject, name) => {
+                let of = (subject, Some(name.as_str()));
+                self.with_services(|desks, accounts| desks.comment(accounts, account, of, now))
             }
             Act::Discard => {
                 self.with_services(|desks, accounts| desks.discard(accounts, account, now))

@@ -21,10 +21,11 @@ use aulora_connections::{
 use super::{
     Act, Pane, Text, open,
     seen::{Seen, listed, unread},
+    send_as,
 };
 use crate::{
     Numbers,
-    asking::{Ask, Choice, Pick},
+    asking::{Choice, Pick},
     paper::Paper,
     prose::{self, Prose},
     rows::List,
@@ -468,15 +469,8 @@ impl Seen<'_> {
         }
         let (again, words) = match self.desk.services.other_author(letter) {
             None => (self.act(Act::TryAgain(op.clone())), "Try again".to_owned()),
-            // Everybody sees who has written it, so nobody becomes that by itself.
             Some(name) => {
-                let ask = Ask {
-                    title: format!("Send it as {name}?"),
-                    text: "You wrote this with another GitHub account.".into(),
-                    word: format!("Send as {name}"),
-                    is_danger: false,
-                    then: self.act(Act::SendAs(op.clone(), name.to_owned())),
-                };
+                let ask = send_as(name, self.act(Act::SendAs(op.clone(), name.to_owned())));
                 let ask = Action::Ask(self.account.number, Box::new(ask));
                 (ask, format!("Send as {name}"))
             }
@@ -592,10 +586,12 @@ impl Seen<'_> {
         let paper = Paper::Services(Text::Comment(comment_draft(subject)));
         let is_online = self.desk.services.is_online();
         let offline = "You’re offline. Your comment is sent once you’re connected.";
+        let author = self.desk.services.commenter();
+        let author = author.map(|name| format!("{PUBLIC} You write as {name}."));
         View {
             shape: Shape {
                 title: format!("Comment on {}", short(subject)),
-                text: Some(PUBLIC.into()),
+                text: Some(author.unwrap_or_else(|| PUBLIC.into())),
                 goes_back: true,
                 paper: Some((self.account.number, paper)),
                 ..Shape::default()

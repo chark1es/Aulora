@@ -443,6 +443,8 @@ browser, and another one with the name of the account after it. Nothing is conne
 - **An issue or a pull request** is a list of rows: Markdown is [`prose`](src/prose.rs), and so are the lines of a change.
   A row with a link opens it.
 - **A comment** is a draft in the sealed store. After that it stands below the others as not sent, until GitHub has it.
+  Its field is locked until the phone has said what was written there before. If another GitHub account is connected
+  than when it was begun, it goes out only after a question with the new name.
 - **Names of repositories** are never in `Client::place`, because that goes into a plain file.
 
 - **What a link to GitHub leads to** stands below its message, in `Said::cards`, for whoever may see it. Someone who

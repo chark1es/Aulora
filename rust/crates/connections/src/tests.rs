@@ -1455,6 +1455,51 @@ fn a_comment_goes_out_with_another_account_only_if_somebody_says_so() {
     assert_eq!(app.services.other_author(&letters[0]), None);
 }
 
+/// It was never sent, so no server has seen with which account it was begun.
+#[test]
+fn a_comment_that_was_begun_with_another_account_waits_for_a_yes() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    write(&mut app, &name, "Fine.");
+    assert_eq!(app.services.commenter(), Some("mira"));
+    assert_eq!(app.services.other_commenter(&subject()), None);
+    app.restart();
+    app.reconnect();
+    let mut other = github("c9");
+    other["account"] = json!({"id": "8", "name": "mira-at-home"});
+    app.links(&[other]);
+    // Whoever goes on with it doesn't begin it anew.
+    write(&mut app, &name, "Fine, and more.");
+    assert_eq!(
+        app.services.other_commenter(&subject()),
+        Some("mira-at-home")
+    );
+    send(&mut app);
+    let send_as = |app: &mut App, name: &str| {
+        app.call(|services, accounts, now| services.comment_as(accounts, &subject(), name, now));
+    };
+    send_as(&mut app, "somebody-else");
+    assert!(app.outbox.is_empty());
+    assert_eq!(app.services.draft(&name), Some("Fine, and more."));
+    let told = app.told();
+    assert!(
+        told.iter()
+            .any(|words| words.starts_with("Another GitHub account")),
+        "{told:?}"
+    );
+    send_as(&mut app, "mira-at-home");
+    assert_eq!(app.outbox[0].args["account"], "8");
+
+    // The next one there is begun with this account, also after a start.
+    write(&mut app, &name, "Once more.");
+    app.restart();
+    assert_eq!(app.services.other_commenter(&subject()), None);
+    // Nobody has written which account it is, so nobody is asked about that.
+    write(&mut app, &name, "");
+    assert_eq!(app.services.has_drafts(), Some(false));
+    assert!(!has_unsaved(&app.store, &id("mira")).unwrap());
+}
+
 #[test]
 fn an_event_that_google_refuses_is_kept_and_can_be_copied() {
     let mut app = App::connected();
