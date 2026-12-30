@@ -72,6 +72,7 @@ jobs:
       - name: Install them on a system without Aulora, and start the app
         if: inputs.version != '' && runner.os != 'Windows'
         run: |
+          if [ -n "$UNSIGNED" ]; then export TEST_KEY=packages/key/update.pub; fi
           failed=
           for part in $WHAT; do
             bash rust/deploy/release/check-fresh.sh "$part" packages/new "$RELEASED" || failed="$failed $part"

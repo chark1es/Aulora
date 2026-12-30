@@ -4,7 +4,8 @@
 #
 #   check-fresh.sh macos|debian|appimage <folder with the packages> <version>
 #
-# With UNSIGNED=yes they lack Apple's identity, so Gatekeeper isn't asked.
+# With UNSIGNED=yes they lack Apple's identity, so Gatekeeper isn't asked. With TEST_KEY=<public
+# key> they are signed with that one.
 set -euo pipefail
 what=${1:?} new=$(cd "${2:?}" && pwd) version=${3:?}
 work=$(mktemp -d)
@@ -37,20 +38,42 @@ SCRIPT
 }
 
 debian() {
+  local key=
   cp "$new/Aulora_${version}_amd64.deb" "$work/aulora.deb"
+  cp "$new/Aulora_${version}_amd64.deb.sig" "$work/aulora.deb.sig"
+  # The second line of the file is the key itself.
+  if [ -n "${TEST_KEY:-}" ]; then key=$(base64 -d "$TEST_KEY" | sed -n 2p); fi
   starts > "$work/starts.sh"
   chmod 755 "$work"
   local system
   for system in ubuntu:22.04 ubuntu:24.04 debian:12; do
     echo "== $system"
     # With what the package recommends, because apt installs that too.
-    docker run --rm -v "$work:/packages:ro" -e STEADY="$steady" "$system" sh -ec '
+    docker run --rm -v "$work:/packages:ro" -e STEADY="$steady" -e KEY="$key" "$system" sh -ec '
       export DEBIAN_FRONTEND=noninteractive
       apt-get update -qq
       apt-get install -y -qq /packages/aulora.deb xvfb xauth x11-utils dbus > /dev/null
       useradd --create-home person
       runuser -u person -- dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24" \
         sh /packages/starts.sh /usr/bin/aulora-desktop "$STEADY"
+
+      # An update goes through this helper, and the system asks for the password of an administrator
+      # each time.
+      helper=/usr/lib/aulora/install-update
+      policy=/usr/share/polkit-1/actions/dev.spwnd.aulora.policy
+      test "$(stat -c "%U:%G %a" $helper)" = "root:root 755"
+      test "$(stat -c "%U:%G %a" $policy)" = "root:root 644"
+      grep -F "policykit.exec.path\">$helper</annotate>" $policy
+      test "$(grep -c "<allow_[a-z]*>auth_admin</allow_" $policy)" = 3
+      # It takes only a package that is signed with the key beside it, which a test has to change.
+      if [ -n "$KEY" ]; then echo "$KEY" > /usr/lib/aulora/update-key; fi
+      digest=$(sha256sum < /packages/aulora.deb | cut -c1-64)
+      signature=$(cat /packages/aulora.deb.sig)
+      if $helper /packages/aulora.deb "$digest" "no signature"; then exit 1; fi
+      if $helper /packages/aulora.deb "0$digest" "$signature"; then exit 1; fi
+      $helper /packages/aulora.deb "$digest" "$signature"
+      test "$(dpkg-query -W -f "\${Status}" aulora)" = "install ok installed"
+      if ls -d /var/tmp/aulora.*; then exit 1; fi
     ' || fail "$system: the package can't be installed, or the app doesn't start"
   done
 }

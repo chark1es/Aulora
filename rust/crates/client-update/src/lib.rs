@@ -17,7 +17,7 @@ mod web;
 mod worker;
 
 pub use feed::{Offer, Package};
-pub use install::{Done, exchange_only, install};
+pub use install::{Done, install, only_a_step};
 pub use semver::Version;
 pub use sign::{KEY, check};
 pub use updates::{Order, Phase, Updates};
