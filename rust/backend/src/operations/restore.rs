@@ -213,7 +213,7 @@ pub(super) async fn end_own_run(
         "UPDATE backup_runs SET state = CASE WHEN $3 > 0 THEN 'incomplete' ELSE 'succeeded' END,
             finished_at = $1, name = $2, lost_files = $3, without_vault = $4, bytes = $5,
             message = $6, check_passed = $7::boolean,
-            checked_at = CASE WHEN $7::boolean IS NOT NULL THEN $8::bigint END
+            checked_at = CASE WHEN $7::boolean IS NOT NULL THEN $8::bigint END, dump_schema = $9
          WHERE state = 'running'",
     )
     .bind(manifest.created_at)
@@ -224,6 +224,7 @@ pub(super) async fn end_own_run(
     .bind((!said.is_empty()).then(|| said.join(" ")))
     .bind(is_whole)
     .bind(Clock::System.now())
+    .bind(manifest.migration)
     .execute(pool)
     .await?;
     Ok(())
@@ -275,13 +276,31 @@ pub(super) async fn quiet(pool: &PgPool, name: &str) -> anyhow::Result<()> {
 }
 
 /// What a restore brings back although somebody may have taken it away since: programs keep
-/// their tokens, because each would have to be set up again.
-pub(super) async fn returned(pool: &PgPool) -> anyhow::Result<Vec<String>> {
+/// their tokens, because each would have to be set up again, and people their way in.
+pub(super) async fn returned(pool: &PgPool, now: i64) -> anyhow::Result<Vec<String>> {
     let mut said = vec![
         "whoever was removed, banned or lost a role since the backup has their place back. Look \
          through the members and roles"
             .to_owned(),
+        "everyone has the password and the second factor that they had then. Whoever changed one \
+         since, because somebody else knew it, has to change it again"
+            .to_owned(),
     ];
+    let (invites, links) = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT (SELECT count(*) FROM invites WHERE revoked_at IS NULL
+                AND (expires_at IS NULL OR expires_at > $1) AND (max_uses = 0 OR uses < max_uses)),
+            (SELECT count(*) FROM guest_links WHERE revoked_at IS NULL
+                AND expires_at > $1 AND uses < max_uses)",
+    )
+    .bind(now)
+    .fetch_one(pool)
+    .await?;
+    if invites + links > 0 {
+        said.push(format!(
+            "invites that are open: {invites}, links for guests: {links}. Those that were revoked \
+             since the backup are among them. Look through both, and revoke what nobody should have"
+        ));
+    }
     for (what, sql) in [
         (
             "bots",
@@ -417,7 +436,11 @@ impl<'a> Restore<'a> {
         let result = self.restore(&manifest, &copy.name, mode, force).await;
         let removed = self.discard(copy).await;
         let report = result?;
-        removed?;
+        match removed {
+            // The data is in place, and whoever hears of a failure would think that it isn't.
+            Err(e) if report.exchanged => eprintln!("the end of the restore: {e:#}"),
+            removed => removed?,
+        }
         Ok(report)
     }
 
@@ -629,7 +652,9 @@ impl<'a> Restore<'a> {
         if mode == Mode::Replace {
             quiet(&pool, &manifest.name).await?;
             renew_streams(&pool).await?;
-            report.notes.extend(returned(&pool).await?);
+            report
+                .notes
+                .extend(returned(&pool, Clock::System.now()).await?);
             report.notes.push(
                 "the restored server sends no mail, push, webhooks or licence reports until you \
                  run `aulora go-live`. Everyone has to sign in again"
@@ -892,9 +917,12 @@ impl<'a> Restore<'a> {
         // Nobody wrote into the database of a failed update.
         let prefix = if mode == Mode::Rewind { FAILED } else { BEFORE };
         let kept = beside(live, prefix) + &stamp;
-        // From now on nobody may take it for a copy, whatever name it gets one day.
-        self.comment(copy, None).await?;
         exchange(&self.admin, live, copy, &kept).await?;
+        // Now nobody may take it for a copy any more, whatever name it gets one day. Before the
+        // exchange a power cut would leave a copy that nobody dares to remove.
+        if let Err(e) = self.comment(live, None).await {
+            eprintln!("the comment on the database {live} is still there: {e:#}");
+        }
         Ok(kept)
     }
 

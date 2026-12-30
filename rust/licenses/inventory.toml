@@ -917,7 +917,7 @@ included = true
 
 [[component]]
 name = "Droid Sans Fallback"
-source = "https://android.googlesource.com/platform/frameworks/base/, data/fonts, by the mirror at github.com/aosp-mirror"
+source = "https://android.googlesource.com/platform/frameworks/base/, data/fonts, kept as pdf-pages/DroidSansFallback.ttf"
 version = "Android 8.1.0_r7, pinned by pdf-pages/pdfium.sha256"
 license = "Apache-2.0"
 notices = "pdf-pages/DroidSansFallback-NOTICE.txt"

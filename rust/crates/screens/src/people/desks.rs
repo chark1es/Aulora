@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use aulora_account::{Account, Accounts, Now, Once, Told};
 use aulora_api::{Id, access::MemberChange};
 use aulora_api_client::News;
+use aulora_client_chat::merge::both;
 use aulora_people::{Choosing, Of, People, Say, Step};
 use serde::{Deserialize, Serialize};
 
@@ -379,12 +380,16 @@ impl Desks {
                 if let Some(notes) = &kept.notes {
                     desk.people.restore(notes);
                 }
-                // Nothing that was typed since is replaced.
+                // What was typed before the store could be read stands beside what it had.
                 for (user, reason) in kept.reasons {
-                    desk.reasons.entry(user).or_insert(reason);
+                    let now = desk.reasons.entry(user).or_default();
+                    *now = both("", now, &reason);
                 }
                 if desk.making == Making::default() {
                     desk.making = kept.making;
+                } else if kept.creating.as_ref().map(|older| &older.making) != Some(&kept.making) {
+                    // The form of a channel that is on its way has nothing that anybody lacks.
+                    desk.making.take_in(&kept.making);
                 }
                 desk.keeper.opened(&words);
                 if let Some(older) = kept.creating {

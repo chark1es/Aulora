@@ -7,9 +7,10 @@
 //! nobody can say what became of the change. The README of `connections` has a table with every
 //! request, the version that guards it, and what Google sets back with it.
 //!
-//! Google sets back single changes of a series without looking at their versions. So all of them
-//! are compared right before such a request. What somebody changes in the moment between the two is
-//! the one thing that nobody can guard.
+//! Google sets back single changes of a series without looking at their versions, and a series goes
+//! with all of them. So all are compared right before such a request, also those of the new series
+//! if it has to go again. What somebody changes in the moment between the two is the one thing that
+//! nobody can guard.
 use super::{
     repeat::{Series, rewrite::is_over},
     seen::{Seen, is_signed, is_usual, same_lines, sign},
@@ -352,12 +353,24 @@ async fn undo(
     let Some(next) = next else {
         return failed(why);
     };
-    let Some(made) = steps.made().map(str::to_owned) else {
-        // It was never made, or nobody has heard of it.
-        let there = next.get(at.state).await?;
-        let is_there = there.is_some_and(|there| !is_gone(&there));
-        return failed(if is_there { DOUBLE } else { why });
+    let there = next.get(at.state).await?;
+    let Some(there) = there.filter(|there| !is_gone(there)) else {
+        // It was never made, or it is gone again.
+        steps.forget();
+        return failed(why);
     };
+    let Some(made) = steps.made().map(str::to_owned) else {
+        // Nobody has heard of it.
+        return failed(DOUBLE);
+    };
+    if there["etag"] != made.as_str() {
+        return failed(UNSURE);
+    }
+    // Its version stays the same if somebody changes one of its times alone. It had no such times
+    // as we made it, so each of them is somebody's.
+    if !at.singles(&there).await?.is_empty() {
+        return failed(DOUBLE);
+    }
     match next.delete(at.state, Some(&made)).await {
         Ok(()) => {
             steps.forget();

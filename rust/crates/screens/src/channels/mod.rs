@@ -16,6 +16,7 @@ use aulora_api::{
     },
     notifications::Mute,
 };
+use aulora_client_chat::merge::both;
 use aulora_client_notices::{Chosen, Edit, Same, Scope};
 use aulora_people::{Of, Offer, blocked, offers};
 use aulora_settings::{Field, Page, Settings, Why, words};
@@ -143,6 +144,20 @@ pub(crate) struct Making {
     kind: ChannelKind,
     category: Option<Id>,
     private: bool,
+}
+
+impl Making {
+    /// Takes in the words that were left before these. A choice is the newer one.
+    pub fn take_in(&mut self, left: &Self) {
+        let words = [
+            (&mut self.name, &left.name),
+            (&mut self.topic, &left.topic),
+            (&mut self.category_name, &left.category_name),
+        ];
+        for (now, left) in words {
+            *now = both("", now, left);
+        }
+    }
 }
 
 impl Default for Making {

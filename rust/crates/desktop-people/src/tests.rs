@@ -176,6 +176,41 @@ fn a_note_that_is_not_kept_yet_outlives_the_last_view(cx: &mut TestAppContext) {
     }
 }
 
+/// The computer was without a connection for so long that nothing on it may be read at the start.
+#[gpui::test]
+fn an_older_note_stands_beside_the_one_from_before_it_could_be_read(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let lease = stage.server.update(cx, |server, _| server.gets_a_lease());
+    let access = cx.update(|cx| account(SERVER, cx).unwrap());
+    let model = stage.model(cx);
+    write(&model, "Knows the boat house", cx);
+    drop(model);
+    cx.run_until_parked();
+
+    lease.runs_out();
+    let model = stage.model(cx);
+    write(&model, "Moves in May", cx);
+    cx.update(|cx| {
+        access
+            .store(|store| store.authorize().unwrap(), cx)
+            .detach()
+    });
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    let text = |model: &Entity<Model>, cx: &mut TestAppContext| {
+        model.read_with(cx, |model, _| {
+            model.people().unwrap().note(&id("theo")).text
+        })
+    };
+    let both = "Knows the boat house Moves in May";
+    assert_eq!(text(&model, cx), both);
+    // So it is in the store too.
+    drop(model);
+    cx.run_until_parked();
+    let model = stage.model(cx);
+    assert_eq!(text(&model, cx), both);
+}
+
 #[gpui::test]
 fn a_note_is_offered_for_copying_when_the_account_goes(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);

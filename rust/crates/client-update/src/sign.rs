@@ -10,6 +10,26 @@ use std::io::Read;
 /// `apps/desktop/src-tauri/tauri.conf.json`, with a line of comment.
 pub const KEY: &str = "RWRIqFIZVKI7vu2A5704hMdO4Gunv++6HxNOuEMKddk7Az7e56/b8w40";
 
+fn read(signature: &str) -> Result<Signature, Problem> {
+    let text = STANDARD.decode(signature.trim()).ok();
+    let text = text.and_then(|text| String::from_utf8(text).ok());
+    let signature = text.and_then(|text| Signature::decode(&text).ok());
+    signature.ok_or(Problem::Forged)
+}
+
+/// What the comment of a signature says. It is only true once the signature was checked.
+fn field<'a>(signature: &'a Signature, what: &str) -> Option<&'a str> {
+    let mut fields = signature.trusted_comment().split('\t');
+    fields.find_map(|field| field.strip_prefix(what))
+}
+
+/// The version that a signature claims to be for.
+pub(crate) fn claimed(signature: &str) -> Result<Version, Problem> {
+    let signature = read(signature)?;
+    let version = field(&signature, "version:").and_then(|version| Version::parse(version).ok());
+    version.ok_or(Problem::Forged)
+}
+
 /// Fails unless exactly this file was signed with `key`, for this version and under this
 /// name. The name says for which system and processor a package is, and in which form.
 /// Without both, whoever can change the feed could hand out an old release as a new one, or
@@ -24,17 +44,11 @@ pub fn check(
     key: &str,
 ) -> Result<String, Problem> {
     let forged = |_| Problem::Forged;
-    let text = STANDARD
-        .decode(signature.trim())
-        .map_err(|_| Problem::Forged)?;
-    let text = String::from_utf8(text).map_err(|_| Problem::Forged)?;
-    let signature = Signature::decode(&text).map_err(forged)?;
-    let version = version.to_string();
-    let signed = |what: &str| {
-        let mut fields = signature.trusted_comment().split('\t');
-        fields.find_map(|field| field.strip_prefix(what))
-    };
-    if signed("version:") != Some(version.as_str()) || signed("file:") != Some(name) {
+    let signature = read(signature)?;
+    let named = version.to_string();
+    if field(&signature, "version:") != Some(named.as_str())
+        || field(&signature, "file:") != Some(name)
+    {
         return Err(Problem::Forged);
     }
     let key = PublicKey::from_base64(key).map_err(forged)?;
@@ -101,6 +115,14 @@ mod tests {
         assert!(check("a").is_ok());
         for other in ["Aulora_2.0.1_amd64.deb", "b", "A", ""] {
             assert_eq!(check(other), Err(Problem::Forged), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_signature_claims_one_version_or_none() {
+        assert_eq!(claimed(GOOD), Ok(Version::new(2, 0, 1)));
+        for none in [PLAIN, "", "bm90IGEgc2lnbmF0dXJl"] {
+            assert_eq!(claimed(none), Err(Problem::Forged));
         }
     }
 

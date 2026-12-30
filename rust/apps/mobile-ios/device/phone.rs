@@ -82,21 +82,29 @@ fn password_question() -> Option<Element> {
 /// Says no to that question, and to nothing else: whatever else covers something still fails the
 /// check.
 ///
-/// Whether it has asked. Its sheet is on its way out then, and may not even have begun to move.
+/// Whether it has asked. iOS sometimes takes no notice of the first answer.
 fn save_no_password() -> bool {
     let Some(sheet) = password_question().filter(Element::is_there) else {
         return false;
     };
     eprintln!("checks: iOS asks whether to save the password, and hears “Not Now”");
     // SAFETY: the same for the buttons in that sheet, and a gesture on one of them.
-    unsafe {
+    let say_no = || unsafe {
         let buttons: Retained<AnyObject> = msg_send![&*sheet.object, buttons];
         let no: Retained<AnyObject> =
             msg_send![&*buttons, objectForKeyedSubscript: ns_string!("Not Now")];
         let () = msg_send![&*no, tap];
-    }
+    };
+    say_no();
+    let mut said = Instant::now();
     until("iOS has stopped asking for the password", || {
-        !sheet.is_there()
+        let is_gone = !sheet.is_there();
+        // By then it isn't on its way out any more, so the button is still there too.
+        if !is_gone && said.elapsed().as_secs() >= 5 {
+            say_no();
+            said = Instant::now();
+        }
+        is_gone
     });
     true
 }

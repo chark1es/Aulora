@@ -911,6 +911,9 @@ impl Client {
             // Files and calls go on.
             let outcome = self.sections.pause(&mut self.accounts, now);
             out.extend(self.take(outcome));
+            for account in self.rooms.accounts() {
+                out.extend(self.rooms.act(account, now, |talks| talks.write_again(now)));
+            }
             if let Some(seen) = self.seen.take() {
                 out.extend(self.leave(&seen, now));
             }

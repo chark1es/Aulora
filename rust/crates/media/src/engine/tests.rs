@@ -261,6 +261,8 @@ struct Room {
     stall: Mutex<bool>,
     /// The system records by itself, as on a phone.
     records: Mutex<bool>,
+    /// Publishing the camera takes until this is over.
+    slow_camera: Mutex<bool>,
     /// How many times it still refuses the microphone.
     mute: Mutex<u32>,
     admitted: Mutex<HashSet<SeatIdentity>>,
@@ -371,7 +373,13 @@ impl Connection for Joining {
         encoding: CameraEncoding,
     ) -> BoxFuture<'_, Result<Arc<dyn VideoSink>, TransportError>> {
         let sink = self.sink(&format!("camera {}", encoding.capture.bitrate));
-        Box::pin(async move { Ok(sink as Arc<dyn VideoSink>) })
+        let room = Arc::clone(&self.0);
+        Box::pin(async move {
+            while *room.slow_camera.lock().unwrap() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok(sink as Arc<dyn VideoSink>)
+        })
     }
     fn publish_share(
         &self,
@@ -1851,6 +1859,38 @@ fn a_phone_opens_the_microphone_only_once_someone_can_be_heard() {
         rig.engine.send(Command::Mute(false));
         rig.seen("it going on", || room.microphone() == (Some(false), 1))
             .await;
+    });
+}
+
+/// Publishing goes one after the other. They leave, or the call moves to another room, while the
+/// microphone still waits for its turn.
+#[test]
+fn a_microphone_that_waits_never_opens_in_a_room_that_is_left() {
+    limited(Clock::Paused, || async {
+        let mut rig = Rig::new(Settings {
+            join_muted: true,
+            ..plain()
+        });
+        *rig.room.records.lock().unwrap() = true;
+        *rig.room.slow_camera.lock().unwrap() = true;
+        rig.join().await;
+        let room = Arc::clone(&rig.room);
+        rig.engine.send(Command::Camera(true));
+        rig.seen("the camera on its way", || {
+            room.count("camera 1500000") == 1
+        })
+        .await;
+        rig.engine.send(Command::Mute(false));
+        rig.seen("their wish to be heard", || {
+            room.microphone().0 == Some(false)
+        })
+        .await;
+        rig.engine.send(Command::Leave);
+        rig.seen("the room closed", || room.count("close") == 1)
+            .await;
+        *room.slow_camera.lock().unwrap() = false;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(room.microphone(), (Some(true), 0));
     });
 }
 

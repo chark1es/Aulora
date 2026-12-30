@@ -6,11 +6,12 @@
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
         mpsc::{Receiver, Sender, channel},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use aulora_account::shelf::{Place, Shelf};
@@ -46,7 +47,31 @@ struct Load {
     left: AtomicUsize,
     /// The main thread wants to hear when that is nothing.
     is_awaited: AtomicBool,
+    /// For a thread that waits for that by itself.
+    lock: Mutex<()>,
+    is_over: Condvar,
     desk: Arc<Desk<Stored>>,
+}
+
+impl Load {
+    fn new(desk: Arc<Desk<Stored>>) -> Self {
+        Self {
+            left: AtomicUsize::new(0),
+            is_awaited: AtomicBool::new(false),
+            lock: Mutex::default(),
+            is_over: Condvar::new(),
+            desk,
+        }
+    }
+
+    fn wait(&self, most: Duration) -> bool {
+        let guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_busy = |_: &mut ()| self.left.load(SeqCst) > 0;
+        let waited = self.is_over.wait_timeout_while(guard, most, is_busy);
+        let (guard, how) = waited.unwrap_or_else(PoisonError::into_inner);
+        drop(guard);
+        !how.timed_out()
+    }
 }
 
 /// One piece of it, until it is done, broke off, or never began.
@@ -62,6 +87,11 @@ impl Piece {
 impl Drop for Piece {
     fn drop(&mut self) {
         let is_last = self.0.left.fetch_sub(1, SeqCst) == 1;
+        if is_last {
+            // Whoever has just looked and is about to wait has the lock until then.
+            drop(self.0.lock.lock().unwrap_or_else(PoisonError::into_inner));
+            self.0.is_over.notify_all();
+        }
         if is_last && self.0.is_awaited.load(SeqCst) {
             self.0.desk.nudge();
         }
@@ -231,11 +261,7 @@ impl<K: KeyProvider + 'static> Stores<K> {
                 }
             });
         }
-        let load = Load {
-            left: AtomicUsize::new(0),
-            is_awaited: AtomicBool::new(false),
-            desk: desk.clone(),
-        };
+        let load = Load::new(desk.clone());
         Self {
             place,
             shelves: HashMap::new(),
@@ -253,9 +279,25 @@ impl<K: KeyProvider + 'static> Stores<K> {
     }
 
     /// Whether a store still has something to do, such as writing down what somebody has just
-    /// written. Whoever has asked it to [`Stores::watch`] is woken once that is over.
+    /// written, or has said something that nobody has taken: older words that it has read can have
+    /// to be written down with newer ones. Whoever has asked it to [`Stores::watch`] is woken once
+    /// that is over.
     pub fn is_busy(&self) -> bool {
-        self.load.left.load(SeqCst) > 0
+        self.load.left.load(SeqCst) > 0 || self.has_news()
+    }
+
+    fn has_news(&self) -> bool {
+        self.desk.posted.load(SeqCst)
+    }
+
+    /// Waits until everything that the stores have got is done, but not after `end`. For a system
+    /// that can end the app without a word as soon as the main thread comes back, and only then.
+    ///
+    /// Whether they have said something in time. Then hand on their [`Stores::events`] and call this
+    /// again: only now somebody can know what else has to be written down.
+    pub fn settle(&self, end: Instant) -> bool {
+        let most = end.saturating_duration_since(Instant::now());
+        !most.is_zero() && self.load.wait(most) && self.has_news()
     }
 
     /// Whether the main thread wants to hear when there is nothing more to do, because the system
@@ -384,7 +426,6 @@ mod tests {
         fs,
         path::PathBuf,
         sync::{Condvar, mpsc},
-        time::{Duration, Instant},
     };
 
     use aulora_account::{Accounts, Chance, Event, Kept, Now, Saved, Told};
@@ -396,6 +437,24 @@ mod tests {
 
     use super::*;
     use crate::{chores::Helper, rooms::Rooms};
+
+    #[test]
+    fn whoever_leaves_waits_for_the_last_word_but_not_for_ever() {
+        let (desk, _events) = Desk::new(|| true);
+        let load = Arc::new(Load::new(desk));
+        assert!(load.wait(Duration::ZERO), "there is nothing to do");
+        let (first, second) = (Piece::new(&load), Piece::new(&load));
+        drop(first);
+        assert!(!load.wait(Duration::from_millis(20)), "one is left");
+        let (go, waits) = mpsc::channel::<()>();
+        let writes = thread::spawn(move || {
+            waits.recv().unwrap();
+            drop(second);
+        });
+        go.send(()).unwrap();
+        assert!(load.wait(Duration::from_secs(20)));
+        writes.join().unwrap();
+    }
 
     const SOON: Duration = Duration::from_secs(20);
     const NOW: Now = Now {
@@ -537,8 +596,10 @@ mod tests {
 
         // They leave the app in the middle of a sentence. It has to hear when that is written down,
         // or it would keep the phone awake for nothing.
-        until("the stores rest", || !stores.is_busy());
-        stores.events();
+        until("the stores rest", || {
+            stores.events();
+            !stores.is_busy()
+        });
         while wakes.try_recv().is_ok() {}
         stores.watch(true);
         let at = (number, &channel);
@@ -559,6 +620,84 @@ mod tests {
         stores.carry_out(Errand::Clear(number));
         drop(stores);
         let _ = std::fs::remove_dir_all(folder());
+    }
+
+    struct Plain;
+
+    impl KeyProvider for Plain {
+        fn wrap(&self, _: &Account, key: &DataKey) -> Result<Vec<u8>, KeyError> {
+            Ok(key.bytes().to_vec())
+        }
+        fn unwrap(&self, _: &Account, _: &[u8]) -> Result<DataKey, KeyError> {
+            Err(KeyError::Missing)
+        }
+        fn destroy(&self, _: &Account) -> Result<(), KeyError> {
+            Ok(())
+        }
+    }
+
+    /// Somebody writes before the store has said what is there, and leaves the app at once. Both can
+    /// only be written down after its answer.
+    #[test]
+    fn whoever_leaves_waits_for_what_an_answer_brings_too() {
+        let root = folder().with_extension("leaves");
+        let _ = fs::remove_dir_all(&root);
+        let mut accounts = mira();
+        let number = accounts.all()[0].number;
+        let mut rooms = Rooms::default();
+        let mut stores = Stores::new(Some(Place::new(root.clone(), || Plain)), || true);
+        for told in accounts.told() {
+            rooms.told(&mut accounts, &told, NOW);
+        }
+        let news = News::Welcome {
+            epoch: NOW.unix,
+            user: id("mira"),
+        };
+        rooms.told(&mut accounts, &Told::News { number, news }, NOW);
+        for errand in std::mem::take(&mut rooms.errands) {
+            stores.carry_out(errand);
+        }
+        let owner = stores.owners[&number].0.clone();
+        let write = |store: &mut Store| {
+            store.authorize()?;
+            store.save_draft("chat:c", "", 0, "the old one")
+        };
+        stores.shelves[&owner].run(write, |saved: Result<_, _>| assert!(saved.is_ok()));
+
+        let channel = id("c");
+        rooms.act(number, NOW, |talks| {
+            talks.open(&mut accounts, &channel, NOW)
+        });
+        rooms.with(&mut accounts, (number, &channel), NOW, |talk, now| {
+            talk.typed(Slot::Channel, "the new one".into(), now)
+        });
+        for errand in std::mem::take(&mut rooms.errands) {
+            stores.carry_out(errand);
+        }
+        let end = Instant::now() + SOON;
+        while stores.settle(end) {
+            for event in stores.events() {
+                if let Stored::Back {
+                    account,
+                    backs: Backs::Chat(backs),
+                } = event
+                {
+                    rooms.back(&mut accounts, account, backs, NOW);
+                }
+            }
+            for errand in std::mem::take(&mut rooms.errands) {
+                stores.carry_out(errand);
+            }
+        }
+        assert!(Instant::now() < end && !stores.is_busy());
+        let (told, tells) = mpsc::channel();
+        let read = |store: &mut Store| store.draft("chat:c", "").map(|draft| draft.text);
+        stores.shelves[&owner].run(read, move |text: Result<_, _>| {
+            told.send(text.unwrap_or_default()).unwrap();
+        });
+        assert_eq!(tells.recv_timeout(SOON).unwrap(), "the old one the new one");
+        drop(stores);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Remembers which keys there are.

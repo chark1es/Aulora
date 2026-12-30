@@ -1,6 +1,6 @@
 use crate::{
     Kept, Servers, Shared, View,
-    draft::Left,
+    draft::{Arrived, Left},
     own,
     rescue::{self, Rescued},
     worker::Worker,
@@ -113,6 +113,8 @@ pub struct Shell {
     unsaved: RwSignal<Vec<Hold>>,
     /// What was written in views that are gone, and that nobody could store.
     pub(crate) left: StoredValue<Vec<Left>>,
+    /// The last words that the server got from a view that was gone by then.
+    pub(crate) arrived: RwSignal<Arrived>,
     next_hold: StoredValue<u64>,
     announcement: Shared<String>,
     saving: Shared<Saving>,
@@ -164,6 +166,7 @@ impl Shell {
             kept: Shared::new(Kept::default()),
             unsaved: RwSignal::new(vec![]),
             left: StoredValue::new(vec![]),
+            arrived: RwSignal::new(Arrived::default()),
             next_hold: StoredValue::new(0),
             announcement: Shared::new(String::new()),
             saving: Shared::new(Saving::Saved),
@@ -568,6 +571,7 @@ impl Shell {
         self.saving.set(Saving::Saved);
         self.rescued.set(vec![]);
         self.left.set_value(vec![]);
+        self.arrived.update(Arrived::clear);
     }
 
     fn welcome(&self, user: Id) {
@@ -684,9 +688,13 @@ impl Shell {
             let Some(user) = shell.user.get_untracked() else {
                 return;
             };
-            if let Some(account) = Self::store_of(&user)
-                && Local::discard(&account).await.is_ok()
-            {
+            let Some(account) = Self::store_of(&user) else {
+                return;
+            };
+            let is_gone = Local::discard(&account).await.is_ok();
+            // They can have signed out meanwhile, and then nothing of theirs may begin here again.
+            let is_here = shell.user.with_untracked(|now| now.as_ref() == Some(&user));
+            if is_gone && is_here && shell.storage.get_untracked() == Storage::Unreadable {
                 // The views stay, with what was typed in them meanwhile.
                 shell.open_storage(user);
             }

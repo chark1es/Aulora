@@ -22,9 +22,10 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-/// State, completion known, the last payload's deadline, time and takeover, and
-/// whether the file is a copy whose access was due for a look before that payload.
-type Journal = (String, bool, Option<i64>, i64, bool, bool);
+/// State, completion known, the last payload's deadline, time and takeover,
+/// whether the file is a copy whose access was due for a look before that payload,
+/// and the ledger's newest row when the push's last chunk was recorded last.
+type Journal = (String, bool, Option<i64>, i64, bool, bool, Option<i64>);
 
 /// What the journal says of whoever makes a request.
 #[derive(Clone, Copy, Debug, Default)]
@@ -36,13 +37,16 @@ struct Sender {
     recorded_at: i64,
     /// Another worker had the session before, and may still be sending.
     taken_over: bool,
+    /// The ledger's newest row when a last chunk was recorded last. Each one has
+    /// a pre-check of its own in the ledger, so no two share a row.
+    newest: Option<i64>,
 }
 
 impl Sender {
-    /// When this very send was recorded. After a takeover the journal's last one may be another
-    /// worker's.
-    fn sent_at(&self) -> Option<i64> {
-        (!self.paused && !self.taken_over).then_some(self.recorded_at)
+    /// Which send this is, by its row. Its time wouldn't say: the clock can stand still between
+    /// two. After a takeover the journal's last one may be another worker's.
+    fn sent_seq(&self) -> Option<i64> {
+        self.newest.filter(|_| !self.paused && !self.taken_over)
     }
 }
 
@@ -133,7 +137,10 @@ impl Fake {
             let row = sqlx::query_as::<_, Journal>(
                 "SELECT state,completion_known,payload_until,coalesce(payload_at,0),
                  prior_lease_until>0, coalesce((SELECT c.look_at<payload_at FROM drive_copies c
-                   WHERE c.copy_link=link_id), false) FROM drive_sessions WHERE id=$1",
+                   WHERE c.copy_link=link_id), false),
+                 (SELECT max(w.sent_seq) FROM drive_windows w
+                   WHERE w.operation=drive_sessions.operation AND w.sent_at IS NOT NULL)
+                 FROM drive_sessions WHERE id=$1",
             )
             .bind(session)
             .fetch_optional(&pool)
@@ -144,8 +151,9 @@ impl Fake {
         });
         let row = task.await.unwrap();
         let mut sender = Sender::default();
-        if let Some((_, _, _, recorded_at, taken_over, due)) = row {
+        if let Some((_, _, _, recorded_at, taken_over, due, newest)) = row {
             (sender.recorded_at, sender.taken_over) = (recorded_at, taken_over);
+            sender.newest = newest;
             if payload && due {
                 self.violate("content sent to a copy before looking at who may see it");
             }

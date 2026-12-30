@@ -85,13 +85,18 @@ nobody can say who has changed something, so every place needs a choice.
 A Google document has no versions here, but each step names the words that it was made for. `Meanwhile::new` takes the
 steps that weren't saved and the document as it is now. Read that after the saving stopped: `Doc::is_beside` says when.
 
-1. Begin with `first_picks`. What nobody else has touched is chosen. Where others have changed the same words, or where
-   it isn't certain that it is the same paragraph, somebody has to say. What only others have changed is no choice and
-   always stays. A number whose cell shows numbers in another way by now is a choice, too, and brings the format along
-   that it was typed in.
+1. Begin with `first_picks`. What nobody else has touched in a paragraph is chosen. Where others have changed the same
+   words, or where it isn't certain that it is the same paragraph, somebody has to say. What only others have changed is
+   no choice and always stays. A number whose cell shows numbers in another way by now brings the format along that it
+   was typed in.
+   **No cell is chosen by itself**, also if it reads as before: after a new row the same name is another cell, and a
+   formula reads others. `is_as_before` says for which ones a client can offer one button. After `Stop::Unsure`, call
+   `doubt_all`: what was typed can have arrived, and somebody can have taken it back.
 2. Read out `spoken`, and mark what `marks` says in both texts.
 3. Show `there`, which is in the document already, and `rest`, which has no place any more. Offer to copy the rest: it is
    gone once somebody goes on.
-4. Give `steps` to `Drive::go_on_doc`. If somebody is faster once more, nothing is saved and it all comes back.
-5. If the document is read again meanwhile, make a new one, `recall` the old one and `carry` the choices over. A sheet is
-   here in pieces, and so a choice for a cell stays when somebody scrolls away from it.
+4. Give `steps` to `Drive::go_on_doc`. It names a formula for a cell that isn't on screen as missing, too. If somebody
+   is faster once more, nothing is saved and it all comes back.
+5. If other cells of the same revision are here, make a new one, `recall` the old one and `carry` the choices over. So
+   a choice for a cell stays when somebody scrolls away from it. Of a newer revision, only `carry` them over, and then
+   call `ask_again`: whoever took theirs for a cell has to look once more.

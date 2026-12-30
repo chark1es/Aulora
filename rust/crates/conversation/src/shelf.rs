@@ -6,7 +6,7 @@
 //! are. Older ones get here through an event about them, or after a jump into the past, and only
 //! the search uses those.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_api::{
     Id,
@@ -14,12 +14,13 @@ use aulora_api::{
 };
 use aulora_client_chat::{
     Floor,
+    merge::both,
     track::{quote_of, searchable},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use aulora_storage::{
-    Change, Collection, Document, Draft, DraftSave, Error, Event, Record, Result, SearchText, Store,
+    Change, Collection, Document, DraftSave, Error, Event, Record, Result, SearchText, Store,
 };
 
 use crate::{Rescued, Slot, files::Waiting};
@@ -96,10 +97,24 @@ impl Unfinished {
     fn is_empty(&self) -> bool {
         self.edits.is_empty() && self.quotes.is_empty()
     }
+
+    /// With what somebody has begun since, without knowing of this.
+    pub(crate) fn and(mut self, since: &Self) -> Self {
+        for (message, text) in &since.edits {
+            match self.edits.iter_mut().find(|(own, _)| own == message) {
+                Some((_, old)) => *old = both("", text, old),
+                None => self.edits.push((message.clone(), text.clone())),
+            }
+        }
+        self.quotes
+            .retain(|(slot, _)| since.quotes.iter().all(|(own, _)| own != slot));
+        self.quotes.extend(since.quotes.iter().cloned());
+        self
+    }
 }
 
 /// Where [`Unfinished`] is among the drafts. No ID has a colon.
-const UNFINISHED: &str = ":unfinished";
+pub(crate) const UNFINISHED: &str = ":unfinished";
 
 /// Where the files are that aren't sent, among the drafts of the person's own stream.
 const FILES: &str = ":files";
@@ -119,6 +134,8 @@ pub type Kept = (i64, Window);
 pub struct Shelf {
     /// The revision of each draft, by channel and slot.
     drafts: BTreeMap<(Id, String), u64>,
+    /// Those that couldn't be read when somebody asked. Nothing is written over what they have.
+    unread: BTreeSet<(Id, String)>,
     /// The same of [`FILES`].
     files: u64,
     /// The drafts of messages that wait for their files, each as it was when it was sent.
@@ -158,36 +175,94 @@ impl Slot {
 ///
 /// The store can't be read, such as after a long time offline. Then there can be something.
 pub fn has_unsent_words(store: &Store, own: &str, channels: &[Id]) -> Result<bool> {
-    let files = readable(store.draft(own, FILES))?;
-    let files: Waiting = serde_json::from_str(&files.text).unwrap_or_default();
+    let files: Waiting = parsed(&store.draft(own, FILES)?.text)?;
     if !files.is_empty() {
         return Ok(true);
     }
+    let mut is_damaged = false;
     for channel in channels {
-        let stream = stream(channel);
-        let found = store.drafts(&stream)?;
-        let mut texts = found.texts;
-        // This one names what is quoted, too, which nobody has written.
-        let unfinished = readable(store.draft(&stream, UNFINISHED))?.text;
-        texts.retain(|text| *text != unfinished);
-        let unfinished: Unfinished = serde_json::from_str(&unfinished).unwrap_or_default();
-        if !unfinished.edits.is_empty() || texts.iter().any(|text| !text.trim().is_empty()) {
+        let found = written(store, channel, &BTreeSet::new())?;
+        if found.words.iter().any(|one| !one.text.trim().is_empty()) {
             return Ok(true);
         }
-        if found.damaged {
-            return Err(Error::Damaged("draft"));
-        }
+        is_damaged |= found.is_damaged;
+    }
+    if is_damaged {
+        return Err(Error::Damaged("draft"));
     }
     Ok(false)
+}
+
+/// The text of a draft that isn't words. An error if nobody can say what it was.
+fn parsed<T: DeserializeOwned + Default>(text: &str) -> Result<T> {
+    if text.is_empty() {
+        return Ok(T::default());
+    }
+    serde_json::from_str(text).map_err(|_| Error::Damaged("draft"))
+}
+
+/// What someone has written in a channel and not sent.
+pub(crate) struct Written {
+    pub words: Vec<Rescued>,
+    /// There was more, and nobody can read it any more.
+    pub is_damaged: bool,
+}
+
+/// Everything that someone has written in a channel and that isn't sent, for them to copy before it
+/// goes. Without what is in `known`: whoever asks has newer words of those.
+///
+/// # Errors
+///
+/// The store can't be read now, so nobody knows whether there is something. That can be over a
+/// moment later.
+pub(crate) fn written(store: &Store, channel: &Id, known: &BTreeSet<Slot>) -> Result<Written> {
+    let stream = stream(channel);
+    let mut found = store.drafts(&stream)?;
+    // Which place a text is from isn't said there.
+    let mut take = |slot: &str| match store.draft(&stream, slot) {
+        Ok(draft) => {
+            if let Some(at) = found.texts.iter().position(|text| *text == draft.text) {
+                found.texts.remove(at);
+            }
+            Ok(draft.text)
+        }
+        // It counts already.
+        Err(Error::Damaged(_)) => Ok(String::new()),
+        Err(error) => Err(error),
+    };
+    let unfinished = take(UNFINISHED)?;
+    for slot in known.iter().filter(|slot| !matches!(slot, Slot::Edit(_))) {
+        take(&slot.name())?;
+    }
+    let unfinished = parsed::<Unfinished>(&unfinished);
+    let is_damaged = found.damaged || unfinished.is_err();
+    let edits = unfinished.unwrap_or_default().edits.into_iter();
+    let edits = edits.map(|(message, text)| Rescued {
+        slot: Slot::Edit(message),
+        text,
+    });
+    // Which reply it was isn't stored.
+    let texts = found.texts.into_iter().map(|text| Rescued {
+        slot: Slot::Channel,
+        text,
+    });
+    Ok(Written {
+        words: texts
+            .chain(edits.filter(|edit| !known.contains(&edit.slot)))
+            .collect(),
+        is_damaged,
+    })
 }
 
 /// Whether somebody has written what is in this draft, for an app that asks before it goes. Nothing
 /// if it isn't one of a conversation.
 pub fn is_written(store: &Store, stream: &str, slot: &str) -> Option<bool> {
-    let text = || readable(store.draft(stream, slot)).unwrap_or_default().text;
+    // If nobody can read it, there can be something.
+    let has = |is_empty: Result<bool>| is_empty.map_or(true, |is_empty| !is_empty);
     if slot == FILES {
-        let waiting: Waiting = serde_json::from_str(&text()).unwrap_or_default();
-        return Some(!waiting.is_empty());
+        let waiting = store.draft(stream, slot);
+        let waiting = waiting.and_then(|draft| parsed::<Waiting>(&draft.text));
+        return Some(has(waiting.map(|waiting| waiting.is_empty())));
     }
     if !stream.starts_with("chat:") {
         return None;
@@ -195,8 +270,9 @@ pub fn is_written(store: &Store, stream: &str, slot: &str) -> Option<bool> {
     // This one names what is quoted, too, which nobody has written.
     Some(
         slot != UNFINISHED || {
-            let unfinished: Unfinished = serde_json::from_str(&text()).unwrap_or_default();
-            !unfinished.edits.is_empty()
+            let unfinished = store.draft(stream, slot);
+            let unfinished = unfinished.and_then(|draft| parsed::<Unfinished>(&draft.text));
+            has(unfinished.map(|unfinished| unfinished.edits.is_empty()))
         },
     )
 }
@@ -231,7 +307,8 @@ impl Shelf {
     /// # Errors
     ///
     /// Nobody knows whether there is one, such as after the store's lease has ended. Ask
-    /// again once it can be read.
+    /// again once it can be read. After [`Error::Damaged`] it never can, and nothing is saved there
+    /// until somebody has [given it up](Self::give_up).
     pub fn draft(&mut self, store: &Store, channel: &Id, slot: &Slot) -> Result<String> {
         self.text(store, channel, slot.name())
     }
@@ -242,46 +319,52 @@ impl Shelf {
     ///
     /// The same as for [`Shelf::draft`].
     pub fn unfinished(&mut self, store: &Store, channel: &Id) -> Result<Unfinished> {
-        let found = self.text(store, channel, UNFINISHED.to_owned())?;
-        Ok(serde_json::from_str(&found).unwrap_or_default())
+        parsed(&self.text(store, channel, UNFINISHED.to_owned())?)
+    }
+
+    /// Empties a draft that is damaged, so that something new can take its place. Tell the person:
+    /// they had written something there. `slot` is nothing for [`Shelf::unfinished`].
+    ///
+    /// # Errors
+    ///
+    /// It is as it was.
+    pub fn give_up(&mut self, store: &mut Store, channel: &Id, slot: Option<&Slot>) -> Result<()> {
+        let name = slot.map_or_else(|| UNFINISHED.to_owned(), Slot::name);
+        store.give_up_draft(&stream(channel), &name)
     }
 
     fn text(&mut self, store: &Store, channel: &Id, name: String) -> Result<String> {
-        let found = readable(store.draft(&stream(channel), &name))?;
-        self.drafts.insert((channel.clone(), name), found.revision);
-        Ok(found.text)
+        let found = store.draft(&stream(channel), &name);
+        let key = (channel.clone(), name);
+        match found {
+            Ok(found) => {
+                self.unread.remove(&key);
+                self.drafts.insert(key, found.revision);
+                Ok(found.text)
+            }
+            Err(error) => {
+                self.unread.insert(key);
+                Err(error)
+            }
+        }
     }
 
     /// The files and messages that wait, of all channels. `own` is the person's own stream.
     pub(crate) fn files(&mut self, store: &Store, own: &str) -> Result<Waiting> {
-        let found = readable(store.draft(own, FILES))?;
+        let found = store.draft(own, FILES)?;
         self.files = found.revision;
-        Ok(serde_json::from_str(&found.text).unwrap_or_default())
+        parsed(&found.text)
     }
 
-    /// Everything that someone has written in a channel and that isn't sent, for them to copy
-    /// before it goes.
-    pub(crate) fn written(&self, store: &Store, channel: &Id) -> Vec<Rescued> {
-        let stream = stream(channel);
-        let unfinished = store.draft(&stream, UNFINISHED).unwrap_or_default().text;
-        let mut texts = store.drafts(&stream).unwrap_or_default().texts;
-        texts.retain(|text| *text != unfinished);
-        let edits: Unfinished = serde_json::from_str(&unfinished).unwrap_or_default();
-        let edits = edits.edits.into_iter().map(|(message, text)| Rescued {
-            slot: Slot::Edit(message),
-            text,
-        });
-        // Which reply it was isn't stored.
-        let texts = texts.into_iter().map(|text| Rescued {
-            slot: Slot::Channel,
-            text,
-        });
-        texts.chain(edits).collect()
+    /// The same as [`Shelf::give_up`] for these.
+    pub(crate) fn give_up_files(&mut self, store: &mut Store, own: &str) -> Result<()> {
+        store.give_up_draft(own, FILES)
     }
 
     /// The channel is purged.
     pub(crate) fn forget(&mut self, channel: &Id) {
         self.drafts.retain(|(other, _), _| other != channel);
+        self.unread.retain(|(other, _)| other != channel);
         self.submitted.retain(|_, (other, ..)| other != channel);
     }
 
@@ -384,19 +467,18 @@ impl Shelf {
     fn write(&mut self, store: &mut Store, channel: &Id, name: String, text: &str) -> Result<()> {
         let stream = stream(channel);
         let key = (channel.clone(), name);
+        if self.unread.contains(&key) {
+            let there = store.draft(&stream, &key.1)?;
+            if !there.text.is_empty() && there.text != text {
+                // The disk answers again. Whoever asked reads this first, and joins both.
+                return Err(Error::Storage("older words are there".into()));
+            }
+        }
         let base = self.drafts.get(&key).copied().unwrap_or_default();
         if let Some(revision) = put(store, &stream, &key.1, base, text)? {
             self.drafts.insert(key, revision);
         }
         Ok(())
-    }
-}
-
-/// Whatever is damaged never comes back, so something new can take its place.
-fn readable(draft: Result<Draft>) -> Result<Draft> {
-    match draft {
-        Err(Error::Damaged(_)) => Ok(Draft::default()),
-        found => found,
     }
 }
 

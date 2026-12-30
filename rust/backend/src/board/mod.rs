@@ -16,6 +16,7 @@ mod stream;
 mod tests;
 mod timer;
 
+pub(crate) use boards::{bot_leaves, closed_to};
 pub(crate) use cards::{cards_seen, may_see_card};
 pub(crate) use files::{
     file_uploaded, forget_released, is_shown, may_download, may_upload, released_files,

@@ -113,6 +113,9 @@ pub(crate) struct Keeper {
     is_new: bool,
     at: Option<u64>,
     is_resting: bool,
+    /// Somebody has left the app before the store had said what was there. Once it does, both are
+    /// written down without a pause.
+    hurries: bool,
     /// The person knows that it doesn't work now.
     is_told: bool,
 }
@@ -131,6 +134,7 @@ impl Keeper {
             is_new: false,
             at: None,
             is_resting: false,
+            hurries: false,
             is_told: false,
         }
     }
@@ -224,7 +228,9 @@ impl Keeper {
     /// These are the words now.
     pub fn remember(&mut self, words: &str, now: Now) {
         self.is_new = Mark::of(words) != self.latest();
-        if self.is_new {
+        if self.is_open && std::mem::take(&mut self.hurries) {
+            self.at = self.is_new.then_some(now.ticks);
+        } else if self.is_new {
             self.at.get_or_insert(now.ticks + SOON);
         } else if self.is_open {
             self.at = None;
@@ -250,9 +256,7 @@ impl Keeper {
 
     /// The system is about to stop the app.
     pub fn rest(&mut self, words: String) -> Vec<Errand> {
-        if !self.is_open {
-            return vec![];
-        }
+        self.hurries = !self.is_open;
         let mut out: Vec<Errand> = self.write_down(words).into_iter().collect();
         // Also for what it was given before.
         if self.sent.is_some() {

@@ -9,6 +9,7 @@ What a 1.x app expects of them, and what the owner has to set up, is in
 | [`macos.sh`](macos.sh), [`Info.plist`](Info.plist), [`Entitlements.plist`](Entitlements.plist) | The app, its signature, the update and the `.dmg` |
 | [`windows.ps1`](windows.ps1), [`aulora.nsi`](aulora.nsi) | The installer, and the icon and version in the program |
 | [`try_exchange.py`](try_exchange.py) | Whether an installed app can become the new one, and still starts if that is interrupted |
+| [`install-update.sh`](install-update.sh), [`dev.spwnd.aulora.policy`](dev.spwnd.aulora.policy), [`update-key`](update-key) | Only in the `.deb`: what installs an update as an administrator, the question that the system asks before that, and the key that it trusts |
 | [`legal.py`](legal.py) | The licence files that stand beside the app |
 | [`signatures.sh`](signatures.sh) | Signs the updates, and compares the files with `parts.json` |
 

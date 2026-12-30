@@ -16,7 +16,7 @@ use aulora_api::{
 use aulora_api_client::{Link, News};
 use aulora_client_chat::{outbox::Answer, track::quote_of};
 use aulora_storage::{
-    Account, Clock, KeyError, MemoryBackend, Options, SecretVault, Store, VaultKeys,
+    Account, Clock, DraftSave, KeyError, MemoryBackend, Options, SecretVault, Store, VaultKeys,
 };
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -293,6 +293,14 @@ fn whatever_someone_has_written_and_not_sent_is_found() {
     device.write("Half a thought");
     device.write("");
     assert!(!has(&device, "c"), "it was sent or taken away");
+    // What nobody can read is something, too.
+    for (stream, slot) in [("user:mira", ":files"), ("chat:c", ":unfinished")] {
+        let mut device = Device::new();
+        let saved = device.store.save_draft(stream, slot, 0, "{\"half").unwrap();
+        assert!(matches!(saved, DraftSave::Saved(_)));
+        assert!(has_unsent_words(&device.store, "user:mira", &[id("c")]).is_err());
+        assert_eq!(is_written(&device.store, stream, slot), Some(true));
+    }
     // After a long time offline nothing can be read, and that isn't the same.
     device.time.0.fetch_add(15 * 24 * 60 * 60 * 1000, Relaxed);
     assert!(has_unsent_words(&device.store, "user:mira", &[id("c")]).is_err());

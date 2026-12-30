@@ -37,7 +37,8 @@ Backups, restores, updates and what an operator asks at the machine. The
 - **Retention counts whole backups** (`surplus` in `archive.rs`). Runs with lost files never push out a whole
   one, and those without the bundled Vault's storage, which nobody could open elsewhere, push out neither. `auloractl`
   pins the one that its way back needs. With Coolify the runner does it: the one from before the last update that
-  proved itself (`accepted_at`), and the newest from before an update. Whether one did is also looked up before the next
+  proved itself (`accepted_at`), and those of the attempts since, because a deployment can
+  land long after the next attempt has made its backup. Whether one did is also looked up before the next
   update (`update_to`), because a deployment can end without a word. A file that the bucket lost goes from the
   manifest of an earlier run into the new one, or retention would delete its last copy.
 - **Each restore has a database of its own,** `<live>_restore_<time>`, and holds an advisory lock for it. So several can

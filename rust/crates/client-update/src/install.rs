@@ -5,7 +5,7 @@
 //!
 //! All of them are here on every system, so that each compiles and their parts can be tested
 //! wherever they work.
-use crate::{Problem, Way};
+use crate::{Problem, Way, sign};
 use std::{
     ffi::OsString,
     fs,
@@ -23,16 +23,22 @@ pub enum Done {
     Quit,
 }
 
-/// `file` has just been checked, and `digest` is what [`check`](crate::check) said of it. `room`
-/// is a folder for whatever is needed on the way.
-pub fn install(way: &Way, file: &Path, digest: &str, room: &Path) -> Result<Done, Problem> {
+/// `file` has just been checked with `signature`, and `digest` is what [`check`](crate::check) said
+/// of it. `room` is a folder for whatever is needed on the way.
+pub fn install(
+    way: &Way,
+    file: &Path,
+    digest: &str,
+    signature: &str,
+    room: &Path,
+) -> Result<Done, Problem> {
     match way {
         Way::AppImage(image) => {
             let image = image.canonicalize()?;
             replace_file(file, &image)?;
             Ok(Done::Restart(Some(image)))
         }
-        Way::Deb => debian(file, digest).map(|()| Done::Restart(None)),
+        Way::Deb => debian(file, digest, signature).map(|()| Done::Restart(None)),
         Way::Mac(app) => mac(file, digest, app, room).map(|()| Done::Restart(None)),
         Way::Windows => {
             // The same as 1.x says to its installer. The last one takes arguments for the app.
@@ -212,7 +218,8 @@ fi
     )
 }
 
-/// Whether the script above has refused the package. Then it goes, as a forged one does.
+/// Whether the script above or our helper has refused the package. Then it goes, as a forged one
+/// does.
 fn is_another(output: &Output, file: &Path) -> bool {
     let another = String::from_utf8_lossy(&output.stderr).contains(ANOTHER);
     if another {
@@ -230,18 +237,34 @@ fn wait_for_password(file: &Path) {
     }
 }
 
+/// Our own program for the administrator, which the `.deb` brings along: `install-update.sh` in
+/// the packaging of the desktop. The system knows it by name, so its question names Aulora.
+const HELPER: &str = "/usr/lib/aulora/install-update";
+
 /// `dpkg` needs an administrator. The system asks for the password in a window of its own, so
 /// that this app never sees one.
-fn debian(file: &Path, digest: &str) -> Result<(), Problem> {
+fn debian(file: &Path, digest: &str, signature: &str) -> Result<(), Problem> {
     let root = is_root();
-    let mut command = Command::new(if root { "/bin/sh" } else { "pkexec" });
-    if !root {
-        command.arg("/bin/sh");
+    // It can be missing after an update that was interrupted, and that has to be repaired. Then
+    // the system asks whether a shell may run.
+    let helped = Path::new(HELPER).is_file();
+    let program = if helped { HELPER } else { "/bin/sh" };
+    let mut command = if root {
+        Command::new(program)
+    } else {
+        let mut command = Command::new("pkexec");
+        command.arg(program);
+        command
+    };
+    if helped {
+        command.arg(file).args([digest, signature]);
+    } else {
+        let script = as_administrator(DIGEST, r#"dpkg -i "$safe/update.deb""#);
+        command.args(["-c", script.as_str(), "sh"]);
+        command.arg(file).arg(digest);
     }
-    let script = as_administrator(DIGEST, r#"dpkg -i "$safe/update.deb""#);
-    command.args(["-c", script.as_str(), "sh"]);
     wait_for_password(file);
-    let output = command.arg(file).arg(digest).stdin(Stdio::null()).output();
+    let output = command.stdin(Stdio::null()).output();
     let output = match output {
         Err(error) if error.kind() == ErrorKind::NotFound => {
             return Err(Problem::Failed(
@@ -378,37 +401,55 @@ fn replace_app(new: &Path, app: &Path) -> Result<(), Problem> {
 /// How our own program is called to exchange the app and nothing else. The app that is installed
 /// calls the one in the package like this, so older versions rely on it: it has to stay.
 const EXCHANGE_ONLY: &str = "--exchange-app";
+/// How our helper for Debian asks whether a package is from us. Both come in the same package, and
+/// `dpkg` replaces the program first, so the program has to know this for as long as one of them
+/// does.
+const CHECK_ONLY: &str = "--check-package";
 /// Runs what it is given, after the system has asked for the password of an administrator.
 const AS_ADMINISTRATOR: &str = r#"on run argv
 set command to "exec"
 repeat with one in argv
 set command to command & " " & quoted form of (one as text)
 end repeat
-do shell script command with administrator privileges
+do shell script command with prompt "Aulora wants to install its update." with administrator privileges
 end run"#;
 
-/// Call it first of all. If only an administrator may write to the folder of a Mac app, the
-/// system starts the program of the new version for them, because none of its own tools can let two
-/// apps change places. It gives back whether that worked, and nothing if this is an ordinary
-/// start. Whoever calls it by hand can do no more than they may do anyway.
-pub fn exchange_only() -> Option<bool> {
+/// Whether this package is the one for Debian, of the version that its signature names.
+fn check_package(file: &Path, signature: &str, key: &str) -> Result<(), Problem> {
+    let version = sign::claimed(signature)?;
+    let name = Way::Deb.package(&version);
+    sign::check(fs::File::open(file)?, signature, &version, &name, key).map(|_| ())
+}
+
+/// Call it first of all. While an administrator installs an update, this program is started once
+/// more for a single step of that. It gives back whether the step worked, and nothing if this is
+/// an ordinary start. Whoever calls it by hand can do no more than they may do anyway.
+///
+/// - If only an administrator may write to the folder of a Mac app, it is the program of the new
+///   version, because none of the system's own tools can let two apps change places.
+/// - On Debian our helper asks whether we have signed a package.
+pub fn only_a_step() -> Option<bool> {
     // nosemgrep: rust.lang.security.args-os.args-os
-    let mut given = std::env::args_os().skip(1);
-    if given.next()? != EXCHANGE_ONLY {
-        return None;
-    }
-    let (Some(new), Some(app), None) = (given.next(), given.next(), given.next()) else {
-        return Some(false);
+    let given: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let (step, given) = given.split_first()?;
+    let done = match (step.to_str()?, given) {
+        (EXCHANGE_ONLY, [new, app]) => replace_app(Path::new(new), Path::new(app)),
+        (CHECK_ONLY, [file, signature, key]) => check_package(
+            Path::new(file),
+            &signature.to_string_lossy(),
+            &key.to_string_lossy(),
+        ),
+        (EXCHANGE_ONLY | CHECK_ONLY, _) => return Some(false),
+        _ => return None,
     };
-    let replaced = replace_app(Path::new(&new), Path::new(&app));
-    if let Err(problem) = &replaced {
+    if let Err(problem) = &done {
         // The app that waits for this puts it into a sentence.
         match problem {
             Problem::Failed(why) | Problem::Unwritable(why) => eprintln!("{why}"),
             other => eprintln!("{other}"),
         }
     }
-    Some(replaced.is_ok())
+    Some(done.is_ok())
 }
 
 fn mac(file: &Path, digest: &str, app: &Path, room: &Path) -> Result<(), Problem> {
@@ -517,6 +558,33 @@ mod tests {
         let words = Problem::Lacks { packages: old }.to_string();
         assert!(words.contains("needs libasound2, libpulse0 from your system"));
         assert!(words.ends_with(": sudo apt install libasound2 libpulse0"));
+    }
+
+    #[test]
+    fn the_helper_and_the_question_of_the_system_fit_together() {
+        let helper = include_str!("../../../apps/desktop/packaging/install-update.sh");
+        assert!(helper.contains(ANOTHER));
+        assert!(helper.contains(&format!("/usr/bin/aulora-desktop {CHECK_ONLY} ")));
+        let key = include_str!("../../../apps/desktop/packaging/update-key");
+        assert_eq!(key.trim_end(), crate::KEY);
+        let policy = include_str!("../../../apps/desktop/packaging/dev.spwnd.aulora.policy");
+        assert!(policy.contains(&format!("policykit.exec.path\">{HELPER}</annotate>")));
+        // The password of an administrator, each time.
+        let allows = policy.lines().filter(|line| line.contains("<allow_"));
+        let allows: Vec<bool> = allows.map(|it| it.contains(">auth_admin</")).collect();
+        assert_eq!(allows, [true; 3]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_question_of_a_mac_is_a_script_that_it_understands() {
+        let room = crate::room::Room::new("question");
+        let made = Command::new("/usr/bin/osacompile")
+            .args(["-e", AS_ADMINISTRATOR, "-o"])
+            .arg(room.0.join("question.scpt"))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
     }
 
     #[test]

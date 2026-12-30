@@ -493,10 +493,43 @@ async fn a_way_back_stays_until_the_next_version_has_proved_itself() {
     accept(3).await;
     runner.follow_updates().await.unwrap();
     assert_eq!(pinned(), [0, 0, 0, 1]);
+
+    // Two more tries. The first deployment lands only while the second one makes its backup, so
+    // that one has the new database already. Nobody knows yet which is the way back.
+    let tries = ["20261206T030000Z", "20261207T030000Z"];
+    for (at, name) in tries.iter().enumerate() {
+        let run = runner.archive.run(name);
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("manifest.json"), "{}").unwrap();
+        sqlx::query(
+            "INSERT INTO backup_runs (id, trigger, state, requested_at, name, update_to, dump_schema)
+             VALUES ($1, 'update', 'succeeded', $2, $1, '2.1.0', CASE WHEN $2 = 6 THEN 1
+                ELSE (SELECT max(version) FROM _sqlx_migrations) END)",
+        )
+        .bind(name)
+        .bind(at as i64 + 6)
+        .execute(&place.server)
+        .await
+        .unwrap();
+        runner.keep_ways_back(Some(name)).await.unwrap();
+    }
+    let tried = || tries.map(|name| runner.archive.pinned(name));
+    assert_eq!((pinned(), tried()), ([0, 0, 0, 1], [true, true]));
+    let mut db = place.server.acquire().await.unwrap();
+    coolify::proved(&mut db, "2.1.0", 100).await.unwrap();
+    drop(db);
+    let way_back: String = sqlx::query_scalar("SELECT id FROM backup_runs WHERE accepted_at = 100")
+        .fetch_one(&place.server)
+        .await
+        .unwrap();
+    assert_eq!(way_back, tries[0], "the other one has the new database");
+    runner.follow_updates().await.unwrap();
+    assert_eq!((pinned(), tried()[0]), ([0, 0, 0, 0], true));
+
     // After a restore none of them says any more which version ran before this one.
     quiet(&place.server, &names[0]).await.unwrap();
     runner.follow_updates().await.unwrap();
-    assert_eq!(pinned(), [0, 0, 0, 1]);
+    assert_eq!((pinned(), tried()[0]), ([0, 0, 0, 0], true));
     drop(runner);
     std::fs::remove_dir_all(root).unwrap();
     place.remove().await;
@@ -539,11 +572,29 @@ async fn a_restored_server_is_quiet_and_says_what_came_back() {
         return;
     };
     let pool = server.state.pool();
-    assert_eq!(returned(pool).await.unwrap().len(), 1);
+    let nothing = returned(pool, server.now()).await.unwrap();
+    assert_eq!(nothing.len(), 2);
+    assert!(nothing[1].contains("password") && nothing[1].contains("second factor"));
     // The backup before an update that Coolify was making.
     sqlx::raw_sql(
         "UPDATE host_updates SET phase = 'installing', step = 'Making a backup', started_at = 1;
          INSERT INTO users VALUES ('hook', 0);
+         INSERT INTO invites (id, kind, code_mac, hint, created_by, created_at, max_uses, uses,
+            expires_at, revoked_at) VALUES
+            ('open', 'link', sha256('1'), 'h', 'owner', 0, 0, 7, NULL, NULL),
+            ('used', 'link', sha256('2'), 'h', 'owner', 0, 1, 1, NULL, NULL),
+            ('over', 'link', sha256('3'), 'h', 'owner', 0, 1, 0, 1, NULL),
+            ('gone', 'link', sha256('4'), 'h', 'owner', 0, 1, 0, NULL, 1);
+         INSERT INTO meetings (id, title, starts_at, lead_minutes, invite_only, created_by, status,
+            created_at, updated_at)
+            VALUES ('m', 'A meeting', 0, 0, true, 'owner', 'scheduled', 0, 0);
+         INSERT INTO guest_links (id, code_hash, meeting_id, created_by, created_at, expires_at,
+            max_uses, uses, revoked_at) VALUES
+            ('a', sha256('1'), 'm', 'owner', 0, 9000000000000, 5, 1, NULL),
+            ('b', sha256('2'), 'm', 'owner', 0, 9000000000000, 5, 0, NULL),
+            ('c', sha256('3'), 'm', 'owner', 0, 9000000000000, 5, 5, NULL),
+            ('d', sha256('4'), 'm', 'owner', 0, 1, 5, 0, NULL),
+            ('e', sha256('5'), 'm', 'owner', 0, 9000000000000, 5, 0, 1);
          INSERT INTO webhooks (id, user_id, channel_id, name, token_hash, token_hint, created_by,
             created_at) VALUES ('w', 'hook', 'c', 'Synthetic', sha256('x'), 'hint', 'owner', 0)",
     )
@@ -560,8 +611,13 @@ async fn a_restored_server_is_quiet_and_says_what_came_back() {
         .await
         .unwrap();
     assert_eq!(tokens, 0);
-    let said = returned(pool).await.unwrap();
-    assert!(said.len() == 2 && said[1].contains("Synthetic"), "{said:?}");
+    let said = returned(pool, server.now()).await.unwrap();
+    assert_eq!(said.len(), 4, "{said:?}");
+    assert!(
+        said[2].contains("open: 1, links for guests: 2."),
+        "{said:?}"
+    );
+    assert!(said[3].contains("Synthetic"), "{said:?}");
     server.close().await;
 }
 

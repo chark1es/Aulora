@@ -1727,6 +1727,47 @@ fn the_system_waits_for_the_disk_too(cx: &mut TestAppContext) {
     assert_eq!(may_end(), Ends::Now);
 }
 
+/// Whoever is signed in and has everything on the disk isn't in the way of a shutdown.
+#[gpui::test]
+fn the_system_never_waits_for_an_app_that_has_saved_everything(cx: &mut TestAppContext) {
+    use crate::session::{Ends, may_end, told};
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    cx.update(|cx| stage.desktop.watch_session(cx));
+    stage.wait("a moment without work", cx, |_, _| may_end() == Ends::Now);
+    // Also right after the last word: the disk needs only a moment.
+    type_in(stage.window, "Half a thought", cx);
+    stage.wait("the same again", cx, |_, _| may_end() == Ends::Now);
+    // The app is in the middle of something, so nobody can know.
+    assert_eq!(cx.update(|_| may_end()), Ends::AfterSaving);
+    assert_eq!(told(), Some(Ends::AfterSaving));
+}
+
+/// The system waits for the disk, and then something would be lost. In that wait of macOS nobody
+/// could be sure to reach the question.
+#[gpui::test]
+fn the_system_stops_waiting_before_somebody_is_asked(cx: &mut TestAppContext) {
+    use crate::session::{Ends, may_end, told};
+    let mut stage = Stage::new(cx);
+    cx.update(|cx| stage.desktop.watch_session(cx));
+    let goes_on = hold_the_disk(&stage, cx);
+    assert_eq!(may_end(), Ends::AfterSaving);
+    while let Ok(event) = stage.events.try_recv() {
+        cx.update(|cx| stage.desktop.handle(event, cx));
+    }
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(told(), Some(Ends::AfterSaving));
+    BUSY.set(Some("A card is still being moved."));
+    goes_on.send(()).unwrap();
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    assert_eq!(told(), Some(Ends::Asks));
+    BUSY.set(None);
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(told(), None);
+}
+
 /// Keeps the store busy until the test says something, or is over.
 fn hold_the_disk(stage: &Stage, cx: &mut TestAppContext) -> std::sync::mpsc::Sender<()> {
     let server = stage.server(cx);

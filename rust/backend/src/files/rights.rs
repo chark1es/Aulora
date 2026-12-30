@@ -7,6 +7,7 @@ use aulora_api::{
     files::{FilePlace, Person},
 };
 use sqlx::PgConnection;
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Right {
@@ -258,6 +259,38 @@ pub(super) async fn set_people(
         .execute(db)
         .await?;
     Ok(())
+}
+
+/// Files that name the bot, and that the other one can't open. They see those in the channels
+/// `seen`. One that is deleted can come back, so it counts, and one that the bot owns doesn't.
+pub(crate) async fn closed_to(
+    db: &mut PgConnection,
+    bot: &Id,
+    other: &Id,
+    seen: &[Id],
+) -> Result<HashSet<Id>> {
+    let seen: Vec<&str> = seen.iter().map(Id::as_str).collect();
+    sqlx::query_scalar::<_, String>(
+        "SELECT p.file_id FROM file_people p JOIN file_details d ON d.file_id = p.file_id
+         WHERE p.user_id = $1 AND d.purged_at IS NULL AND d.owner <> $1 AND d.owner <> $2
+            AND (d.channel_id IS NULL OR d.channel_id <> ALL($3))
+            AND NOT EXISTS (SELECT 1 FROM file_people o
+                WHERE o.file_id = p.file_id AND o.user_id = $2)",
+    )
+    .bind(bot.as_str())
+    .bind(other.as_str())
+    .bind(seen)
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .map(stored_id)
+    .collect()
+}
+
+/// Everybody who is named on a file, with its owner.
+pub(super) async fn named(db: &mut PgConnection, file: &str) -> Result<Vec<Id>> {
+    let people = people(db, file).await?;
+    Ok(people.into_iter().map(|person| person.user).collect())
 }
 
 /// Who of the readers of a file isn't in the workspace any more.

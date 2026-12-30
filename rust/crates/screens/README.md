@@ -119,7 +119,10 @@ named in a reply, follows it from then on, so the button can change by itself.
 
 After each call that returns something to do, an app also takes:
 
-- `errands()`, for `Stores::carry_out`. What `Stores::events` returns goes to `stored`. Neither waits for a disk.
+- `errands()`, for `Stores::carry_out`. What `Stores::events` returns goes to `stored`. Neither waits for a disk. Only
+  when somebody leaves the app, it has to wait for the last words: an iPhone gives time in the background for that, while
+  `Stores::watch` is on. Android gives none, so there `Stores::settle` waits for a second at most. If older words had to
+  be read first, both are only written down after that answer, so the app hands it on and waits again.
 - `wake()`, the time to call `tick`. It is another one after every call.
 - `hints()`, after drawing: what to read out, to copy, or to bring into view.
 
@@ -474,6 +477,9 @@ It is in the same module too: the person's own events at Google and the meetings
   off and less to read take back every reminder, even if its moment has come: Android can be late. No sound and a pause
   take back those that are to come. One whose moment has come may lie there already, so it stays, but it can't come any
   more. They come back with the calendar.
+- **A reminder goes with its event,** also if its moment has come and the system is only late: once the event is deleted,
+  moved or declined, its calendar isn't shown any more, or somebody chooses "Never". That needs no connection either.
+  While Do Not Disturb silences it, one that lies there stays, and one that is late doesn't come any more.
 
 ## Files of a workspace
 

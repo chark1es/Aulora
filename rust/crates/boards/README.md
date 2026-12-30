@@ -109,6 +109,8 @@ Each of these has a test:
   people has to be decided, and nothing is written over unseen.
 - A conflict that isn't about the revision gives the server's reason, and isn't tried forever.
 - One change of a card is on its way at a time. It goes on if its view closes.
+- Words that can't be read are no missing words. Nothing is written over them, they are read again, and are put
+  together with what was typed since. `Say::Tell` says so if it lasts.
 - Words count as kept only once the store has said so. Until then they are here, also if their view closes.
 - What was typed is there after a restart, and what was typed while the last text was on its way isn't lost.
 - Words come back whatever ended the access: also those on cards that nobody has open, and those in the outbox.

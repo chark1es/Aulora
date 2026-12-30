@@ -106,6 +106,8 @@ pub fn skipped(many: usize) -> String {
     }
 }
 
+pub(crate) const UNREAD: &str = "This device can’t read a change to a note that isn’t saved yet. \
+                                 It is still there, and Aulora tries again.";
 pub(crate) const UNDELETED: &str = "This device can’t delete the change to a note that you took \
                                     back. If you close Aulora now, the change is saved after the \
                                     next start.";

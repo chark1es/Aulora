@@ -2,7 +2,7 @@
 
 use std::{
     cell::OnceCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     hash::{DefaultHasher, Hash, Hasher},
 };
 
@@ -12,7 +12,8 @@ use aulora_api::{
     notes::{GetNote, Library, ListNotes, Note, NoteSummary, SearchNotes, Tag},
 };
 use aulora_api_client::{Again, Link, News};
-use aulora_client_notes::{Branch, Editing, Order, Shelves, Which};
+use aulora_client_chat::merge::both;
+use aulora_client_notes::{Branch, Editing, Order, Shelves, Text, Which, edit::PAUSE_MS};
 
 use crate::{
     Back, Doing, Now, Out, Page, Question, Rescued, STREAM, Say, Search, Want,
@@ -87,6 +88,11 @@ pub struct Notebook {
     pub(crate) left: BTreeMap<Id, (usize, bool)>,
     /// The device has said what it has.
     opened: bool,
+    /// When to read once more what it couldn't read of that, and how often that has failed.
+    rereads: Again,
+    unread: u32,
+    /// Notes of which the device has found a draft, and that have it now.
+    pub(crate) taken: BTreeSet<Id>,
     /// Somebody needs the library. Before that, only what isn't saved is worth a request.
     wanted: bool,
     /// The device was asked for the library that it has.
@@ -129,6 +135,9 @@ impl Notebook {
             sees: false,
             left: BTreeMap::new(),
             opened: false,
+            rereads: Again::default(),
+            unread: 0,
+            taken: BTreeSet::new(),
             wanted: false,
             fetching: false,
             shelves: None,
@@ -161,7 +170,7 @@ impl Notebook {
     /// Whether the device has said what an earlier start couldn't save. Before that, there can be
     /// more than [`Notebook::unsaved`] says.
     pub fn knows_unsaved(&self) -> bool {
-        self.opened
+        self.opened && self.unread == 0
     }
 
     pub fn is_online(&self) -> bool {
@@ -183,7 +192,9 @@ impl Notebook {
 
     /// Why the library can't be loaded now, as the server says it.
     pub fn trouble(&self) -> Option<&str> {
-        self.trouble.as_deref()
+        // The first time can be too early, before the server has accepted the account.
+        let unread = (self.unread > 1).then_some(words::UNREAD);
+        self.trouble.as_deref().or(unread)
     }
 
     /// Whether every note is in the lists. Until then say that older ones are still coming.
@@ -512,9 +523,22 @@ impl Notebook {
         let mut out = Out::default();
         for back in backs {
             match back.0 {
-                Came::Opened { unsaved, order } => {
+                Came::Opened {
+                    unsaved,
+                    order,
+                    whole,
+                } => {
                     // What somebody has chosen since is newer.
                     self.order = self.order.or(order);
+                    if !whole || self.unread > 0 {
+                        out.say(Say::Library);
+                    }
+                    if whole {
+                        (self.unread, self.rereads) = (0, Again::default());
+                    } else {
+                        self.unread += 1;
+                        self.rereads.ended(now.ticks);
+                    }
                     self.found(unsaved, now, &mut out);
                 }
                 Came::Library(kept) => self.unpacked(kept.map(|kept| *kept), &mut out),
@@ -530,11 +554,25 @@ impl Notebook {
 
     /// An earlier start left this.
     fn found(&mut self, unsaved: Vec<(Id, Editing)>, now: Now, out: &mut Out) {
-        self.opened = true;
-        for (note, editing) in unsaved {
-            // Someone can have written in it already, in this instant.
+        let is_first = !std::mem::replace(&mut self.opened, true);
+        for (note, mut editing) in unsaved {
+            self.taken.insert(note.clone());
             let page = self.pages.entry(note.clone()).or_default();
-            if !page.is_unsaved() {
+            if let Some(own) = page.editing.as_ref().filter(|_| page.is_unsaved()) {
+                // Someone has written in it already, without knowing of this. It keeps what the
+                // older text began from: if the note is another one by now, a person decides.
+                let (base, new) = (&own.base, &own.text);
+                let left = &editing.text;
+                editing.text = Text {
+                    title: both(&base.title, &new.title, &left.title),
+                    body: both(&base.body, &new.body, &left.body),
+                };
+                page.editing = Some(editing);
+                page.version += 1;
+                page.save_at = Some(now.ticks + PAUSE_MS);
+                page.write_at = Some(now.ticks);
+                page.weigh();
+            } else {
                 *page = Page {
                     views: page.views,
                     note: page.note.take(),
@@ -545,6 +583,9 @@ impl Notebook {
                     finishing: page.views == 0,
                     save_at: Some(now.ticks),
                     kept: Some(true),
+                    // An answer about what was given before isn't about this.
+                    mark: page.mark + 1,
+                    history: page.history.take(),
                     version: page.version + 1,
                     ..Page::default()
                 };
@@ -558,7 +599,7 @@ impl Notebook {
             self.lose(out);
             return;
         }
-        if self.wanted {
+        if is_first && self.wanted {
             self.unpack(out);
         }
     }
@@ -649,6 +690,7 @@ impl Notebook {
         if !words.is_empty() {
             out.say(Say::Rescue(words));
         }
+        (self.unread, self.rereads) = (0, Again::default());
         out.wants.push(Want::Unfollow);
         out.keep(Work::Purge);
     }
@@ -728,6 +770,9 @@ impl Notebook {
 
     /// Everything that each call ends with.
     pub(crate) fn finish(&mut self, mut out: Out, now: Now) -> Out {
+        if self.rereads.is_due(now.ticks) {
+            out.keep(Work::Open);
+        }
         if self.online && self.again.is_due(now.ticks) {
             let hidden = self.state == State::Hidden && self.opened && self.wanted;
             if hidden && self.sees {
@@ -760,7 +805,8 @@ impl Notebook {
         let own = own.into_iter().flatten();
         let own = own.filter(|_| online);
         let ends = self.timeout_ends(now);
-        let next = due.chain(own).chain(ends).min();
+        let next = due.chain(own).chain(ends).chain(self.rereads.wake());
+        let next = next.min();
         out.wake = next.map(|at| at.saturating_sub(now.ticks));
         out
     }

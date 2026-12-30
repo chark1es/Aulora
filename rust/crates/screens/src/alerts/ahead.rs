@@ -48,8 +48,16 @@ enum Fate {
 enum Ahead {
     /// Nobody may see any of them now, also none that was shown already.
     Over,
-    /// All that are to come.
-    There(Vec<(i64, Notice)>),
+    /// The device knows them.
+    There {
+        /// All that are to come.
+        all: Vec<(i64, Notice)>,
+        /// The events that are still there, and since when that is all of them. See
+        /// [`Agenda::remindable`](aulora_connections::Agenda::remindable).
+        events: Option<(i64, BTreeSet<String>)>,
+        /// The person wants to hear nothing now.
+        is_quiet: bool,
+    },
 }
 
 impl Client {
@@ -137,6 +145,11 @@ impl Client {
             return Some(Ahead::Over);
         }
         let services = &self.sections.services.of(number)?.services;
+        let calendar = services.calendar();
+        if calendar.reminder().is_none() {
+            // They have chosen "Never" on this phone. That needs nothing of the server.
+            return Some(Ahead::Over);
+        }
         let links = services.links();
         links.all().get()?;
         if links.active(Service::GoogleCalendar).is_none() {
@@ -146,10 +159,15 @@ impl Client {
         match self.notices_allowed() {
             Allowed::Unknown => return None,
             Allowed::Yes => {}
-            Allowed::NotAsked | Allowed::No => return Some(Ahead::There(vec![])),
+            Allowed::NotAsked | Allowed::No => {
+                return Some(Ahead::There {
+                    all: vec![],
+                    events: None,
+                    is_quiet: false,
+                });
+            }
         }
         let server = time(account, now);
-        let calendar = services.calendar();
         calendar.events((server, server))?.get()?;
         if !notices.choices(number)?.is_known() {
             return None;
@@ -169,7 +187,14 @@ impl Client {
             }
             (at > now.unix).then_some((at, notice))
         });
-        Some(Ahead::There(all.collect()))
+        let events = calendar.remindable();
+        let nothing = ("", "");
+        let heard = notices.later(&self.accounts, number, "", nothing, now.unix, now);
+        Some(Ahead::There {
+            all: all.collect(),
+            events: events.map(|(since, marks)| (since - server + now.unix, marks)),
+            is_quiet: heard.is_none(),
+        })
     }
 }
 
@@ -183,7 +208,7 @@ impl Alerts {
         });
         let room = MOST.saturating_sub(others.count());
         let lists = known.iter().filter_map(|(_, ahead)| match ahead {
-            Ahead::There(all) => Some(all),
+            Ahead::There { all, .. } => Some(all),
             Ahead::Over => None,
         });
         let moments = lists.flatten().map(|(at, _)| *at).collect();
@@ -191,7 +216,7 @@ impl Alerts {
             return;
         };
         for (_, ahead) in known {
-            if let Ahead::There(all) = ahead {
+            if let Ahead::There { all, .. } = ahead {
                 all.retain(|(at, _)| *at < limit);
             }
         }
@@ -218,9 +243,14 @@ impl Alerts {
                 return Fate::Goes;
             }
             let own = known.iter().find(|(owner, _)| *owner == one.owner);
+            let mut is_unwelcome = self.is_unwelcome(one);
             match own.map(|(_, ahead)| ahead) {
                 Some(Ahead::Over) => return Fate::Goes,
-                Some(Ahead::There(all)) => {
+                Some(Ahead::There {
+                    all,
+                    events,
+                    is_quiet,
+                }) => {
                     if all.iter().any(|(_, notice)| notice.id == id) {
                         return Fate::Stays;
                     }
@@ -229,10 +259,19 @@ impl Alerts {
                     if one.at > now + SAME {
                         return Fate::Goes;
                     }
+                    // Its event can be gone since then, also while the app was closed.
+                    let is_there = |marks: &BTreeSet<String>| {
+                        marks.iter().any(|mark| services::is_about(id, mark))
+                    };
+                    let events = events.as_ref().filter(|(since, _)| one.at >= *since);
+                    if events.is_some_and(|(_, marks)| !is_there(marks)) {
+                        return Fate::Goes;
+                    }
+                    is_unwelcome |= *is_quiet;
                 }
                 None => {}
             }
-            if !self.is_unwelcome(one) || one.state == State::Quiet {
+            if !is_unwelcome || one.state == State::Quiet {
                 Fate::Stays
             } else if one.at > now {
                 Fate::Goes
@@ -425,7 +464,9 @@ impl Alerts {
     /// turned off.
     fn hand_over(&mut self, known: Vec<(String, Ahead)>, now: i64) {
         for (owner, ahead) in known {
-            let Ahead::There(all) = ahead else { continue };
+            let Ahead::There { all, .. } = ahead else {
+                continue;
+            };
             for (at, notice) in all {
                 let id = notice.id.clone();
                 let has_it = self.given.get(&id).is_some_and(|(then, own)| {

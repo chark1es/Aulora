@@ -1826,6 +1826,21 @@ fn a_start_reminds_again_of_what_is_still_to_come() {
 }
 
 #[test]
+fn a_reminder_chosen_before_the_disk_answers_counts() {
+    let mut app = App::connected();
+    app.call(|services, accounts, now| services.set_reminder(accounts, Some(5), now));
+    app.slow = true;
+    app.restart();
+    app.call(|services, accounts, now| services.set_reminder(accounts, None, now));
+    app.slow = false;
+    // Only now it says what was chosen before.
+    app.settle();
+    assert_eq!(app.services.calendar().reminder(), None);
+    app.restart();
+    assert_eq!(app.services.calendar().reminder(), None);
+}
+
+#[test]
 fn a_reminder_goes_with_its_event_and_no_other() {
     let reminders = |app: &App| -> (Vec<String>, Vec<String>) {
         let mut all = (vec![], vec![]);

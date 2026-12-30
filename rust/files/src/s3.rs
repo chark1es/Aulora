@@ -18,9 +18,26 @@ pub struct S3 {
     uploader: reqwest::Client,
 }
 
-// reqwest's errors name the URL, which here carries a signature.
+/// Why a request failed, with every cause. The error alone only says "error sending request".
+/// **Never with the URL**, which reqwest puts into its text and which can carry a signature.
+pub fn why_failed(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    let mut why = error.to_string();
+    let mut next = std::error::Error::source(&error);
+    while let Some(cause) = next {
+        let text = cause.to_string();
+        // A cause can be one of reqwest's errors too, and its URL can't be taken out.
+        if !text.contains("://") {
+            why.push_str(": ");
+            why.push_str(&text);
+        }
+        next = cause.source();
+    }
+    why
+}
+
 fn failed(error: reqwest::Error) -> StoreError {
-    StoreError::Failed(error.without_url().to_string())
+    StoreError::Failed(why_failed(error))
 }
 
 fn status(response: &Response) -> Result<(), StoreError> {

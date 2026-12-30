@@ -19,6 +19,7 @@ Three things are tried, and each time the program of the installed app has to st
 import base64
 import contextlib
 import functools
+import hashlib
 import http.server
 import json
 import os
@@ -61,8 +62,10 @@ def run(*command, **more):
     return subprocess.run([str(part) for part in command], check=True, **more)
 
 
-def ends_with(*command, stop=None, swap=None):
-    """How a program ends, and what it says."""
+def ends_with(*command, stop=None, swap=None, person=None):
+    """How a program ends, and what it says. `person` runs it instead of the administrator."""
+    if person:
+        command = ("runuser", "-u", person, "--", *command)
     trial = {"AULORA_TRIAL_STOP": stop, "AULORA_TRIAL_SWAP": swap}
     env = {**os.environ, **{name: str(value) for name, value in trial.items() if value}}
     done = subprocess.run(
@@ -184,6 +187,7 @@ class Mac:
 
 class Deb:
     program = Path("/usr/bin/aulora-desktop")
+    helper = Path("/usr/lib/aulora/install-update")
     arguments = []
 
     def __init__(self, package, folder):
@@ -194,6 +198,10 @@ class Deb:
 
     def make_old(self):
         mark(self.program)
+
+    def trust(self, key):
+        """The helper of the package believes only our real key. Each update brings that back."""
+        (self.helper.parent / "update-key").write_text(f"{key}\n")
 
     def is_old(self):
         return is_marked(self.program)
@@ -365,6 +373,77 @@ def try_dpkg(app, update, work):
         stopped(app, "full disk", True)
 
 
+def try_helper(app, update, package, signature, other_signature):
+    """Our program for the administrator. Whoever starts it by hand can install nothing else."""
+    with open(package, "rb") as opened:
+        digest = hashlib.file_digest(opened, "sha256").hexdigest()
+    # The last update has brought our real key back, and this package isn't signed with that.
+    for what, given in (
+        ("another key", (package, digest, signature)),
+        ("another signature", (package, digest, other_signature)),
+        ("no signature", (package, digest, "")),
+        ("another digest", (package, "0" * 64, signature)),
+        ("too little", (package, digest)),
+    ):
+        app.make_old()
+        if ends_with(app.helper, *given)[0] == 0:
+            fail(f"the helper took a package with {what}")
+        stopped(app, what, True)
+    # An app from before the helper, or one whose update was interrupted before it came.
+    app.helper.unlink()
+    if update(app)[0] != 0:
+        fail("without the helper there is no update")
+    stopped(app, "no helper", False)
+    if not app.helper.is_file():
+        fail("the update didn't bring the helper back")
+    app.make_old()
+
+
+def try_question(app, update):
+    """What a person gets: the system asks before it starts the helper. Nobody can enter a password
+    here, so a rule of the system says yes instead, and only to our own question."""
+    person, action = os.environ["SUDO_USER"], "dev.spwnd.aulora.install-update"
+    for _ in range(30):
+        code, said = ends_with("pkaction", "--action-id", action, "--verbose")
+        if code == 0:
+            break
+        time.sleep(1)
+    else:
+        fail("the system doesn't know our question")
+    if "Aulora wants to install its update" not in said:
+        fail("the system would ask something else")
+    asks = [line.split(":")[1].strip() for line in said.splitlines() if line.strip().startswith("implicit ")]
+    if asks != ["auth_admin"] * 3:
+        fail(f"the system would ask for {asks}")
+
+    code, said = update(app, person=person)
+    if code != 1 or "needs your permission" not in said:
+        fail(f"without a password the update ended with {code}")
+    stopped(app, "no password", True)
+
+    rule = Path("/etc/polkit-1/rules.d/00-aulora-trial.rules")
+    rule.write_text(
+        "polkit.addRule(function(action, subject) {\n"
+        f'  if (action.id == "{action}" && subject.user == "{person}") return polkit.Result.YES;\n'
+        "});\n"
+    )
+    rule.chmod(0o644)
+    try:
+        # The system needs a moment to see the rule.
+        for _ in range(10):
+            code, said = update(app, person=person)
+            if code == 0:
+                break
+            time.sleep(2)
+        else:
+            fail(f"the system asked another question than ours: {said}")
+    finally:
+        rule.unlink()
+    stopped(app, "a person's update", False)
+    app.check()
+    app.make_old()
+
+
 def try_installer(app, tool, work):
     """The installer for Windows, which can be told where to end."""
     trial = tool.parent / "trial-setup.exe"
@@ -431,6 +510,8 @@ def main(version, packages, key, exchange, way):
                 "platforms": {target: {"url": f"{address}/{file}", "signature": signed}},
             }
             (served / "latest.json").write_text(json.dumps(feed))
+            if way == "deb":
+                app.trust(key)
             command = [exchange, f"{address}/latest.json", key, here, way, *app.arguments]
             return ends_with(*command, **trial)
 
@@ -456,6 +537,8 @@ def main(version, packages, key, exchange, way):
             try_installer(app, exchange, work)
         elif way == "deb":
             try_dpkg(app, update, work)
+            try_helper(app, update, package, signature, other_signature)
+            try_question(app, update)
         else:
             try_ours(app, update, work)
             if way == "mac":

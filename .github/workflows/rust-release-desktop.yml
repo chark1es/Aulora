@@ -520,7 +520,7 @@ jobs:
           case $SYSTEM in
             windows) tool=$tool.exe python=python ;;
             # The first two are what the package asks for, and every desktop has them.
-            linux) sudo apt-get update; sudo apt-get install -y libasound2t64 libpulse0 strace; chmod +x "$tool" ;;
+            linux) sudo apt-get update; sudo apt-get install -y libasound2t64 libpulse0 pkexec polkitd strace; chmod +x "$tool" ;;
             *) chmod +x "$tool" ;;
           esac
           for way in $WAYS; do

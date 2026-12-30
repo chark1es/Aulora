@@ -4,7 +4,7 @@ use aulora_account::fixtures::id;
 use aulora_api::Code;
 use serde_json::json;
 
-use super::world::{App, MINUTE, START, meeting, no, preferences};
+use super::world::{App, HOME, MINUTE, START, meeting, no, preferences};
 use crate::*;
 
 /// Something of each kind.
@@ -291,6 +291,34 @@ fn the_last_list_is_there_without_a_connection() {
     assert_eq!(name, "notifications.see_for_you");
     assert_eq!(args["entries"], json!(["card-k1"]));
     assert_eq!(app.inbox().as_of, None);
+}
+
+/// The store can't be read for a while, and the app goes on without it. That isn't an empty store.
+#[test]
+fn a_mark_waits_in_a_store_that_cant_be_read_at_first() {
+    let mut app = busy();
+    app.list();
+    app.pass(10_000);
+    app.quit();
+    app.online = false;
+    app.launch();
+    let number = app.number();
+    app.call(|notices, accounts, now| notices.see(accounts, number, "card:k1", now));
+    app.quit();
+    app.lets_leases_run_out();
+    app.launch();
+    // Long enough for the app to give up waiting, and to have something of its own to write.
+    app.pass(MINUTE);
+    app.store(HOME).authorize().unwrap();
+    app.reconnect();
+    app.pass(MINUTE);
+    let marks = |app: &App| {
+        let all = app.changes.iter();
+        let all = all.filter(|(_, _, name, _)| name == "notifications.see_for_you");
+        all.map(|(.., args)| args["entries"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(marks(&app), [json!(["card-k1"])]);
 }
 
 #[test]

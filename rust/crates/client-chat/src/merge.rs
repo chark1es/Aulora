@@ -70,6 +70,24 @@ pub fn carry(base: &str, mine: &str, theirs: &str) -> String {
     )
 }
 
+/// What an earlier start `left` in a field, and what somebody has typed there `now` without knowing
+/// of it, because it couldn't be read. `base` is the text that they began from. Nothing of either
+/// is lost, and what both have is there once.
+pub fn both(base: &str, now: &str, left: &str) -> String {
+    if now == base || left.contains(now) {
+        return left.to_owned();
+    }
+    if left == base || now.contains(left) {
+        return now.to_owned();
+    }
+    if !base.is_empty() {
+        return carry(base, now, left);
+    }
+    let is_long = now.contains('\n') || left.contains('\n');
+    let between = if is_long { "\n" } else { " " };
+    format!("{left}{between}{now}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,6 +124,32 @@ mod tests {
         // Two letters that begin with the same byte.
         assert_eq!(follow("é", "è", 2..2), 2..2);
         assert_eq!(follow("aé", "aèx", 3..3), 4..4);
+    }
+
+    #[test]
+    fn what_was_left_and_what_is_typed_are_both_there() {
+        for (base, now, left, wanted) in [
+            (
+                "",
+                "Bring tar",
+                "I have a ladder",
+                "I have a ladder Bring tar",
+            ),
+            ("", "Bring tar", "one\ntwo", "one\ntwo\nBring tar"),
+            ("one", "one two", "zero one", "zero one two"),
+            // Nobody typed, or it is there already.
+            ("one", "one", "zero one", "zero one"),
+            ("", "", "Bring tar", "Bring tar"),
+            (
+                "",
+                "Bring tar and nails",
+                "Bring tar",
+                "Bring tar and nails",
+            ),
+            ("one", "one two", "one", "one two"),
+        ] {
+            assert_eq!(both(base, now, left), wanted, "{now} and {left}");
+        }
     }
 
     #[test]

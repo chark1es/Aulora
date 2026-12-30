@@ -2,6 +2,7 @@
 //! of its own. [`Talks`](crate::Talks) hands out jobs, and takes back what came of them.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
@@ -21,15 +22,58 @@ use serde_json::Value;
 use crate::{
     Archives, Edge, Found, Keep, Kept, Next, Post, Rescued, Shelf, Slot, Unfinished,
     files::{Fresh, Waiting},
-    shelf::stream,
+    shelf::{stream, written},
 };
 
 /// Work for [`Drawer::run`]. Do it in the order in which it was handed out.
 #[derive(Debug, PartialEq)]
 pub struct Job(pub(crate) Work);
 
-/// Channels that nobody may see any more, each with the words that aren't in the store.
-pub(crate) type Lost = BTreeMap<Id, Vec<Rescued>>;
+/// Channels that nobody may see any more.
+pub(crate) type Lost = BTreeMap<Id, Loss>;
+
+/// What is known of the words in one of them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Loss {
+    /// Words that aren't in the store.
+    pub words: Vec<Rescued>,
+    /// The person has the words of these places already, and of all that waits to be sent, if the
+    /// conversation was open.
+    pub known: BTreeSet<Slot>,
+    pub is_open: bool,
+    /// How often the store couldn't say what is there.
+    pub tries: u32,
+}
+
+impl Loss {
+    pub fn of(words: Vec<Rescued>) -> Self {
+        Self {
+            words,
+            ..Self::default()
+        }
+    }
+
+    /// The conversation is open, or was until now.
+    pub fn open(known: BTreeSet<Slot>) -> Self {
+        Self {
+            known,
+            is_open: true,
+            ..Self::default()
+        }
+    }
+
+    /// With what was known of the same channel before.
+    pub fn join(&mut self, old: Option<Self>) {
+        let Some(old) = old else { return };
+        self.words.extend(old.words);
+        self.known.extend(old.known);
+        self.is_open |= old.is_open;
+        self.tries = self.tries.max(old.tries);
+    }
+}
+
+/// How often that may be. After this it goes without another look.
+const TRIES: u32 = 3;
 
 /// What came of a [`Job`], for [`Talks::back`](crate::Talks::back).
 #[derive(Debug, PartialEq)]
@@ -67,8 +111,6 @@ pub(crate) enum Work {
     /// Nor any stream but the person's own.
     Leave {
         own: String,
-        /// The channels that are open. They hand their words back by themselves.
-        open: BTreeSet<Id>,
         lost: Lost,
     },
     Send {
@@ -150,6 +192,10 @@ pub(crate) enum Came {
     Kept(Id, String),
     /// What someone wrote in a channel that is gone now.
     Lost(Id, Vec<Rescued>),
+    /// There may have been more in such a channel. Nobody could read it.
+    PerhapsLost,
+    /// What someone had written before and not sent is damaged. It is given up.
+    Damaged,
     Older {
         channel: Id,
         ask: u64,
@@ -203,32 +249,50 @@ fn why(error: &Error) -> &'static str {
     }
 }
 
-/// Reads what someone would miss of these streams, and then purges them.
-fn lose(
-    store: &mut Store,
-    shelf: &mut Shelf,
-    post: &mut Post,
-    streams: BTreeSet<String>,
-    mut lost: Lost,
-) -> Vec<Came> {
+/// Reads what someone would miss of these channels, and then purges them. Where the store can't be
+/// read, the person's words stay for a while and are looked for again. What others wrote goes at
+/// once in any case.
+fn lose(store: &mut Store, shelf: &mut Shelf, post: &mut Post, gone: Lost) -> Vec<Came> {
     post.refresh(store);
-    for name in &streams {
-        let Some(channel) = name.strip_prefix("chat:").and_then(Id::new) else {
-            continue;
+    let (mut came, mut later) = (vec![], Lost::new());
+    let (mut names, mut is_unsure) = (vec![], false);
+    for (channel, loss) in gone {
+        let name = stream(&channel);
+        let mut words = loss.words;
+        let is_over = match written(store, &channel, &loss.known) {
+            Ok(found) => {
+                words.extend(found.words);
+                is_unsure |= found.is_damaged;
+                true
+            }
+            // It is purged already.
+            Err(Error::Denied) => true,
+            Err(_) if loss.tries < TRIES => {
+                // This takes the place of all messages, and leaves the drafts.
+                let _ = store.snapshot(&name, 0, &[]);
+                let again = Loss {
+                    words: vec![],
+                    known: loss.known,
+                    is_open: loss.is_open,
+                    tries: loss.tries + 1,
+                };
+                later.insert(channel.clone(), again);
+                false
+            }
+            Err(_) => {
+                is_unsure = true;
+                true
+            }
         };
-        let words = lost.entry(channel.clone()).or_default();
-        words.extend(shelf.written(store, &channel));
-        let unsent = post.unsent().iter().map(|unsent| &unsent.message);
-        let unsent = unsent.filter(|message| message.channel == channel);
-        words.extend(unsent.map(Rescued::from));
-        shelf.forget(&channel);
-    }
-    let names: Vec<&str> = streams.iter().map(String::as_str).collect();
-    // They are hidden in any case. The rest is tried again with the next connection.
-    let _ = store.purge(&names);
-    post.refresh(store);
-    let mut came = vec![];
-    for (channel, words) in lost {
+        if is_over {
+            if !loss.is_open {
+                let unsent = post.unsent().iter().map(|unsent| &unsent.message);
+                let unsent = unsent.filter(|message| message.channel == channel);
+                words.extend(unsent.map(Rescued::from));
+            }
+            shelf.forget(&channel);
+            names.push(name);
+        }
         // The same words can be in the memory and in the store.
         let mut all: Vec<Rescued> = vec![];
         for one in words {
@@ -240,8 +304,44 @@ fn lose(
             came.push(Came::Lost(channel, all));
         }
     }
+    if !names.is_empty() {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        // They are hidden in any case. The rest is tried again with the next connection.
+        let _ = store.purge(&names);
+        post.refresh(store);
+    }
+    if is_unsure {
+        came.push(Came::PerhapsLost);
+    }
+    if !later.is_empty() {
+        came.push(Came::Unread(Work::Lose(later)));
+    }
     came.push(waiting(post));
     came
+}
+
+/// The channels of these streams, together with those that are known already.
+fn with(mut lost: Lost, streams: BTreeSet<String>) -> Lost {
+    let channels = streams.iter().filter_map(|name| name.strip_prefix("chat:"));
+    for channel in channels.filter_map(Id::new) {
+        lost.entry(channel).or_default();
+    }
+    lost
+}
+
+/// What a draft says, and whether there was one that nobody can read any more. `give_up` empties
+/// that, or nothing new could be saved in its place.
+fn unless_damaged<T>(
+    store: &mut Store,
+    mut read: impl FnMut(&Store) -> Result<T, Error>,
+    give_up: impl FnOnce(&mut Store) -> Result<(), Error>,
+) -> (Result<T, Error>, Option<Came>) {
+    let found = read(store);
+    let is_damaged = matches!(found, Err(Error::Damaged(_)));
+    if is_damaged && give_up(store).is_ok() {
+        return (read(store), Some(Came::Damaged));
+    }
+    (found, None)
 }
 
 fn waiting(post: &Post) -> Came {
@@ -268,18 +368,30 @@ impl Drawer {
                 vec![Came::Opened(channel, kept)]
             }
             Work::Draft(channel, slot) => {
-                let text = shelf.draft(store, &channel, &slot);
-                vec![match text {
+                let shelf = RefCell::new(shelf);
+                let (text, damaged) = unless_damaged(
+                    store,
+                    |store| shelf.borrow_mut().draft(store, &channel, &slot),
+                    |store| shelf.borrow_mut().give_up(store, &channel, Some(&slot)),
+                );
+                let came = match text {
                     Ok(text) => Came::Draft(channel, slot, text),
                     Err(_) => Came::Unread(Work::Draft(channel, slot)),
-                }]
+                };
+                damaged.into_iter().chain([came]).collect()
             }
             Work::Unfinished(channel) => {
-                let found = shelf.unfinished(store, &channel);
-                vec![match found {
+                let shelf = RefCell::new(shelf);
+                let (found, damaged) = unless_damaged(
+                    store,
+                    |store| shelf.borrow_mut().unfinished(store, &channel),
+                    |store| shelf.borrow_mut().give_up(store, &channel, None),
+                );
+                let came = match found {
                     Ok(found) => Came::Unfinished(channel, found),
                     Err(_) => Came::Unread(Work::Unfinished(channel)),
-                }]
+                };
+                damaged.into_iter().chain([came]).collect()
             }
             Work::Older {
                 channel,
@@ -333,8 +445,9 @@ impl Drawer {
                 vec![waiting(post)]
             }
             Work::Lose(lost) => {
-                let streams = lost.keys().map(stream).collect();
-                lose(store, shelf, post, streams, lost)
+                let gone: BTreeSet<Id> = lost.keys().cloned().collect();
+                self.unkept.retain(|(of, _)| !gone.contains(of));
+                lose(store, shelf, post, lost)
             }
             Work::Retain(channels) => {
                 let streams: Vec<String> = channels.iter().map(stream).collect();
@@ -343,20 +456,25 @@ impl Drawer {
                 if gone.is_empty() {
                     return vec![];
                 }
-                lose(store, shelf, post, gone, Lost::new())
+                lose(store, shelf, post, with(Lost::new(), gone))
             }
-            Work::Leave { own, open, lost } => {
-                let open: Vec<String> = open.iter().map(stream).collect();
-                let open = open.iter().map(String::as_str).collect();
-                let gone = store.unauthorized("chat:", &open);
-                let came = lose(store, shelf, post, gone, lost);
-                let _ = store.retain("", &BTreeSet::from([own.as_str()]));
+            Work::Leave { own, lost } => {
+                let gone = store.unauthorized("chat:", &BTreeSet::new());
+                let mut came = lose(store, shelf, post, with(lost, gone));
+                // Where somebody's own words couldn't be read, nothing else is left by now.
+                let later = came.iter().find_map(|came| match came {
+                    Came::Unread(Work::Lose(later)) => Some(later),
+                    _ => None,
+                });
+                let later: Vec<String> =
+                    later.into_iter().flat_map(Lost::keys).map(stream).collect();
+                let stays = later.iter().map(String::as_str).chain([own.as_str()]);
+                let _ = store.retain("", &stays.collect());
                 // The last one says what waits, and that is nothing now.
                 post.refresh(store);
-                let words = came
-                    .into_iter()
-                    .filter(|came| matches!(came, Came::Lost(..)));
-                words.chain([waiting(post)]).collect()
+                came.retain(|came| !matches!(came, Came::Unsent(..)));
+                came.push(waiting(post));
+                came
             }
             Work::Send {
                 id,
@@ -404,11 +522,17 @@ impl Drawer {
                 vec![]
             }
             Work::Files(own) => {
-                let waiting = shelf.files(store, &own);
-                vec![match waiting {
+                let shelf = RefCell::new(shelf);
+                let (waiting, damaged) = unless_damaged(
+                    store,
+                    |store| shelf.borrow_mut().files(store, &own),
+                    |store| shelf.borrow_mut().give_up_files(store, &own),
+                );
+                let came = match waiting {
                     Ok(waiting) => Came::Files(Box::new(waiting)),
                     Err(_) => Came::Unread(Work::Files(own)),
-                }]
+                };
+                damaged.into_iter().chain([came]).collect()
             }
             Work::KeepFiles {
                 own,

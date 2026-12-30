@@ -80,6 +80,11 @@ debian() {
   calls=$(for library in $(needed "$program"); do printf '%s\n' "${CALLS[$library]:-}"; done | sort -u | sed '/^$/d; s/^/, /' | tr -d '\n')
   fill "$root/usr"
   mv "$root/usr/share/doc/aulora/LICENSE" "$root/usr/share/doc/aulora/copyright"
+  # What an update needs of an administrator, and the question that the system asks for it. Not in
+  # the AppImage, which belongs to the person.
+  install -Dm755 "$here/install-update.sh" "$root/usr/lib/aulora/install-update"
+  install -Dm644 "$here/update-key" "$root/usr/lib/aulora/update-key"
+  install -Dm644 "$here/dev.spwnd.aulora.policy" "$root/usr/share/polkit-1/actions/dev.spwnd.aulora.policy"
   mkdir "$root/DEBIAN"
   # The minus of a preview is a tilde here. Otherwise 2.0.0-rc.1 would be newer than 2.0.0.
   # All that is needed came along with 1.x too. It is `Pre-Depends` because an update is a

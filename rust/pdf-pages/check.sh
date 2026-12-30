@@ -4,12 +4,16 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 pins="$here/pdfium.sha256"
-for name in pdfium-linux-x64.tgz pdfium-linux-arm64.tgz DroidSansFallback.ttf \
-  liberation-fonts-ttf-2.1.5.tar.gz; do
+for name in pdfium-linux-x64.tgz pdfium-linux-arm64.tgz liberation-fonts-ttf-2.1.5.tar.gz; do
   sum=$(awk -v name="$name" '$2 == name { print $1 }' "$pins")
   grep -q "sha256:$sum" "$here/../deploy/Dockerfile" ||
     { echo "deploy/Dockerfile has another $name" >&2; exit 1; }
 done
+font=$(awk '$2 == "DroidSansFallback.ttf" { print $1 }' "$pins")
+[[ -n "$font" && "$(sha256sum < "$here/DroidSansFallback.ttf")" == "$font "* ]] ||
+  { echo "DroidSansFallback.ttf isn't the pinned one" >&2; exit 1; }
+grep -q "^COPY pdf-pages/DroidSansFallback.ttf " "$here/../deploy/Dockerfile" ||
+  { echo "deploy/Dockerfile leaves out DroidSansFallback.ttf" >&2; exit 1; }
 # The archives don't have these.
 for name in OpenJPEG-LICENSE.txt libcxx-LICENSE.txt libcxxabi-LICENSE.txt; do
   sum=$(awk -v name="$name" '$2 == name { print $1 }' "$pins")

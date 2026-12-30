@@ -39,7 +39,7 @@ impl Fake {
             unanswered: false,
             stated: 0,
             payload_at: 0,
-            sent_at: None,
+            sent_seq: None,
         };
         state.sessions.insert(uri.clone(), session);
         drop(state);
@@ -69,7 +69,7 @@ impl Fake {
             uri: uri.0.clone(),
             offset: chunk.offset,
             bytes: chunk.bytes.to_vec(),
-            sent_at: sender.sent_at(),
+            sent_seq: sender.sent_seq(),
         });
         self.save();
     }
@@ -84,19 +84,19 @@ impl Fake {
             };
             let pending = state.pending.remove(at);
             drop(state);
-            let from = (pending.sent_at, true);
+            let from = (pending.sent_seq, true);
             self.take(&pending.uri, pending.offset, &pending.bytes, from);
         }
     }
 
-    /// Append what continues the upload, and commit once it is whole. With when its send was
-    /// recorded, and whether Aulora doesn't expect it any more.
+    /// Append what continues the upload, and commit once it is whole. With which send it
+    /// was, and whether Aulora doesn't expect it any more.
     fn take(
         &self,
         uri: &str,
         offset: u64,
         bytes: &[u8],
-        (sent_at, irregular): (Option<i64>, bool),
+        (sent_seq, irregular): (Option<i64>, bool),
     ) {
         let mut state = self.state();
         let Some(session) = state.sessions.get_mut(uri) else {
@@ -108,7 +108,7 @@ impl Fake {
         }
         let skip = ((have - offset) as usize).min(bytes.len());
         session.data.extend_from_slice(&bytes[skip..]);
-        session.sent_at = sent_at;
+        session.sent_seq = sent_seq;
         let whole = session.data.len() as u64 == session.total && !session.held;
         drop(state);
         if whole {
@@ -134,7 +134,7 @@ impl Fake {
         let revision = self.write(&session.file, &session.data, writer);
         let mut state = self.state();
         let write = state.history.iter_mut().find(|w| w.revision == revision);
-        write.expect("it was just written").sent_at = session.sent_at;
+        write.expect("it was just written").sent_seq = session.sent_seq;
         let version = state.files[&session.file].version;
         let body = CompletedFile {
             id: session.file.clone(),
@@ -313,7 +313,7 @@ impl Fake {
         effect: Option<Effect>,
         sender: Sender,
     ) -> Reply<UploadReply> {
-        let from = (sender.sent_at(), sender.paused);
+        let from = (sender.sent_seq(), sender.paused);
         let kind = match chunk.offset + chunk.bytes.len() as u64 == chunk.total {
             true => Kind::Final,
             false => Kind::Chunk,

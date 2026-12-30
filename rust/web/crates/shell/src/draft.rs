@@ -71,7 +71,42 @@ fn write(local: &Local, stream: &str, slot: &str, base: u64, text: &str) -> Resu
     }
 }
 
+/// Words that the server has now, and where they were a draft. Another view of the same place can
+/// be open by then, with the same words in its field.
+#[derive(Default)]
+pub(crate) struct Arrived {
+    /// Grows with each, so that a new view doesn't take an old one for its own.
+    count: u32,
+    stream: String,
+    slot: String,
+    text: String,
+}
+
+impl Arrived {
+    pub(crate) fn clear(&mut self) {
+        self.count += 1;
+        self.text.clear();
+    }
+}
+
 impl Shell {
+    /// The server has these words, and the view that they were written in is gone.
+    fn forget_sent(&self, stream: String, slot: String, text: String) {
+        if let Some(local) = self.local() {
+            local.with(|store| clear_sent(store, &stream, &slot, &text));
+        }
+        let is_it = |own: &Left| own.stream == stream && own.slot == slot && own.text == text;
+        self.left.update_value(|all| all.retain(|own| !is_it(own)));
+        self.arrived.update(|last| {
+            *last = Arrived {
+                count: last.count + 1,
+                stream,
+                slot,
+                text,
+            };
+        });
+    }
+
     fn keep_left(&self, left: Left) {
         // The views of whoever has signed out end after that.
         if self
@@ -122,6 +157,8 @@ impl Shell {
     }
 }
 
+const DAMAGED: &str = "Something that you had written here and not sent is damaged in this browser. It \
+                       can't be read any more, so it is lost.";
 /// How long something waits for the disk before it doesn't leave.
 const SETTLE_MS: u32 = 5_000;
 /// Beside a form that wasn't sent, because [`settled`] said no.
@@ -168,6 +205,19 @@ impl Draft {
         Effect::new(move |_| {
             draft.save(&draft.text.get());
         });
+        let before = shell.arrived.with_untracked(|last| last.count);
+        Effect::new(move |_| {
+            let is_own = shell.arrived.with(|last| {
+                last.count != before
+                    && !last.text.is_empty()
+                    && draft.stream.with_value(|own| *own == last.stream)
+                    && draft.slot.with_value(|own| *own == last.slot)
+                    && draft.text.with_untracked(|text| *text == last.text)
+            });
+            if is_own {
+                draft.text.set(String::new());
+            }
+        });
         let link = shell.link();
         // The server has let this account in again, so the store opens too. What was
         // typed before that wasn't stored.
@@ -210,11 +260,21 @@ impl Draft {
             return;
         }
         let (stream, slot) = (self.stream.get_value(), self.slot.get_value());
-        let saved = self
-            .shell
-            .local()
-            .map(|local| local.with(|store| store.draft(&stream, &slot)));
-        let Some(Ok(saved)) = saved else { return };
+        let Some(local) = self.shell.local() else {
+            return;
+        };
+        let read = || local.with(|store| store.draft(&stream, &slot));
+        let mut saved = read();
+        if matches!(saved, Err(Error::Damaged(_)))
+            && local
+                .with(|store| store.give_up_draft(&stream, &slot))
+                .is_ok()
+        {
+            // Nothing new could be stored in its place before.
+            self.shell.tell(DAMAGED);
+            saved = read();
+        }
+        let Ok(saved) = saved else { return };
         self.unread.set_value(false);
         self.revision.set_value(saved.revision);
         if saved.text.is_empty() {
@@ -293,11 +353,7 @@ impl Draft {
     pub fn forgets(&self) -> impl FnOnce() + use<> {
         let (shell, text) = (self.shell, self.text.get_untracked());
         let (stream, slot) = (self.stream.get_value(), self.slot.get_value());
-        move || {
-            if let Some(local) = shell.local() {
-                local.with(|store| clear_sent(store, &stream, &slot, &text));
-            }
-        }
+        move || shell.forget_sent(stream, slot, text)
     }
 
     /// Names the saved text for the outbox, which clears it when it takes over.
@@ -430,9 +486,8 @@ impl Sending {
     pub fn done(self) -> bool {
         let rewrite = self.rewrite;
         let Some(now) = rewrite.text.try_get_untracked() else {
-            if let Some(local) = self.shell.local() {
-                local.with(|store| clear_sent(store, &self.stream, &self.slot, &self.text));
-            }
+            let (stream, slot) = (self.stream.clone(), self.slot.clone());
+            self.shell.forget_sent(stream, slot, self.text.clone());
             return false;
         };
         rewrite.before.set(self.text.clone());

@@ -120,6 +120,16 @@ impl Place {
         }
     }
 
+    /// A bot that is limited to other channels isn't in this private one either, although it is
+    /// still among its people. So limiting it takes everything there away.
+    fn to(mut self, person: &Person) -> Self {
+        let limit = person.bot.as_ref().and_then(|bot| bot.channels.as_ref());
+        if self.private && limit.is_some_and(|only| !only.contains(&self.id)) {
+            self.joined = false;
+        }
+        self
+    }
+
     /// Whether its messages can be read. `ViewChannel` doesn't matter here.
     fn reads(&self, permissions: Permissions) -> bool {
         self.shows(permissions) && permissions.has(Permission::ReadHistory)
@@ -404,6 +414,7 @@ pub(crate) async fn look(
         });
     }
     let place = locate(db, scope, user).await?;
+    let place = place.map(|place| place.to(&person));
     let layers = layers(db, scope, place.as_ref()).await?;
     let permissions = policy::resolve(&person, &borrow(&layers), place.as_ref().map(|p| &p.id));
     if place
@@ -528,6 +539,7 @@ pub(crate) async fn effective(
 ) -> Result<Explanation> {
     let person = person(db, user, now).await?;
     let place = locate(db, scope, user).await?;
+    let place = place.map(|place| place.to(&person));
     let layers = layers(db, scope, place.as_ref()).await?;
     let channel = place.as_ref().map(|place| &place.id);
     let (permissions, decisions) = policy::explain(&person, &borrow(&layers), channel);
@@ -601,7 +613,8 @@ pub(super) async fn seen(
             private,
             archived,
             joined,
-        };
+        }
+        .to(person);
         let mut layers = Vec::with_capacity(2);
         if let Some(id) = &place.category
             && let Some(overrides) = found.get(&format!("category:{id}"))
@@ -656,66 +669,85 @@ async fn read(db: &mut PgConnection, person: &Person) -> Result<Vec<Place>> {
     Ok(seen.into_iter().map(|(place, _)| place).collect())
 }
 
-/// Where a bot reads messages and the other account doesn't. Ask it before somebody
-/// gets to act as the bot, because they read with it. A bot that is switched off counts
-/// as if it were on. The second is whether it is a conversation.
-pub(crate) async fn reads_beyond(
+/// What opens something in a channel: its files and its place in lists, its messages, and its
+/// calls. A new one of this kind belongs here, or bots give it to people who don't have it.
+const OPENS: [Permission; 3] = [
+    Permission::ViewChannel,
+    Permission::ReadHistory,
+    Permission::Connect,
+];
+
+fn opens(permissions: Permissions) -> Permissions {
+    let held = OPENS.into_iter().filter(|one| permissions.has(*one));
+    held.fold(Permissions::NONE, |all, one| {
+        all.with(Permissions::of(&[one]))
+    })
+}
+
+/// A channel where a bot gets further than somebody else.
+pub(crate) struct Further {
+    pub channel: Id,
+    /// What only the bot opens there.
+    pub opens: Permissions,
+    pub is_direct: bool,
+}
+
+/// A bot beside another account.
+pub(crate) struct Compared {
+    /// Whether the other one is a member. A timeout doesn't count, because it ends by itself.
+    pub is_member: bool,
+    /// What the bot was granted, and what the other one holds in the workspace.
+    pub grants: Permissions,
+    pub held: Permissions,
+    pub further: Vec<Further>,
+    /// The channels whose files the other one sees.
+    pub seen: Vec<Id>,
+}
+
+/// Ask it before somebody gets to act as the bot, because they get wherever it does. A bot that
+/// is switched off counts as if it were on.
+pub(crate) async fn compare(
     db: &mut PgConnection,
     bot: &Id,
     other: &Id,
     now: i64,
-) -> Result<Vec<(Id, bool)>> {
-    let mut bot = person(db, bot, now).await?;
-    if bot.bot.is_none() {
-        return Ok(Vec::new());
-    }
-    bot.member = true;
-    bot.banned = false;
-    let read = read(db, &bot).await?;
-    let theirs = readable_channels(db, other, now).await?;
-    let theirs: HashSet<Id> = theirs.into_iter().collect();
-    Ok(read
-        .into_iter()
-        .filter(|place| !theirs.contains(&place.id))
-        .map(|place| (place.id, place.kind.is_direct()))
-        .collect())
-}
-
-/// What a bot does and another account can't.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Surplus {
-    /// Where only the bot reads, without conversations.
-    pub channels: HashSet<Id>,
-    /// Rights that this person couldn't give to it.
-    pub rights: Permissions,
-}
-
-/// `None` if the other one isn't a member any more. A timeout doesn't count, because it ends by
-/// itself.
-pub(crate) async fn surplus(
-    db: &mut PgConnection,
-    bot: &Id,
-    other: &Id,
-    now: i64,
-) -> Result<Option<Surplus>> {
+) -> Result<Compared> {
     let them = person(&mut *db, other, now).await?;
-    if !them.active() {
-        return Ok(None);
-    }
-    let held = policy::resolve(&them, &[], None);
-    let account = person(&mut *db, bot, now).await?;
-    let grants = account.bot.map_or(Permissions::NONE, |bot| bot.grants);
-    let rights = if held.contains(Permission::Administrator) {
-        Permissions::NONE
-    } else {
-        grants.without(held)
-    };
-    let beyond = reads_beyond(db, bot, other, now).await?.into_iter();
-    let channels = beyond.filter_map(|(channel, is_direct)| (!is_direct).then_some(channel));
-    Ok(Some(Surplus {
-        channels: channels.collect(),
-        rights,
-    }))
+    let mut account = person(&mut *db, bot, now).await?;
+    let theirs: HashMap<Id, Permissions> = seen(&mut *db, &them)
+        .await?
+        .into_iter()
+        .map(|(place, permissions)| (place.id, opens(permissions)))
+        .collect();
+    let grants = account.bot.as_ref().map(|bot| bot.grants);
+    account.member = grants.is_some();
+    account.banned = false;
+    let further = seen(db, &account)
+        .await?
+        .into_iter()
+        .filter_map(|(place, permissions)| {
+            let own = opens(permissions);
+            let more = match theirs.get(&place.id) {
+                Some(theirs) => own.without(*theirs),
+                // The bot at least knows that it is there, what it is called and who is in it.
+                None => own.with(Permissions::of(&[Permission::ViewChannel])),
+            };
+            (!more.is_empty()).then_some(Further {
+                channel: place.id,
+                opens: more,
+                is_direct: place.kind.is_direct(),
+            })
+        })
+        .collect();
+    let seen = theirs.into_iter();
+    let seen = seen.filter(|(_, opens)| opens.contains(Permission::ViewChannel));
+    Ok(Compared {
+        is_member: them.active(),
+        grants: grants.unwrap_or(Permissions::NONE),
+        held: policy::resolve(&them, &[], None),
+        further,
+        seen: seen.map(|(channel, _)| channel).collect(),
+    })
 }
 
 /// Everyone who sees a channel, bots included. Not all of them can read it.
@@ -895,7 +927,8 @@ async fn audience(db: &mut PgConnection, channel: &Id, now: i64) -> Result<Vec<V
         let place = Place {
             joined,
             ..place.clone()
-        };
+        }
+        .to(&person);
         if place.shows(permissions) {
             audience.push(Viewer {
                 user: person.user,

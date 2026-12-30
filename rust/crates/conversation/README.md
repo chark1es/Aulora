@@ -74,6 +74,9 @@ Each of these has a test, because each went wrong once:
   the first snapshot it stays closed. The views tell nothing anew: their threads and pins come back too.
 - That is also so for a channel that nobody has open. `Talks` hears it when the stream with its unread messages ends,
   or finds it once the whole list of channels is here. `Say::Rescue` can name a channel without a view.
+- Words that can't be read aren't none. A draft is written only once it was read, and what someone typed before that
+  joins it. When access ends, words that can't be read are looked for three more times. After that they go too, and
+  `Say::Tell` says that something may have been there. What others wrote goes at once.
 - What couldn't be written on the device is said, kept in memory and tried again. Show `Talks::trouble` for as long as
   it is there. A store that can't be read after a long time offline is never taken for an empty one.
 - An answer that is older than an event doesn't undo it, and a late page doesn't join another list.

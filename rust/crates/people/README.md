@@ -39,6 +39,7 @@ search of its own.
 ask `offers`, then `Offer::question` whether to ask first, then call `People::act`.
 
 **When the app ends.** Seal and keep `People::keep`, which has the notes that aren't saved, and give it to `People::restore`.
+Write nothing there before it was read. If that comes late, what was typed meanwhile stands beside it.
 
 ## What it holds to
 

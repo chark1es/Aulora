@@ -32,20 +32,33 @@ unsafe extern "system" fn answer(
         WM_QUERYENDSESSION => {
             let ends = super::may_end();
             if ends != Ends::Now {
-                let reason = if ends == Ends::Asks {
-                    w!("There are unsent messages, unfinished changes or a call.")
-                } else {
-                    w!("Aulora is saving what you wrote.")
-                };
-                // SAFETY: `window` is the live window that got this message.
-                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-                let _ = unsafe { ShutdownBlockReasonCreate(window, reason) };
+                say(window, ends);
             }
             LRESULT(isize::from(ends == Ends::Now))
         }
         // SAFETY: the arguments are passed on as they came.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
+}
+
+/// Windows shows this beside the app's name while it waits.
+fn say(window: HWND, ends: Ends) {
+    let reason = if ends == Ends::Asks {
+        w!("There are unsent messages, unfinished changes or a call.")
+    } else {
+        w!("Aulora is saving what you wrote.")
+    };
+    // SAFETY: the window lives as long as the app and belongs to this thread.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let _ = unsafe { ShutdownBlockReasonCreate(window, reason) };
+}
+
+/// The other reason counts from here on.
+pub fn asks() {
+    release(false);
+    if let Some(window) = WINDOW.get() {
+        say(window, Ends::Asks);
     }
 }
 

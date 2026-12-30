@@ -133,6 +133,10 @@ From the reviews of [the file log](files/README.md). Not built.
 - The editor's 3,000,000 element limit refuses a workbook a little over 2.1
   times the largest in its corpus (1.38 million elements). Raising it needs a
   memory measurement first.
+- When a running server can't reach its storage, the log only says "no answer or
+  a refusal". Its requests go through `outbound`, which gives no reasons on
+  purpose, because a library's text can hold a URL with a signature. The doctor
+  and the backups do say why. To change it, `outbound` needs a few fixed reasons.
 
 ## PDF highlights (M0d)
 
@@ -163,6 +167,24 @@ What it would take:
   would have to be, and the pages would have to say how old they are.
 - **What can be done meanwhile.** Writing and sending would wait, as they do in an open page. Everything else would have to
   say why it can't.
+
+## Web client: a new room of a call while the window has no focus
+
+Every line to a call opens the microphone anew. Firefox answers `getUserMedia` only once its window has the focus, as
+[its own report](https://bugzilla.mozilla.org/show_bug.cgi?id=1195654) says. That one is old, and nobody has tried a
+Firefox of today. If it is still so, and the server moves a call to another room, or a line has to be made again, while
+somebody works in another program, nobody hears them until they come back, and neither side is told. Found by reading on
+30 December 2026. Our tests can't show it, because Playwright's pages always have the focus.
+
+Left open, because the cure changes who holds the device: `Desk` would open the microphone once for each call and lend
+it to its lines, as the guest page does with `Call::send`. The filter, muting, another device and switching it off after
+the call all hang on that, so it needs a try with a real Firefox first.
+
+## Web client: a correction of a transcript when its reader loses it
+
+Whoever may not read a transcript any more loses what they were just writing in "Correct what was said" without a word.
+Everything else that somebody writes comes back to be copied. It is one spoken sentence, and the page asks before it
+closes, so 2.0 doesn't wait for it.
 
 ## Files section of the native apps
 
@@ -241,6 +263,9 @@ run of `ordinary.rs` has to say how long those last.
 - The observation ledger only grows, by about one or two head reads an hour for each link. A proof gets each content
   once, but Postgres still reads all rows for that. An observation also makes a log commit that began before it start
   again. Neither has been measured on a file that is busy for months.
+- After a takeover, the tests' Drive forgives an upload that is sent again without asking what arrived, if both sends
+  have the same millisecond. It can't tell it from the first worker's late bytes there, and would accuse a right engine.
+  Without a takeover it notices.
 - In a Google spreadsheet, old marks are known by the entry in their value, and not by the journal as in a Doc. They carry
   random IDs under a key of our own, so only somebody who copies one on purpose could lose their copy. The journal forgets
   after a month, and up to 130 marks could then stay in a spreadsheet for good.
@@ -446,3 +471,35 @@ and note at A09 that they were dropped. An operator who builds their own apps co
 camera of someone who hid their room elsewhere stays off until they have agreed that it may be seen. With
 `crates/person` a phone could do it too. First measure its time and warmth on real ones, and leave out every other
 picture as computers do.
+
+## Files that a bot owns
+
+Whoever gives a bot a new token takes over what the bot made itself. If somebody has shared their work with a bot by
+editing a file of the bot, the next one who holds it reads that too. For conversations, boards and files of others the
+bot leaves instead ([bots](backend/src/bots/README.md)).
+
+**Why it stays:** a file needs an owner. Handing it to somebody who edits it would take the program's own file away from
+it with each new token, and the bot's page can't show today which files those are.
+
+**Proposal:** once the apps list what a bot owns, let whoever makes the token choose what goes along.
+
+## What a device can't read of its own words
+
+A store that can't be read for a while counts as unread. Nothing is written over what it has, and it is read again. Five
+small things are left as they are:
+
+- **A draft of a board or a note that is damaged for good keeps its message.** The app says that it tries again, and
+  nobody can throw the draft away. In Drive somebody can (`Drive::start_without_draft`). Boards and notes need such a
+  choice too. Until then, what somebody writes in that place is only in memory and is lost when the app ends, also on a
+  phone for its unsaved settings, notes about people and new names of files (`screens/src/keeping.rs`).
+- **Drive's list of files with unsaved words can be damaged itself.** Then a new one takes its place, and the person is
+  told. The drafts are still there, but each is only found when somebody opens its file.
+- **If somebody has left a workspace and that list can't be read, erasing waits until it can.** Nothing of the workspace
+  is on screen meanwhile. Erasing without it would take unsaved words along that nobody was offered.
+- **A slot that opens, but whose text this version doesn't understand,** counts as empty in the unsaved notes about
+  people, in unsaved settings and in what a phone keeps of new channels. Only this app writes there, and the store finds
+  everything that is damaged, so it takes going back to an older version whose format is another one. Change such a
+  format only with a new name for its slot.
+- **Drafts of comments and forms for Google and GitHub:** if two changes wait for the store when it finds older words,
+  the second one is written over them there. The app has them in memory by then and writes both a moment later, so they
+  are lost only if it ends in between. Refusing the second write would join the older words twice.

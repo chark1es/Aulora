@@ -29,7 +29,7 @@ use aulora_client_chat::outbox::Posted;
 use aulora_conversation::{Drawer, Say, Step, Talks};
 use aulora_storage::{
     Account as Owner, DataKey, KeyError, KeyProvider, MemoryBackend, Options, Store,
-    fixtures::on_disk,
+    fixtures::{Lease, on_disk, with_lease},
 };
 use gpui::{App, AppContext as _, Context, Entity, SharedString, WeakEntity};
 use serde_json::Value;
@@ -221,6 +221,14 @@ impl Played {
         let (store, is_full) = on_disk(owner);
         self.store = store;
         is_full
+    }
+
+    /// The same for a store whose lease can run out.
+    pub fn gets_a_lease(&mut self) -> Lease {
+        let owner = Owner::new(ORIGIN, "mira").unwrap();
+        let (store, lease) = with_lease(owner);
+        self.store = store;
+        lease
     }
 
     fn carry(&mut self, dos: Vec<Do>) {

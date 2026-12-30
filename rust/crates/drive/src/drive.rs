@@ -1106,10 +1106,17 @@ impl Drive {
         }
         self.sheets.loaded(&mut self.hub, slot, text, now);
         self.docs.loaded(&mut self.hub, slot, text, now);
-        let file = file_of(&slot.stream);
-        let file = file.filter(|file| !self.sheets.is_loading(file));
-        if let Some((file, why)) = file.and_then(|file| self.late.remove_entry(&file)) {
-            self.ended(&file, &why, now);
+        if let Some(file) = file_of(&slot.stream) {
+            self.end_late(&file, now);
+        }
+    }
+
+    /// Access has ended before, and what was typed there is known now, or can't be read at all.
+    fn end_late(&mut self, file: &Id, now: Now) {
+        if !self.sheets.is_waiting(file)
+            && let Some(why) = self.late.remove(file)
+        {
+            self.ended(file, &why, now);
         }
     }
 
@@ -1117,6 +1124,7 @@ impl Drive {
     /// before. If there was something, it is gone after this, so **somebody has to choose it.**
     pub fn start_without_draft(&mut self, file: &Id, now: Now) -> Out {
         self.sheets.start_without(&mut self.hub, file);
+        self.end_late(file, now);
         self.finish(now)
     }
 
@@ -1266,11 +1274,25 @@ impl Drive {
     /// This person isn't in the workspace any more. Nothing of it stays here. What they typed and
     /// nobody has saved is offered to them, so files wait until the device has said what it has.
     fn all_gone(&mut self) {
-        self.leaves = !self.is_ready();
-        if self.leaves {
+        if !self.is_ready() {
+            // The device can take long to say what it has. Nothing is on screen until then.
+            if !std::mem::replace(&mut self.leaves, true) {
+                self.lists.all_gone(&mut self.hub);
+                self.searches.all_gone(&mut self.hub);
+                self.google.all_gone(&mut self.hub);
+                self.refers.all_gone();
+                for file in self.sheets.ids() {
+                    self.sheets.hide(&mut self.hub, &file, LEFT);
+                }
+                for doc in self.docs.ids() {
+                    self.docs.hide(&mut self.hub, &doc, LEFT);
+                }
+            }
             return;
         }
-        for file in self.sheets.loading() {
+        self.leaves = false;
+        let waiting: Vec<String> = self.sheets.waiting().iter().map(keeps::stream).collect();
+        for file in self.sheets.waiting() {
             self.sheets.hide(&mut self.hub, &file, LEFT);
             self.late.insert(file, LEFT.to_owned());
         }
@@ -1290,6 +1312,8 @@ impl Drive {
         streams.extend(channels.iter().map(|id| format!("files:channel:{id}")));
         let kept = std::mem::take(&mut self.keeps.all);
         streams.extend(kept.iter().map(|entry| keeps::stream(&entry.file)));
+        // What was typed in these is erased only once it has been read.
+        streams.retain(|stream| !waiting.contains(stream));
         self.hub.purge(streams);
         self.hub.forget(Slot::new(self.own(), "drive/recent"));
         self.write_down();
@@ -1297,7 +1321,13 @@ impl Drive {
 
     /// What was unfinished before a restart goes on.
     fn resume(&mut self, text: &str, now: Now) {
-        let waiting: Waiting = serde_json::from_str(text).unwrap_or_default();
+        let waiting: Waiting = serde_json::from_str(text).unwrap_or_else(|_| {
+            // Only an empty one says that there was nothing.
+            if !text.is_empty() {
+                self.hub.tell(DAMAGED);
+            }
+            Waiting::default()
+        });
         self.missing = self.missing.saturating_sub(1);
         for file in &waiting.edited {
             self.sheets.resume(&mut self.hub, file);
@@ -1496,7 +1526,7 @@ impl Drive {
     /// The server says so. What this person typed into it and nobody has saved is offered to them.
     /// So nothing is erased before the device has said whether there is any.
     fn ended(&mut self, file: &Id, why: &str, now: Now) {
-        if self.sheets.is_loading(file) {
+        if self.sheets.is_waiting(file) {
             self.sheets.hide(&mut self.hub, file, why);
             self.late.insert(file.clone(), why.to_owned());
             return;

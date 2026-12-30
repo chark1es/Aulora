@@ -1654,6 +1654,48 @@ test("whoever is removed while the browser is closed finds nothing of it there",
   await expect(words).toHaveCount(0);
 });
 
+/** Changes the last byte of every stored draft, and says how many there are. */
+const damage = (page) =>
+  page.evaluate(async () => {
+    const done = (request) =>
+      new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    let count = 0;
+    for (const { name } of await indexedDB.databases()) {
+      const database = await done(indexedDB.open(name));
+      if (database.objectStoreNames.contains("cells")) {
+        const cells = database.transaction("cells", "readwrite").objectStore("cells");
+        for (const key of await done(cells.getAllKeys())) {
+          // After the 16 bytes of its scope comes the table: see `cells.rs`. Drafts are in 4.
+          if (new Uint8Array(key)[16] !== 4) continue;
+          const value = new Uint8Array(await done(cells.get(key)));
+          value[value.length - 1] ^= 1;
+          await done(cells.put(value, key));
+          count += 1;
+        }
+      }
+      database.close();
+    }
+    return count;
+  });
+
+test("a damaged draft is said, and a new one can take its place", async ({ owner, newChannel }) => {
+  const id = await newChannel("torn");
+  const page = await owner.open(`/chat/${id}`);
+  await composer(page).fill("half a thought");
+  await expect.poll(() => damage(page)).toBeGreaterThan(0);
+  await page.close();
+  const again = await owner.open(`/chat/${id}`);
+  await expect(again.getByText(/is damaged in this browser/)).toBeVisible();
+  await expect(composer(again)).toHaveValue("");
+  await composer(again).fill("another one");
+  await again.reload();
+  await expect(composer(again)).toHaveValue("another one");
+  await expect(again.getByText(/is damaged in this browser/)).toHaveCount(0);
+});
+
 test("whoever loses a channel hears of words that can't be read any more", async ({
   owner,
   member,
@@ -1665,33 +1707,7 @@ test("whoever loses a channel hears of words that can't be read any more", async
   const page = await theo.open(`/chat/${id}`);
   await expect(row(page, "The hut is behind the ridge")).toBeVisible();
   await composer(page).fill("half a thought");
-  // Changes the last byte of every stored draft, and says how many there are.
-  const damage = () =>
-    page.evaluate(async () => {
-      const done = (request) =>
-        new Promise((resolve, reject) => {
-          request.onsuccess = () => resolve(request.result);
-          request.onerror = () => reject(request.error);
-        });
-      let count = 0;
-      for (const { name } of await indexedDB.databases()) {
-        const database = await done(indexedDB.open(name));
-        if (database.objectStoreNames.contains("cells")) {
-          const cells = database.transaction("cells", "readwrite").objectStore("cells");
-          for (const key of await done(cells.getAllKeys())) {
-            // After the 16 bytes of its scope comes the table: see `cells.rs`. Drafts are in 4.
-            if (new Uint8Array(key)[16] !== 4) continue;
-            const value = new Uint8Array(await done(cells.get(key)));
-            value[value.length - 1] ^= 1;
-            await done(cells.put(value, key));
-            count += 1;
-          }
-        }
-        database.close();
-      }
-      return count;
-    });
-  await expect.poll(damage).toBeGreaterThan(0);
+  await expect.poll(() => damage(page)).toBeGreaterThan(0);
   await page.close();
   await owner.run("access.remove_channel_member", { channel: id, user: theo.user });
 
@@ -1795,6 +1811,7 @@ test("what is typed while a change is being saved isn't lost", async ({ owner, n
 test("search finds words here, and forgets what was deleted", async ({ owner, newChannel }) => {
   const id = await newChannel("archive");
   const old = await owner.say(id, "The heliotrope compass points north");
+  const lamp = await owner.say(id, "The lamp is broken");
   for (let n = 0; n < 120; n++) await owner.say(id, `filler ${n}`);
   const [read, gate] = [[], Promise.withResolvers()];
   await owner.context.route("**/v2/query/chat.archive", async (route) => {
@@ -1812,8 +1829,13 @@ test("search finds words here, and forgets what was deleted", async ({ owner, ne
   // that a look into each takes more than 20 seconds.
   await expect.poll(() => read, { timeout: 10_000 }).toEqual([id]);
   await expect(dialog.getByText("Nothing found so far.")).toBeVisible();
+  // Its old words are still on their way, and nobody has to search again for the new ones.
+  await owner.run("chat.edit", { message: lamp.id, body: "The helio lamp is mended" });
+  await expect(dialog.getByRole("article")).toContainText("The helio lamp is mended");
+  await owner.run("chat.delete", { message: lamp.id });
+  await expect(dialog.getByRole("article")).toHaveCount(0);
   gate.resolve();
-  // It is on the second page. Nobody has to search again.
+  // It is on the second page, and what was deleted meanwhile doesn't come back with that.
   await expect(dialog.getByText("1 message")).toBeVisible({ timeout: 10_000 });
   expect(read.slice(0, 2)).toEqual([id, id]);
   // What becomes of a message on screen is there at once.

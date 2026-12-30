@@ -77,6 +77,11 @@ pub fn module() -> Module {
             "approved versions",
             include_str!("../../migrations/1609_approved_versions.sql"),
         )
+        .migration(
+            1610,
+            "dump schema",
+            include_str!("../../migrations/1610_dump_schema.sql"),
+        )
         .kept("host_updates")
         .query::<Backups>()
         .command::<RequestBackup>()

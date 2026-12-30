@@ -93,7 +93,8 @@ impl Setup {
     /// Checks it once more: it can have been here for days.
     pub fn install(&self, offer: &Offer) -> Result<Done, Problem> {
         let digest = self.checked(offer)?;
-        install(&self.way, &self.file(), &digest, &self.room)
+        let signature = &offer.package.signature;
+        install(&self.way, &self.file(), &digest, signature, &self.room)
     }
 }
 

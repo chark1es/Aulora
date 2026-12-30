@@ -265,8 +265,10 @@ auloractl go-live
   and everyone signs in again. It shows files, and stores and deletes none. Its backups stay on its own machine, so that it can't push the real
   server's backups out of the second store.
 - **A restore brings back what was taken away since:** members who were removed or banned, roles, and the
-  tokens of bots and webhooks, also those that were replaced because somebody else knew them. The report
-  and `go-live` name them. The tokens of AI clients (MCP) are deleted.
+  tokens of bots and webhooks, also those that were replaced because somebody else knew them. **Invites and links for
+  guests that were revoked since are open again, and old passwords and second factors hold again.** The report
+  and `go-live` say all of this, with the names of the bots and webhooks and the number of open invites and links.
+  The tokens of AI clients (MCP) are deleted.
 - **The replaced database is kept** as the way back. `auloractl restore --undo` exchanges the two again,
   and `auloractl restore --forget` gives it up. Both databases use the same storage, so **until then no
   file is deleted from it, also not after the usual 30 days**. `doctor` and the owners' overview say so

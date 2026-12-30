@@ -377,9 +377,9 @@ impl Texts {
     fn apply(&mut self, edits: &[aulora_plain::TextEdit]) -> Result<(), Refusal> {
         let before = self.own.text().len();
         // Places count in the text as it is before them.
-        let there = self.theirs.as_ref().map(|(_, drift)| {
+        let there = self.theirs.as_ref().map(|(theirs, drift)| {
             let there = edits.iter().map(|edit| {
-                let start = drift.place(self.own.text(), edit)?;
+                let start = drift.place(self.own.text(), theirs.text(), edit)?;
                 Ok(aulora_plain::TextEdit {
                     start,
                     end: start + edit.end - edit.start,

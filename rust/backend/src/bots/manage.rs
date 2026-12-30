@@ -253,8 +253,8 @@ impl Handle for SetGrants {
                 return Err(Error::not_found());
             }
         }
-        // Somebody may have the token already. So the bot mustn't begin to read where the
-        // caller can't. Taking away is always possible.
+        // Somebody may have the token already. So the bot mustn't begin to open what the caller
+        // can't. Taking away is always possible.
         let now = ctx.now;
         let before = Beyond::of(ctx.db(), &bot, &actor.user, now).await?;
         let others = holders::beyond(ctx.db(), &bot, &actor.user, now).await?;
@@ -272,7 +272,7 @@ impl Handle for SetGrants {
 }
 
 impl Handle for Deploy {
-    // The bot leaves conversations.
+    // The bot leaves conversations, boards and files.
     const REVOKES: bool = true;
 
     async fn run(self, ctx: &mut Ctx) -> Result<()> {

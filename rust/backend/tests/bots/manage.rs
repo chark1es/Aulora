@@ -232,7 +232,7 @@ async fn nobody_gives_a_bot_more_than_they_hold() {
     server.close().await;
 }
 
-/// A bot reads as much as somebody in the room. So whoever can't read there gets neither
+/// A bot gets as much as somebody in the room. So whoever can't read there gets neither
 /// its token nor its code nor what it prints, also as an owner.
 #[tokio::test(flavor = "multi_thread")]
 async fn two_managers_do_not_undo_what_a_bot_may() {
@@ -389,7 +389,7 @@ async fn nobody_reads_a_channel_through_a_bot() {
         for refused in refused {
             let failure = refused.unwrap_err().into_failure();
             assert_eq!(failure.code, Code::Denied);
-            assert!(failure.message.contains("you can't read"), "{failure:?}");
+            assert!(failure.message.contains("where you can't"), "{failure:?}");
             // Whoever may not know of the channel doesn't learn its name.
             assert!(!failure.message.contains("secret"), "{failure:?}");
         }
@@ -473,7 +473,95 @@ async fn nobody_gives_a_bot_eyes_where_they_have_none() {
         look(&server, &bot.id).await.channels,
         Some(vec![id("general")])
     );
-    grant(&server, "admin", &bot.id, blind, None).await.unwrap();
+    // Without its messages, a channel still has files, and it says who is in there.
+    let refused = grant(&server, "admin", &bot.id, blind, None).await;
+    assert_eq!(code(refused), Code::Denied);
+    server.close().await;
+}
+
+/// Files need only that somebody sees the channel, and calls only that they may join.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_gets_at_files_or_into_calls_through_a_bot() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let (view, connect) = (Permission::ViewChannel, Permission::Connect);
+    let bits = |permission| Permissions::of(&[permission]).bits();
+    let closed = format!(
+        "UPDATE roles SET permissions = permissions | {c} WHERE id = 'everyone';
+         INSERT INTO channels (id, kind, private, created_at) VALUES
+            ('leads', 'text', false, 1), ('stage', 'voice', false, 1);
+         INSERT INTO overrides VALUES (NULL, 'leads', NULL, 'admin', 0, {v}),
+            (NULL, 'stage', NULL, 'admin', 0, {c})",
+        c = bits(connect),
+        v = bits(view),
+    );
+    sql(&server, &closed).await;
+    let both = Permissions::of(&[view, connect]);
+    for (closed, only) in [("leads", view), ("stage", connect)] {
+        let bot = run(&server, "admin", new_bot(closed)).await.unwrap();
+        // Not a word can be read with it.
+        let refused = grant(&server, "admin", &bot, both, Some(&[closed])).await;
+        // A channel that one can't see can't be named either.
+        let expected = if only == view {
+            Code::NotFound
+        } else {
+            Code::Denied
+        };
+        assert_eq!(code(refused), expected, "{closed}");
+        let refused = grant(&server, "admin", &bot, both, None).await;
+        assert_eq!(code(refused), Code::Denied, "{closed}");
+        // Somebody who may do it all gives it to the bot, and still not to `admin`.
+        grant(&server, "owner", &bot, both, Some(&["general", closed]))
+            .await
+            .unwrap();
+        let new_token = || SetToken {
+            bot: bot.clone(),
+            token: token(TOKEN_PREFIX),
+        };
+        let refused = [
+            run(&server, "admin", new_token()).await,
+            deploy(&server, &bot, 1).await,
+            run(&server, "admin", set(&bot, "KEY", "x")).await.map(drop),
+        ];
+        for refused in refused {
+            assert_eq!(code(refused), Code::Denied, "{closed}");
+        }
+        grant(&server, "admin", &bot, both, Some(&["general"]))
+            .await
+            .unwrap();
+        run(&server, "admin", new_token()).await.unwrap();
+    }
+    server.close().await;
+}
+
+/// Whoever limits a bot takes everything elsewhere away, also in a private channel that still
+/// has it among its people.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limited_bot_sees_no_private_channel_outside() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let bot = talking(&server, "Helper").await;
+    let join = format!(
+        "INSERT INTO channel_members VALUES ('secret', '{}', 1)",
+        bot.user
+    );
+    sql(&server, &join).await;
+    let session = sign_in_as(&server, "owner", &bot.id).await;
+    let secret = GetChannel {
+        channel: id("secret"),
+    };
+    assert_eq!(question(&server, &session, &secret).await.0, 200);
+    grant(&server, "admin", &bot.id, TALKS, Some(&["general"]))
+        .await
+        .unwrap();
+    assert_eq!(question(&server, &session, &secret).await.0, 404);
+    let own = SetToken {
+        bot: bot.id,
+        token: token(TOKEN_PREFIX),
+    };
+    run(&server, "admin", own).await.unwrap();
     server.close().await;
 }
 

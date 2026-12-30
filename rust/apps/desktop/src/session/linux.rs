@@ -52,6 +52,11 @@ pub fn answer(may_end: bool) {
     }
 }
 
+/// Somebody is asked first, so the portal needn't wait any longer to hold the logout back.
+pub fn asks() {
+    answer(false);
+}
+
 /// The app ends now, or its person wants it to stay.
 pub fn release(ends: bool) {
     // The portal can still wait for the first answer.
