@@ -642,6 +642,7 @@ fn cells_get_a_format_and_become_one_with_the_keyboard_alone(cx: &mut TestAppCon
             cell: "C2".into(),
             seen: CellContent::Text("June".into()),
             content: CellContent::Empty,
+            number: None,
         },
         SheetEdit::MergeCells {
             sheet: "Costs".into(),
@@ -678,6 +679,7 @@ fn a_percentage_that_is_typed_is_a_number_unless_somebody_wants_a_text(cx: &mut 
         cell: "A2".into(),
         seen,
         content,
+        number: None,
     };
     let format = |number: &str| SheetEdit::FormatCells {
         sheet: "Costs".into(),
@@ -1319,6 +1321,39 @@ fn an_unreadable_draft_goes_only_once_somebody_starts_without_it(cx: &mut TestAp
     says(&mut stage, "Text of the file", cx);
     let words = "Start without the earlier draft";
     assert!(!stage.page(cx).contains(words));
+}
+
+/// Somebody else saves the same line first, and it is their text that is on screen then.
+#[gpui::test]
+fn my_text_is_still_there_to_be_put_over_another_one(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    open_text("red", &mut stage, cx);
+    says(&mut stage, "Text of the file", cx);
+    tab_until(&stage, "Text of the file", cx);
+    type_in(stage.window, "blue", cx);
+    settles(cx);
+    let moved = json!({"is": "moved", "head": 2, "why": "Theo has changed the same line."});
+    stage.answer("files/edit", &moved, cx);
+    let opened = json!({"file": file(2), "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    stage.answer("files.open", &opened, cx);
+    let content = json!({"kind": "text", "holds": {"kind": "text", "text": ["green"]}});
+    let part = json!({"revision": 2, "parts": 1, "content": content});
+    stage.answer("files/view", &part, cx);
+    says(&mut stage, "Put my text over it", cx);
+    // Nobody types into theirs before that is decided.
+    assert!(!stage.page(cx).contains("Text of the file"));
+    press_on(&stage, "Put my text over it", cx);
+    says(&mut stage, "Text of the file", cx);
+    settles(cx);
+    stage.wait("an edit", cx, |this, _| {
+        this.question("files/edit").is_some()
+    });
+    let edit = stage.question("files/edit").unwrap();
+    assert_eq!(edit["base"], 2);
+    let edits: Edits = serde_json::from_value(edit["edits"].clone()).unwrap();
+    let made = aulora_client_edit::look::with_steps("green", &edits).unwrap();
+    assert!(made.contains("blue") && !made.contains("green"), "{made}");
 }
 
 /// Somebody types while the disk still writes what they typed before, and quits at once.
@@ -2033,6 +2068,48 @@ fn a_version_that_comes_meanwhile_is_compared_too(cx: &mut TestAppContext) {
     assert!(!stage.page(cx).contains("Both versions side by side"));
 }
 
+/// Two cells read the same on both sides. Then somebody else makes one of them the same.
+#[gpui::test]
+fn a_choice_in_a_workbook_stays_with_its_cell(cx: &mut TestAppContext) {
+    let costs_file = |revision| {
+        let mut file = file(revision);
+        (file["name"], file["format"]) = (json!("costs.xlsx"), json!("xlsx"));
+        file
+    };
+    let part = |asked: &Value| {
+        let (first, second) = match asked["revision"].as_i64() {
+            Some(1) => ("zero", "zero"),
+            Some(2) => ("two", "two"),
+            Some(3) => ("one", "one"),
+            Some(4) => ("two", "one"),
+            _ => panic!("nobody has {asked}"),
+        };
+        let content = costs(&[("A1", first), ("B1", second)]);
+        json!({"revision": asked["revision"], "parts": 1, "content": content})
+    };
+    let mut stage = open_waiting(&costs_file(3), cx);
+    stage.answer_each("files/view", part, cx);
+    says(&mut stage, "A1: one", cx);
+    press_on(&stage, "Decide between versions (1)", cx);
+    press_on(&stage, "Compare both side by side", cx);
+    stage.answer_each("files/view", part, cx);
+    says(&mut stage, "Change 1 of 2, Costs, A1.", cx);
+    stage.press("right", cx);
+    says(&mut stage, "The other one is taken.", cx);
+    stage.press("down left", cx);
+    says(&mut stage, "Change 2 of 2, Costs, B1.", cx);
+    says(&mut stage, "The current one is taken.", cx);
+
+    let news = json!({"file": costs_file(4), "conflicts": waiting()});
+    stage.snapshot("file:lake", 2, news, cx);
+    says(&mut stage, "Somebody has saved since you opened this.", cx);
+    press_on(&stage, "Compare the newest ones", cx);
+    stage.answer_each("files/view", part, cx);
+    says(&mut stage, "Change 1 of 1, Costs, B1.", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("The current one is taken."), "{page}");
+}
+
 #[gpui::test]
 fn both_versions_are_kept_as_two_files(cx: &mut TestAppContext) {
     let mut stage = open_conflict(cx);
@@ -2461,7 +2538,6 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
     assert!(!stage.page(cx).contains("Make a copy with the marks"));
 }
 
-/// Somebody else has highlighted something, and a copy has that drawn into its pages.
 /// Somebody selects on the first page, jumps to the last, and goes on there with Shift.
 #[gpui::test]
 fn a_selection_over_pages_that_nobody_has_seen_waits_for_them(cx: &mut TestAppContext) {
@@ -2527,6 +2603,44 @@ fn a_selection_over_pages_that_nobody_has_seen_waits_for_them(cx: &mut TestAppCo
     }
 }
 
+/// Nothing else would ask for it again, and nobody would notice that the end is missing.
+#[gpui::test]
+fn the_text_of_a_page_can_be_asked_for_again_and_says_when_it_is_cut(cx: &mut TestAppContext) {
+    let words = "The lake";
+    let boxes = vec![[10.0, 20.0, 15.0, 30.0]; words.len()];
+    let text = json!({"text": words, "boxes": boxes, "complete": false, "missing": false});
+    let asks = |stage: &mut Stage, cx: &mut TestAppContext| {
+        stage.wait("the question for its text", cx, |this, cx| {
+            this.page(cx);
+            this.question("files/page-text").is_some()
+        });
+    };
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    stage.answer("files.open", &walk(1), cx);
+    stage.answer("files/pages", &walk_pages(), cx);
+    stage.answer("files/view", &walk_holds(1, &json!([])), cx);
+    asks(&mut stage, cx);
+    refuse(&mut stage, "files/page-text", Code::Unavailable, cx);
+    says(
+        &mut stage,
+        "Page 1 of 1. The text of this page couldn’t be read",
+        cx,
+    );
+    press_on(&stage, "Try again", cx);
+    asks(&mut stage, cx);
+    stage.answer("files/page-text", &text, cx);
+    says(
+        &mut stage,
+        "some of it can be missing in what you copy.",
+        cx,
+    );
+    let page = stage.page(cx);
+    assert!(page.contains("Page 1 of 1. The lake"), "{page}");
+    assert!(!page.contains("Try again"), "{page}");
+}
+
+/// Somebody else has highlighted something, and a copy has that drawn into its pages.
 #[gpui::test]
 fn a_copy_of_a_pdf_has_its_marks_drawn_in(cx: &mut TestAppContext) {
     let pages = walk_pages();

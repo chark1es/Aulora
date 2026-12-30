@@ -190,6 +190,7 @@ An app also does this:
 | When | What |
 | --- | --- |
 | `Hint::CopySecret` | Copy it so that the system neither shows it nor passes it on to other devices |
+| `Hint::Open` | Open the address in the browser or for a mail, after another `is_link`. Nothing else in the app opens one |
 | `Hint::Authenticator` | Open the address in an app for codes, or say that there is none |
 | `Hint::Picture` | Let someone choose one picture, make it ready with `chores::portrait` in a thread of its own, and hand it to `Client::portrait` |
 | A provider's page was closed | Call `Client::visit_closed` |
@@ -414,7 +415,9 @@ also while no screen shows it. Its work goes to the store with everything else, 
 - **Tell it the time zone** with `use_zone`, at the start and whenever the app comes to the front: its name, and a function
   that says how far the clocks are ahead of UTC at any moment, also one that is months away.
 - **The form** has fields for its title and description. Everything else is chosen from lists, so nobody writes a day or
-  a time. It is a draft in the account's sealed store until the server has the meeting.
+  a time. It is a draft in the account's sealed store until the server has the meeting. If the phone ends the app before
+  the answer, the same one goes again after the next start, and the meeting is planned once. A new channel and a new
+  category work the same way.
 - **Whoever waits at a door** goes in by themselves when it opens, but only while they look at the phone and have a
   connection. In another call they are told instead.
 - **Its note** is one of the workspace's, so whoever may see notes can read it, and that stands there before the first
@@ -460,9 +463,17 @@ It is in the same module too: the person's own events at Google and the meetings
   Whatever shows a reminder asks the list first. If the file is missing or can't be read, nothing is shown. If it can't
   be written, it is deleted, and tried again after half a minute. It has no words, only a short mark by which others are
   told apart.
-- **What someone chooses on this phone counts without a connection.** Notices off, less to read, no sound or a pause take
-  back every reminder that is to come and says more than that, also before the server has said anything. They come back
-  with the calendar.
+- **The app can end between any two steps.** So the list also has how far each reminder has come: wanted, given, quiet
+  or gone. An app says with `reminded` and `taken_back` what the system has done. Whatever isn't confirmed is done
+  again at the next start, also shortly before its moment. A test ends the app after every single step, for both
+  phones.
+- **An iPhone asks nobody** before it shows a reminder. So it loses the old one before anything else happens, and at
+  every start and return `Alert::Look` has the app tell with `system_has` what iOS really holds. What isn't in the list
+  like that goes, and what is missing comes again.
+- **What someone chooses on this phone counts without a connection,** also before the server has said anything. Notices
+  off and less to read take back every reminder, even if its moment has come: Android can be late. No sound and a pause
+  take back those that are to come. One whose moment has come may lie there already, so it stays, but it can't come any
+  more. They come back with the calendar.
 
 ## Files of a workspace
 
@@ -498,7 +509,9 @@ anything else, and hands in what `Alert::Keep` had last. After every call it doe
 | `reachable_at` | Apple or Google said where they find this phone, or another place |
 | `woken` | A push came, with its `serverId` and `messageId`. `Alert::Done` is its end |
 | `use_reminders` | Right after `use_notices`: what the `ReminderFile` has |
-| `answered`, `declined` | A button of a call that rings. Only the account of that notice answers, whatever they touch next |
+| `reminded`, `taken_back` | The system has taken a reminder or refused it, or it has lost one |
+| `system_has` | Only on an iPhone: the answer to `Alert::Look` |
+| `answered`, `declined` | A button of a call that rings. Only the account of that notice answers, whatever they touch next. If they enter another call themselves, the answer is off |
 | `tapped` | Someone touched a notice. Hand back the `id` and the `place` that `Alert::Show` had, so that it works before the store is open |
 | `tapped_push` | They touched a text that the system showed for a push by itself |
 | `reopened` | Only on an iPhone: what the process for pushes left, when the app comes to the front |
@@ -527,5 +540,6 @@ it the registration. When nobody is left, `Alert::DropAddress` says so to Apple 
 
 **On an iPhone** a push starts a process beside the app. [`apart`](src/apart.rs) is the client for it: hand it what
 `Alert::Keep` had, the push and the files of `Alert::Ledger`, and carry out what it returns until `outcome` has something.
+It reads the sign-ins through [`Here`](../account/README.md), so that nobody counts who has just left.
 Right before iOS gets that, `still` looks once more whether that person is still signed in and has chosen the same. What
 it leaves goes to `reopened`, and its file goes with `Alert::TookIn`, once the store has it.

@@ -55,6 +55,15 @@ test.describe("without a service worker", () => {
     await expect(heading(page)).toBeFocused();
   });
 
+  test("the start page has the theme, which comes with the settings", async ({ owner }) => {
+    const page = await owner.open("/nowhere");
+    await expect(heading(page)).toHaveText("Page not found");
+    await page.getByRole("link", { name: "Go to the start" }).click();
+    await expect(heading(page)).toHaveText("Aulora");
+    await view(page).getByRole("radio", { name: "Light" }).check();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  });
+
   test("a group of the settings has its own heading before it is here", async ({ owner }) => {
     await stage(owner.context, "lose", { file: "part-" });
     // A screen reader begins with the heading, so it has to be the right one at once.

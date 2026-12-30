@@ -71,6 +71,7 @@ use aulora_account::{
     explain,
 };
 use aulora_api::{Id, chat::Unread, identity::Device};
+use aulora_api_client::{NOT_A_PAGE, is_link};
 use aulora_client_chat::unread::{describe, label};
 use aulora_client_edit::region::Region;
 use aulora_connections::Order;
@@ -113,8 +114,12 @@ const UNSAVED: &str = "This phone couldn’t save your sign-in. You’ll have to
 const UNTOLD: &str = "You’re signed out on this phone, but the server couldn’t be told. End the \
     session from another device.";
 
-const UNDELETED: &str = "This phone couldn’t delete your sign-in yet. It tries again when Aulora starts, and \
-    nobody is signed in until then.";
+const UNDELETED: &str = "This phone couldn’t delete the sign-in that you left yet. It tries again when Aulora \
+    starts, and doesn’t sign you in with it.";
+
+const UNSETTLED: &str = "This phone couldn’t delete your sign-in yet, or write down that you signed out. Aulora \
+    goes on trying while it is open. If it closes before that, you may still be signed in at the \
+    next start.";
 
 const UNOPENED: &str = "This phone can’t open the messages that it kept for this account. They stay \
     where they are, and new ones last until the app ends.";
@@ -754,7 +759,8 @@ impl Client {
             Told::Returned { .. } | Told::Version { .. } => {}
             Told::Unsaved => self.tell(UNSAVED),
             Told::Untold => self.tell(UNTOLD),
-            Told::Undeleted => self.tell(UNDELETED),
+            Told::Undeleted { noted: true } => self.tell(UNDELETED),
+            Told::Undeleted { noted: false } => self.tell(UNSETTLED),
         }
         self.only_for_members();
     }
@@ -834,6 +840,15 @@ impl Client {
         self.arriving.begin();
         self.has_others = !self.accounts.all().is_empty();
         self.owed.extend(self.accounts.begin());
+    }
+
+    /// Opens a link of a message, or an address that a server gave. Both can be anything.
+    pub(crate) fn open_address(&mut self, address: &str) {
+        if is_link(address) {
+            self.hints.push(Hint::Open(address.to_owned()));
+        } else {
+            self.tell(NOT_A_PAGE);
+        }
     }
 
     /// Says something on whatever is open.

@@ -35,6 +35,17 @@ pub fn library(shell: Shell) -> AnyView {
     );
     let chosen = RwSignal::new(None::<Id>);
     let (folder, tag) = (RwSignal::new(None::<Folder>), RwSignal::new(None::<Tag>));
+    // The dialogs name notes, folders and tags too.
+    Effect::new(move |_| {
+        if shelf.closed.get() {
+            for open in [new_note, new_folder, new_tag, searching] {
+                open.set(false);
+            }
+            chosen.set(None);
+            folder.set(None);
+            tag.set(None);
+        }
+    });
     let here = Signal::derive(move || match which.get() {
         Which::Folder(id) => Some(id),
         _ => None,
@@ -126,9 +137,11 @@ pub fn library(shell: Shell) -> AnyView {
         <div class="library">
             <header>
                 <h1>"Notes"</h1>
-                <button class="button" type="button" on:click=move |_| searching.set(true)>
-                    "Search"
-                </button>
+                <Show when=move || !shelf.closed.get()>
+                    <button class="button" type="button" on:click=move |_| searching.set(true)>
+                        "Search"
+                    </button>
+                </Show>
                 <Show when=move || creates.get()>
                     <button
                         class="button primary"
@@ -191,7 +204,7 @@ pub fn library(shell: Shell) -> AnyView {
             <NoteDialog shelf chosen />
             <FolderDialog shelf chosen=folder />
             <TagDialog shelf chosen=tag />
-            <Search open=searching shell />
+            <Search open=searching shelf />
         </div>
     }
     .into_any()

@@ -23,7 +23,10 @@ use gpui::{
     SharedString, Subscription, Window, div, prelude::*,
 };
 
-use crate::desk::{Desk, PRIORITIES, col, priority_name, row, toggle};
+use crate::{
+    desk::{Desk, PRIORITIES, col, priority_name, row, toggle},
+    strays::strays,
+};
 use drag::Over;
 use lane::Lane;
 pub(crate) use tile::{delete, title};
@@ -765,6 +768,7 @@ impl Render for BoardView {
         page.child(self.toolbar(w, cx))
             .children(self.choices(cx))
             .children(age)
+            .children(strays(&self.desk, &self.id, None, cx))
             .child(div().flex_1().min_h_0().w_full().child(shown))
     }
 }

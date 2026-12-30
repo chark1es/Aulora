@@ -912,10 +912,11 @@ impl TextInput {
         cx.notify();
     }
 
-    /// The text without a word that somebody is still choosing.
+    /// The text without a word that somebody is still choosing. If it has changed elsewhere since that
+    /// began, it is that: whoever compares it with what they gave must not take the old one for new.
     pub(super) fn settled(&self) -> &SharedString {
         if self.marked_range.is_some() {
-            &self.settled
+            self.waiting.as_ref().unwrap_or(&self.settled)
         } else {
             &self.content
         }

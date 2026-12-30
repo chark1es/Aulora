@@ -1,5 +1,5 @@
 //! Database roles, and running Postgres's own tools.
-use super::replaced::{BEFORE, FAILED, set_aside};
+use super::replaced::{BEFORE, FAILED, beside, set_aside};
 use crate::{
     Env,
     installation::{Schema, schema},
@@ -182,6 +182,10 @@ impl Accounts {
             "every database address needs a role of its own"
         );
         ensure!(
+            accounts.server.database.len() <= 63,
+            "the name of the database is longer than the 63 bytes that Postgres keeps of it"
+        );
+        ensure!(
             accounts.owner.database == accounts.server.database,
             "AULORA_MIGRATION_DATABASE_URL and DATABASE_URL name different databases"
         );
@@ -312,10 +316,7 @@ pub(super) async fn setup(env: &Env) -> anyhow::Result<()> {
         } else {
             // An empty one in its place would look like a new server.
             for kind in [BEFORE, FAILED] {
-                if let Some(kept) = set_aside(&admin, &format!("{name}{kind}"), None)
-                    .await?
-                    .pop()
-                {
+                if let Some(kept) = set_aside(&admin, &beside(&name, kind), None).await?.pop() {
                     bail!(
                         "the database {name} is gone, and {kept} is still there from before a \
                          restore. Nothing was created. Run auloractl restore --undo to go back to it"

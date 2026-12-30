@@ -51,7 +51,7 @@ tab don't add up to what Google says, it can be read and not edited.
 
 1. The server plans it on the revision that the person saw. It remembers those for half an hour.
 2. It is written to `google_edits`, and then sent with `targetRevisionId`. Google puts it together with what
-   others wrote since. An edit that removes something, joins two paragraphs, or sets a look or a link has
+   others wrote since. An edit that removes something, types over letters, joins two paragraphs, or sets a look or a link has
    `requiredRevisionId` instead, and Google refuses it if there is a newer one. Otherwise it would take away what
    somebody has just set there, and nobody would hear of it.
 3. The document is read again and compared. `merged` says that others have written too. `review` lists each
@@ -65,8 +65,9 @@ tab don't add up to what Google says, it can be read and not edited.
 Google has no operation IDs. So every edit also leaves a **named range** in the document, in the same request:
 all of it is made or nothing. Google's editor doesn't show named ranges, and other programs can see them. The
 name is random to everybody else. The next edit of the same person takes the last one away, unless its answer
-is still missing: then only the range can say whether that edit is in. Ranges of other programs, people and
-servers stay, whatever they are called.
+is still missing: then only the range can say whether that edit is in. It takes away what its own journal knows
+as finished and nothing else, whatever a range is called. The journal forgets an edit after a month, so the last
+range before a longer pause stays in the document.
 
 | What happened | What the server does |
 | --- | --- |
@@ -89,8 +90,11 @@ as a view of an Excel file. `EditGoogle` takes the same `SheetEdit` steps. Texts
 **Google has no revisions here.** Whoever writes last wins and nobody is told. So an edit goes like this:
 
 1. The server reads what the person had on their screen once more. If a cell of the edit holds something else, or
-   rows or columns have moved, nothing is written and the answer is `Moved`. After half an hour it has forgotten
-   the screen, and then any change of the spreadsheet counts.
+   rows or columns have moved, nothing is written and the answer is `Moved`. The same goes for a look or a size that the
+   edit replaces, and for a number if the cell shows numbers in another way by now. **Whatever isn't compared needs the
+   very version that the person saw,** by the time of its last change: a formula, because it reads other cells, and
+   everything about rows, columns, merged cells and sheets. After half an hour the server has forgotten the screen, and
+   then any change of the spreadsheet counts.
 2. All steps go to Google in one request, which it carries out as a whole or not at all.
 3. The cells are read back. `review` lists each that holds something else by now, with what the person typed, so
    that they can put it back. **The server never does that by itself.**

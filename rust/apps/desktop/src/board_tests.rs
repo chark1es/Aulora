@@ -452,6 +452,39 @@ fn a_limit_that_somebody_else_sets_meanwhile_is_seen_first(cx: &mut TestAppConte
     assert_eq!(mine["args"]["revision"], 2);
 }
 
+#[gpui::test]
+fn a_draft_for_a_column_that_is_gone_goes_into_another_one(cx: &mut TestAppContext) {
+    let mut stage = on_board(&three(), cx);
+    stage.page(cx);
+    tab_to(&stage, "Add a card to Done", cx);
+    stage.press("enter", cx);
+    stage.page(cx);
+    assert_eq!(stage.focused(cx), "New card in Done");
+    type_in(stage.window, "Paint", cx);
+    let mut theirs = board(&three())["board"].clone();
+    theirs["columns"].as_array_mut().unwrap().remove(2);
+    theirs["revision"] = json!(2);
+    let event = Server::Event {
+        stream: "board:b1".into(),
+        seq: 2,
+        kind: "board".into(),
+        data: Some(theirs),
+    };
+    stage.hear(event, cx);
+    let words = [
+        "What didn’t get in",
+        "Its column isn’t there any more.",
+        "Paint",
+    ];
+    reads(&stage, &words, cx);
+    tab_to(&stage, "Put into To do", cx);
+    stage.press("enter", cx);
+    let made = sent(&mut stage, "board.create_card", cx);
+    assert_eq!(made["args"]["column"], "todo");
+    assert_eq!(made["args"]["title"], "Paint");
+    assert!(!stage.page(cx).contains("Its column isn’t there any more."));
+}
+
 /// Finds each of these where a screen reader does. Text without an ID isn't there.
 fn reads(stage: &Stage, all: &[&str], cx: &mut TestAppContext) {
     let page = stage.page(cx);

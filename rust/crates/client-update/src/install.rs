@@ -23,16 +23,17 @@ pub enum Done {
     Quit,
 }
 
-/// `file` has just been checked. `room` is a folder for whatever is needed on the way.
-pub fn install(way: &Way, file: &Path, room: &Path) -> Result<Done, Problem> {
+/// `file` has just been checked, and `digest` is what [`check`](crate::check) said of it. `room`
+/// is a folder for whatever is needed on the way.
+pub fn install(way: &Way, file: &Path, digest: &str, room: &Path) -> Result<Done, Problem> {
     match way {
         Way::AppImage(image) => {
             let image = image.canonicalize()?;
             replace_file(file, &image)?;
             Ok(Done::Restart(Some(image)))
         }
-        Way::Deb => debian(file).map(|()| Done::Restart(None)),
-        Way::Mac(app) => mac(file, app, room).map(|()| Done::Restart(None)),
+        Way::Deb => debian(file, digest).map(|()| Done::Restart(None)),
+        Way::Mac(app) => mac(file, digest, app, room).map(|()| Done::Restart(None)),
         Way::Windows => {
             // The same as 1.x says to its installer. The last one takes arguments for the app.
             let installer = ["/P", "/UPDATE", "/R", "/ARGS"];
@@ -184,15 +185,63 @@ fn is_root() -> bool {
     false
 }
 
+/// What the shell of an administrator says if it got something else than we have checked.
+const ANOTHER: &str = "this isn't the update that was checked";
+/// The tools that say the SHA-256 of what they read, with the digest first.
+const DIGEST: &str = "sha256sum";
+const DIGEST_OF_MAC: &str = "/usr/bin/openssl dgst -sha256 -r";
+
+/// What the shell of an administrator does with a package. The package lies in a folder of the
+/// person, and nobody knows how long the system waits for the password. Meanwhile any program
+/// of theirs could put another file there. So the administrator makes a copy that nobody else
+/// can change, and uses only that, and only if it has the digest of what we have checked.
+///
+/// `$1` is the package, `$2` its digest, and what follows is for `then`, which finds the copy
+/// in `$safe/update.deb`, whatever it is. `/var/tmp` is on the disk, and has room for it.
+fn as_administrator(digest: &str, then: &str) -> String {
+    format!(
+        r#"set -e
+safe=$(mktemp -d /var/tmp/aulora.XXXXXXXXXX)
+trap 'rm -rf "$safe"' EXIT
+cp "$1" "$safe/update.deb"
+if [ "$({digest} < "$safe/update.deb" | cut -c1-64)" != "$2" ]; then
+echo "{ANOTHER}" >&2
+exit 1
+fi
+{then}"#
+    )
+}
+
+/// Whether the script above has refused the package. Then it goes, as a forged one does.
+fn is_another(output: &Output, file: &Path) -> bool {
+    let another = String::from_utf8_lossy(&output.stderr).contains(ANOTHER);
+    if another {
+        remove(file);
+    }
+    another
+}
+
+/// Only in a trial, another program changes the package while the system asks for a password.
+fn wait_for_password(file: &Path) {
+    if cfg!(feature = "trial")
+        && let Some(other) = std::env::var_os("AULORA_TRIAL_SWAP")
+    {
+        let _ = fs::copy(other, file);
+    }
+}
+
 /// `dpkg` needs an administrator. The system asks for the password in a window of its own, so
 /// that this app never sees one.
-fn debian(file: &Path) -> Result<(), Problem> {
+fn debian(file: &Path, digest: &str) -> Result<(), Problem> {
     let root = is_root();
-    let mut command = Command::new(if root { "dpkg" } else { "pkexec" });
+    let mut command = Command::new(if root { "/bin/sh" } else { "pkexec" });
     if !root {
-        command.arg("dpkg");
+        command.arg("/bin/sh");
     }
-    let output = command.arg("-i").arg(file).stdin(Stdio::null()).output();
+    let script = as_administrator(DIGEST, r#"dpkg -i "$safe/update.deb""#);
+    command.args(["-c", script.as_str(), "sh"]);
+    wait_for_password(file);
+    let output = command.arg(file).arg(digest).stdin(Stdio::null()).output();
     let output = match output {
         Err(error) if error.kind() == ErrorKind::NotFound => {
             return Err(Problem::Failed(
@@ -201,19 +250,20 @@ fn debian(file: &Path) -> Result<(), Problem> {
         }
         output => output.map_err(failed)?,
     };
+    if is_another(&output, file) {
+        return Err(Problem::Forged);
+    }
     match output.status.code() {
         Some(0) => Ok(()),
         // What `pkexec` says if somebody closes its window, or may not do this.
         Some(126 | 127) if !root => Err(Problem::Declined),
         _ => {
-            let packages = lacking(&asked_for(file).unwrap_or_default(), is_installed);
+            let asked = asked_for(file).unwrap_or_default();
+            let packages = lacking(&asked, is_installed, is_offered);
             Err(if packages.is_empty() {
                 Problem::Failed(said(&output))
             } else {
-                Problem::Lacks {
-                    packages,
-                    file: file.to_owned(),
-                }
+                Problem::Lacks { packages }
             })
         }
     }
@@ -237,26 +287,40 @@ fn is_installed(package: &str) -> bool {
         .is_ok_and(|output| output.stdout.starts_with(b"installed"))
 }
 
+/// Whether `apt` can fetch a package of this name. A name that only stands for others has no
+/// text of its own, and `apt install` refuses it.
+fn is_offered(package: &str) -> bool {
+    let mut command = Command::new("apt-cache");
+    let output = command.args(["show", "--no-all-versions", package]);
+    output
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|output| !output.stdout.is_empty())
+}
+
 /// All that isn't there at once, and not only what `dpkg` stumbled over first. Of several names for
-/// the same it takes the last one, which is the oldest and has no ending that says nothing.
-fn lacking(asked: &str, is_installed: impl Fn(&str) -> bool) -> Vec<String> {
+/// the same it takes the one that this system offers. If it offers none, it takes the last, which
+/// is the oldest and has no ending that says nothing.
+fn lacking(
+    asked: &str,
+    is_installed: impl Fn(&str) -> bool,
+    is_offered: impl Fn(&str) -> bool,
+) -> Vec<String> {
     let name = |one: &str| {
-        one.split(['(', ':'])
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
+        let name = one.split(['(', ':']).next().unwrap_or_default().trim();
+        // Somebody will type these into a terminal, so nothing else than a name gets there.
+        let is_name = name.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
+        is_name.then(|| name.to_owned())
     };
     let mut lacking = vec![];
     for each in asked.split(',') {
-        let names: Vec<String> = each.split('|').map(name).collect();
+        let names: Vec<String> = each.split('|').filter_map(name).collect();
         if !names.iter().any(|name| is_installed(name)) {
-            lacking.extend(
-                names
-                    .into_iter()
-                    .next_back()
-                    .filter(|name| !name.is_empty()),
-            );
+            let offered = names.iter().find(|name| is_offered(name));
+            lacking.extend(offered.or(names.last()).cloned());
         }
     }
     lacking
@@ -311,7 +375,8 @@ fn replace_app(new: &Path, app: &Path) -> Result<(), Problem> {
     replaced
 }
 
-/// How our own program is called to exchange the app and nothing else.
+/// How our own program is called to exchange the app and nothing else. The app that is installed
+/// calls the one in the package like this, so older versions rely on it: it has to stay.
 const EXCHANGE_ONLY: &str = "--exchange-app";
 /// Runs what it is given, after the system has asked for the password of an administrator.
 const AS_ADMINISTRATOR: &str = r#"on run argv
@@ -323,7 +388,7 @@ do shell script command with administrator privileges
 end run"#;
 
 /// Call it first of all. If only an administrator may write to the folder of a Mac app, the
-/// system starts this same program once more for them, because none of its own tools can let two
+/// system starts the program of the new version for them, because none of its own tools can let two
 /// apps change places. It gives back whether that worked, and nothing if this is an ordinary
 /// start. Whoever calls it by hand can do no more than they may do anyway.
 pub fn exchange_only() -> Option<bool> {
@@ -346,7 +411,7 @@ pub fn exchange_only() -> Option<bool> {
     Some(replaced.is_ok())
 }
 
-fn mac(file: &Path, app: &Path, room: &Path) -> Result<(), Problem> {
+fn mac(file: &Path, digest: &str, app: &Path, room: &Path) -> Result<(), Problem> {
     let unpacked = room.join("unpacked");
     if unpacked.exists() {
         fs::remove_dir_all(&unpacked)?;
@@ -366,22 +431,41 @@ fn mac(file: &Path, app: &Path, room: &Path) -> Result<(), Problem> {
         .parent()
         .ok_or_else(|| Problem::Failed("it has no folder".into()))?;
     match replace_app(&new, app) {
-        Err(_) if is_locked(folder, app) => replace_as_administrator(&new, app)?,
+        Err(_) if is_locked(folder, app) => replace_as_administrator(file, digest, app)?,
         replaced => replaced?,
     }
     let _ = fs::remove_dir_all(&unpacked);
     Ok(())
 }
 
-fn replace_as_administrator(new: &Path, app: &Path) -> Result<(), Problem> {
-    let output = Command::new("/usr/bin/osascript")
-        .args(["-e", AS_ADMINISTRATOR])
-        .arg(std::env::current_exe()?)
-        .arg(EXCHANGE_ONLY)
-        .args([new, app])
+/// It unpacks the package once more, out of the administrator's own copy. What we have unpacked is
+/// in a folder of the person, and so is maybe the app that runs.
+fn replace_as_administrator(file: &Path, digest: &str, app: &Path) -> Result<(), Problem> {
+    let then = format!(
+        r#"tar -xzf "$safe/update.deb" -C "$safe"
+"$safe/Aulora.app/Contents/MacOS/aulora-desktop" {EXCHANGE_ONLY} "$safe/Aulora.app" "$3""#
+    );
+    let script = as_administrator(DIGEST_OF_MAC, &then);
+    // In a trial nobody can enter a password.
+    let mut command = if cfg!(feature = "trial") {
+        Command::new("sudo")
+    } else {
+        let mut command = Command::new("/usr/bin/osascript");
+        command.args(["-e", AS_ADMINISTRATOR]);
+        command
+    };
+    command.args(["/bin/sh", "-c", script.as_str(), "sh"]);
+    wait_for_password(file);
+    let output = command
+        .arg(file)
+        .arg(digest)
+        .arg(app)
         .stdin(Stdio::null())
         .output()
         .map_err(failed)?;
+    if is_another(&output, file) {
+        return Err(Problem::Forged);
+    }
     if output.status.success() {
         Ok(())
     } else if String::from_utf8_lossy(&output.stderr).contains("-128") {
@@ -412,16 +496,68 @@ mod tests {
                      libglib2.0-0t64 | libglib2.0-0\n";
         // An older system, whose GLib still has its old name.
         let here = ["libc6", "libgcc-s1", "libglib2.0-0"];
-        let packages = lacking(asked, |name| here.contains(&name));
-        assert_eq!(packages, ["libasound2", "libpulse0"]);
-        assert!(lacking(asked, |_| true).is_empty() && lacking("", |_| false).is_empty());
-        let problem = Problem::Lacks {
-            packages,
-            file: "/home/mira/.cache/aulora/aulora.deb".into(),
-        };
-        let words = problem.to_string();
+        let old = lacking(
+            asked,
+            |name| here.contains(&name),
+            |name| !name.contains("t64"),
+        );
+        assert_eq!(old, ["libasound2", "libpulse0"]);
+        // A newer one, where the old name only stands for another package.
+        let new = lacking(
+            asked,
+            |name| here.contains(&name),
+            |name| name != "libasound2",
+        );
+        assert_eq!(new, ["libasound2t64", "libpulse0"]);
+        // One that has never asked what there is.
+        let unknown = lacking(asked, |name| here.contains(&name), |_| false);
+        assert_eq!(unknown, ["libasound2", "libpulse0"]);
+        assert!(lacking(asked, |_| true, |_| true).is_empty());
+        assert!(lacking("", |_| false, |_| true).is_empty());
+        let words = Problem::Lacks { packages: old }.to_string();
         assert!(words.contains("needs libasound2, libpulse0 from your system"));
-        assert!(words.ends_with("sudo apt install '/home/mira/.cache/aulora/aulora.deb'"));
+        assert!(words.ends_with(": sudo apt install libasound2 libpulse0"));
+    }
+
+    #[test]
+    fn only_names_of_packages_get_into_a_command() {
+        let asked = "a; reboot, $(reboot), -o, `b`, good-1.0+x (>= 1), c\nd, /tmp/e.deb | f";
+        let packages = lacking(asked, |_| false, |_| false);
+        assert_eq!(packages, ["good-1.0+x", "f"]);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_administrator_uses_only_what_was_checked() {
+        use sha2::{Digest as _, Sha256};
+        let room = crate::room::Room::new("administrator");
+        let file = room.0.join("update");
+        fs::write(&file, "checked").unwrap();
+        let digest = format!("{:x}", Sha256::digest("checked"));
+        let tool = if cfg!(target_os = "macos") {
+            DIGEST_OF_MAC
+        } else {
+            DIGEST
+        };
+        // This says what it would have used, and where that was.
+        let script = as_administrator(tool, r#"cat "$safe/update.deb"; echo " $safe $3""#);
+        let run = || {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script.as_str(), "sh"]).arg(&file);
+            command.args([digest.as_str(), "more"]).output().unwrap()
+        };
+        let good = run();
+        assert!(good.status.success(), "{good:?}");
+        assert!(!is_another(&good, &file));
+        let words = String::from_utf8_lossy(&good.stdout);
+        let words: Vec<&str> = words.split_whitespace().collect();
+        assert_eq!((words.len(), words[0], words[2]), (3, "checked", "more"));
+        assert!(!Path::new(words[1]).exists(), "its copy is still there");
+        // Another program was faster than the password.
+        fs::write(&file, "swapped").unwrap();
+        let bad = run();
+        assert!(!bad.status.success() && bad.stdout.is_empty(), "{bad:?}");
+        assert!(is_another(&bad, &file) && !file.exists());
     }
 
     #[test]

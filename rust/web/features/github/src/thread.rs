@@ -21,11 +21,11 @@ use aulora_client_connections::{
     patch::{self, lines},
     words::ago,
 };
-use aulora_web_client::Name;
+use aulora_web_client::{Name, page_of};
 use aulora_web_connections::{hides, links, offset};
 use aulora_web_identity::Once;
-use aulora_web_shell::{Draft, Place, Shell};
-use aulora_web_ui::{For, Show, TextArea, icon, icons};
+use aulora_web_shell::{Draft, Place, Shell, UNSTORED};
+use aulora_web_ui::{Confirm, For, Show, TextArea, icon, icons};
 use aulora_web_workspace::{document, workspace};
 use leptos::{prelude::*, task::spawn_local};
 
@@ -353,6 +353,18 @@ fn changes(thread: Thread) -> AnyView {
     .into_any()
 }
 
+/// What is stored beside words that came back. It is a form and not a text, so nobody ever gets it
+/// to read, as they do with words that found no place.
+fn signed(account: &str) -> String {
+    match account {
+        "" => String::new(),
+        account => {
+            let signed = serde_json::json!({ "account": account });
+            serde_json::to_string(&signed).unwrap_or_default()
+        }
+    }
+}
+
 /// Where someone writes. The words stay here until the server has them, and come back if
 /// GitHub doesn't take them.
 fn composer(thread: Thread) -> AnyView {
@@ -362,10 +374,24 @@ fn composer(thread: Thread) -> AnyView {
     let stream = format!("user:{}", user.as_ref().map(Id::as_str).unwrap_or_default());
     let place = thread.repository.with_value(|name| name.to_lowercase());
     let slot = format!("comment.{place}#{}", thread.number);
-    let draft = Draft::new(shell, stream, slot);
+    let draft = Draft::new(shell, stream.clone(), slot.clone());
     let text = draft.text;
+    // The GitHub account of words that came back. Everybody sees who has written a comment, so
+    // they don't go out under another one by themselves.
+    let author = Draft::new(shell, stream, format!("{slot}.author"));
+    Effect::new(move |_| {
+        let is_empty = text.with(|text| text.trim().is_empty());
+        if is_empty && author.text.with(|author| !author.is_empty()) {
+            author.text.set(String::new());
+        }
+    });
+    let asks = RwSignal::new(false);
+    // The ID and the name of the account that the question is about.
+    let other = RwSignal::new((String::new(), String::new()));
     // What is on its way to GitHub.
     let going = RwSignal::new(None::<Id>);
+    // First this browser stores it.
+    let storing = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
     Effect::new(move |_| {
         let Some((id, sent)) = hub.sent.get() else {
@@ -385,6 +411,9 @@ fn composer(thread: Thread) -> AnyView {
     });
     // The page can have been closed right after they left. Then they aren't a draft any more.
     Effect::new(move |_| {
+        if storing.get() {
+            return;
+        }
         let left = hub.going.with(|all| {
             let here = |one: &&Going| {
                 let repository = thread.repository;
@@ -412,8 +441,9 @@ fn composer(thread: Thread) -> AnyView {
         let is_same = text.with_untracked(|text| text.is_empty() || text.trim() == one.body);
         if is_same {
             text.set(one.body);
+            author.text.set(signed(&one.account));
             // They are a draft before they go from there, or a page that closes now loses them.
-            if draft.keep() {
+            if author.keep() && draft.keep() {
                 hub.forget(&one.id);
             }
         } else {
@@ -422,8 +452,11 @@ fn composer(thread: Thread) -> AnyView {
         }
         problem.set(Some(why));
     });
-    let send = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
+    // `agreed` is the account that they have read about, for words of another one.
+    let send = move |agreed: Option<String>| {
+        if storing.get_untracked() {
+            return;
+        }
         let words = text.get_untracked();
         let body = match check(&words) {
             None => return,
@@ -434,8 +467,15 @@ fn composer(thread: Thread) -> AnyView {
         let Some(account) = account.and_then(|one| one.account) else {
             return problem.set(Some("Connect your GitHub account first.".into()));
         };
+        let is_own = author
+            .text
+            .with_untracked(|author| author.is_empty() || *author == signed(&account.id));
+        if !is_own && agreed.as_ref() != Some(&account.id) {
+            other.set((account.id, account.name));
+            return asks.set(true);
+        }
         let command = SendComment {
-            account: account.id,
+            account: account.id.clone(),
             repository: thread.repository.get_value(),
             number: thread.number,
             body: body.clone(),
@@ -443,19 +483,43 @@ fn composer(thread: Thread) -> AnyView {
         problem.set(None);
         let once = Once::new(shell, &command);
         let id = once.op.clone();
-        going.set(Some(id.clone()));
         // The words are kept there until GitHub has them, and come back from there.
-        hub.send(Going {
-            id,
+        let one = Going {
+            id: id.clone(),
             once: Some(once),
             sent: None,
             repository: thread.repository.get_value(),
             kind: thread.kind,
             number: thread.number,
+            account: account.id,
             body,
             refused: None,
+        };
+        let (forgets, forgets_author) = (draft.forgets(), author.forgets());
+        storing.set(true);
+        spawn_local(async move {
+            let is_kept = hub.send(one).await;
+            // The page can be closed by now.
+            if storing.is_disposed() {
+                if is_kept {
+                    forgets();
+                    forgets_author();
+                } else {
+                    shell.tell(format!("Your comment on GitHub wasn’t sent. {UNSTORED}"));
+                }
+                return;
+            }
+            storing.set(false);
+            if !is_kept {
+                return problem.set(Some(UNSTORED.into()));
+            }
+            going.set(Some(id));
+            author.text.set(String::new());
+            // Whatever was typed meanwhile stays.
+            if text.with_untracked(|now| *now == words) {
+                text.set(String::new());
+            }
         });
-        text.set(String::new());
     };
     let empty = move || text.with(|text| text.trim().is_empty());
     let way = move || {
@@ -463,7 +527,13 @@ fn composer(thread: Thread) -> AnyView {
         going.then_some("Your comment is on its way to GitHub.")
     };
     view! {
-        <form class="stack" on:submit=send>
+        <form
+            class="stack"
+            on:submit=move |event: leptos::ev::SubmitEvent| {
+                event.prevent_default();
+                send(None);
+            }
+        >
             <TextArea label="Write a comment" value=text />
             <p class="hint">"Everyone who can see this on GitHub sees your comment."</p>
             <p role="status">{way}</p>
@@ -473,11 +543,21 @@ fn composer(thread: Thread) -> AnyView {
             <button
                 class="button primary"
                 type="submit"
-                disabled=empty
+                disabled=move || empty() || storing.get()
             >
                 "Comment"
             </button>
         </form>
+        <Confirm
+            open=asks
+            title=Signal::derive(move || other.with(|(_, name)| format!("Send it as {name}?")))
+            text="You wrote this with another GitHub account."
+            action=Signal::derive(move || other.with(|(_, name)| format!("Send as {name}")))
+            on_yes=Callback::new(move |()| {
+                let (id, _) = other.get_untracked();
+                send(Some(id));
+            })
+        />
     }
     .into_any()
 }
@@ -580,7 +660,7 @@ pub fn thread(
     let url = move || {
         thread
             .detail
-            .with(|one| one.as_ref().map(|one| one.item.url.clone()))
+            .with(|one| page_of(one.as_ref()?.item.url.clone()))
     };
     let body = move || {
         thread.detail.with(|detail| {

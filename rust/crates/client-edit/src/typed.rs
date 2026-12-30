@@ -8,6 +8,7 @@ use aulora_api::documents::{CellContent, CellFormat, SheetEdit};
 
 use crate::{
     dates,
+    numbers::parts_for,
     region::{Order, Region},
 };
 
@@ -33,6 +34,9 @@ pub struct Read {
 /// article. A program would round it, too, from sixteen digits on.
 const LONGEST: usize = 11;
 const DIGITS: usize = 15;
+/// A number, an amount, a day or a time has fewer letters than this. Whatever is longer is a text,
+/// and isn't looked at any further: somebody can paste a whole report into a cell.
+const LONG: usize = 100;
 /// What an amount of money is written with, in front of it or behind it.
 const MONEY: [&str; 14] = [
     "€", "$", "£", "¥", "EUR", "USD", "GBP", "CHF", "SEK", "NOK", "DKK", "PLN", "CZK", "JPY",
@@ -241,8 +245,12 @@ fn money(text: &str, around: Around) -> Option<(f64, Option<String>)> {
             true => format!("\"{money}\"{gap}{own}"),
             false => format!("{own}{gap}\"{money}\""),
         };
-        let is_new = around.format.is_none_or(|own| !is_in(own, money));
-        Some((digits.value(0)?, is_new.then_some(format)))
+        let value = digits.value(0)?;
+        // Amounts below nought can have a part of their own, and that one in another money.
+        let shows = around.format.map(|own| parts_for(value, own));
+        let shows = shows.unwrap_or_default();
+        let stays = !shows.is_empty() && shows.iter().all(|own| is_in(own, money));
+        Some((value, (!stays).then_some(format)))
     })
 }
 
@@ -463,19 +471,33 @@ pub fn read(text: &str, around: Around) -> Read {
         return plain(CellContent::Formula(formula.to_owned()));
     }
     // Most texts have no digit, and there can be a million of them.
-    let has_digits = trimmed.bytes().any(|own| own.is_ascii_digit());
-    let found = has_digits.then(|| number(trimmed, around).or_else(|| moment(trimmed, around)));
+    let can_be = trimmed.len() <= LONG && trimmed.bytes().any(|own| own.is_ascii_digit());
+    let found = can_be.then(|| number(trimmed, around).or_else(|| moment(trimmed, around)));
     if let Some((value, format)) = found.flatten() {
         return Read {
             content: CellContent::Number(value),
             format,
         };
     }
-    plain(match trimmed.to_ascii_uppercase().as_str() {
-        "TRUE" => CellContent::Bool(true),
-        "FALSE" => CellContent::Bool(false),
-        _ => as_text(),
+    plain(if trimmed.eq_ignore_ascii_case("true") {
+        CellContent::Bool(true)
+    } else if trimmed.eq_ignore_ascii_case("false") {
+        CellContent::Bool(false)
+    } else {
+        as_text()
     })
+}
+
+/// The format of a cell under the name that the server has for one without any.
+pub(crate) fn usual(format: Option<&str>) -> &str {
+    format.filter(|own| !own.is_empty()).unwrap_or("General")
+}
+
+/// The format of the cell that a typed number is meant with: `20` is an amount, a percentage or a day
+/// by that alone. Nothing if it brings one of its own.
+pub(crate) fn meant_with(read: &Read, around: Around) -> Option<String> {
+    let counts = matches!(read.content, CellContent::Number(_)) && read.format.is_none();
+    counts.then(|| usual(around.format).to_owned())
 }
 
 /// A number with its point moved to the right, digit by digit.
@@ -507,11 +529,11 @@ fn shown_moment(value: f64, around: Around) -> Option<String> {
     })
 }
 
-/// What a cell holds, for whoever compares it with another: a number as its format says, and
-/// everything else as it is.
+/// What a cell holds, for whoever compares it with another: a number as its format says, and a text
+/// that could be something else with a `'` in front, as in the field for it.
 pub(crate) fn said(content: &CellContent, around: Around) -> String {
     match content {
-        CellContent::Number(_) => field(content, around),
+        CellContent::Number(_) | CellContent::Text(_) => field(content, around),
         _ => crate::look::words(content),
     }
 }
@@ -522,7 +544,7 @@ pub(crate) fn numbered(sheet: &str, cell: &str, number: Option<&str>) -> SheetEd
         sheet: sheet.to_owned(),
         range: cell.to_owned(),
         format: CellFormat {
-            number: Some(number.unwrap_or("General").to_owned()),
+            number: Some(usual(number).to_owned()),
             ..CellFormat::default()
         },
     }
@@ -787,6 +809,38 @@ mod tests {
         ] {
             assert_eq!(read(format, text), None, "{text} in {format}");
         }
+    }
+
+    #[test]
+    fn an_amount_is_read_by_the_part_of_the_format_that_shows_it() {
+        let read = |format: &str, text: &str| read(text, at("en_US", format)).format;
+        // Dollars above nought and euros below it.
+        let both = "\"$\"0;\"€\"0";
+        assert_eq!(read(both, "€20").as_deref(), Some("\"€\"#,##0"));
+        assert_eq!(read(both, "$20"), None);
+        assert_eq!(read(both, "-€20"), None);
+        assert_eq!(read(both, "-$20").as_deref(), Some("\"$\"#,##0"));
+        // Without a part for those, the first one shows them too.
+        assert_eq!(read("\"$\"0", "-$20"), None);
+        // Nobody works out a condition here, so the format only stays if each part fits.
+        assert_eq!(read("[<1000]\"$\"0;\"$\"0,\"K\"", "$20"), None);
+        let decides = "[<100]\"€\"0;\"$\"0";
+        assert_eq!(read(decides, "€20").as_deref(), Some("\"€\"#,##0"));
+    }
+
+    /// With the work growing by the square of its length, this wouldn't end.
+    #[test]
+    fn a_report_in_a_cell_is_a_text_at_once() {
+        let report = "On day 1 The boats go out at 9 and come back. ".repeat(50_000);
+        let content = read(&report, Around::default()).content;
+        assert!(matches!(&content, CellContent::Text(text) if *text == report));
+        assert_eq!(field(&content, Around::default()).len(), report.len());
+        // Whatever somebody means as a day still is one, with room around it.
+        let day = format!("2026-04-03{}6:00 pm", " ".repeat(40));
+        assert!(matches!(
+            read(&day, Around::default()).content,
+            CellContent::Number(_)
+        ));
     }
 
     #[test]

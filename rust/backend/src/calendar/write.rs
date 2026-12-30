@@ -2,7 +2,7 @@
 //! a new event has an ID that Aulora chose, and a change or removal names the
 //! version that the person saw.
 use super::{
-    own,
+    deliver, own,
     respond::{self, Reply},
     series::{self, Ask, Plan, Planned},
     sync,
@@ -224,6 +224,7 @@ impl Handle for Update {
             calendar: &self.calendar,
             event: &self.event,
             version: &self.version,
+            series: self.series_version.as_deref(),
             reach: self.reach,
             at: self.at.as_ref(),
             draft: Some(&self.draft),
@@ -238,6 +239,7 @@ impl Handle for Delete {
             calendar: &self.calendar,
             event: &self.event,
             version: &self.version,
+            series: self.series_version.as_deref(),
             reach: self.reach,
             at: self.at.as_ref(),
             draft: None,
@@ -260,8 +262,6 @@ async fn change_one(ctx: &mut Ctx, ask: Ask<'_>, notify: bool) -> Result<Write> 
             let content = ask.draft.map(serde_json::to_value).transpose()?;
             (ask.event.to_owned(), kind, ask.version.to_owned(), content)
         }
-        // All of it is one event at Google.
-        Planned::Gone { series, version } => (series, "delete", version, None),
         Planned::Series {
             series,
             version,
@@ -438,6 +438,7 @@ type Row = (
     String,
     Option<String>,
     bool,
+    Option<String>,
 );
 
 /// How far a change is that takes several requests. It is stored before the next request, so that
@@ -449,6 +450,8 @@ pub(super) struct Steps<'a> {
     made: Option<String>,
     /// The old series can have been cut.
     cutting: bool,
+    /// Which version of one time or of an invitation this changes.
+    target: Option<String>,
 }
 
 impl Steps<'_> {
@@ -465,17 +468,41 @@ impl Steps<'_> {
         self.cutting
     }
 
-    /// The next request cuts the old series.
-    pub async fn cut(&mut self, made: Option<String>) -> Result<()> {
+    pub fn target(&self) -> Option<&str> {
+        self.target.as_deref()
+    }
+
+    async fn write_down(&self) -> Result<()> {
         let mut ctx = self.run.begin().await?;
-        sqlx::query("UPDATE calendar_writes SET cutting = true, made_version = $2 WHERE id = $1")
-            .bind(self.write.as_str())
-            .bind(&made)
-            .execute(ctx.db())
-            .await?;
-        ctx.commit().await?;
-        (self.cutting, self.made) = (true, made);
-        Ok(())
+        sqlx::query(
+            "UPDATE calendar_writes SET cutting = $2, made_version = $3, target_version = $4
+             WHERE id = $1",
+        )
+        .bind(self.write.as_str())
+        .bind(self.cutting)
+        .bind(&self.made)
+        .bind(&self.target)
+        .execute(ctx.db())
+        .await?;
+        ctx.commit().await
+    }
+
+    /// Google has just made the new series, with this version.
+    pub async fn has_made(&mut self, version: &str) -> Result<()> {
+        self.made = Some(version.to_owned());
+        self.write_down().await
+    }
+
+    /// The next request cuts the old series.
+    pub async fn cut(&mut self) -> Result<()> {
+        self.cutting = true;
+        self.write_down().await
+    }
+
+    /// The next request changes this version, and no later one takes another.
+    pub async fn aim(&mut self, version: &str) -> Result<()> {
+        self.target = Some(version.to_owned());
+        self.write_down().await
     }
 
     /// Nothing is left of it, so this try can say how it ended.
@@ -542,9 +569,9 @@ async fn change(
 ) -> Result<Done, Trouble> {
     match content {
         Some(Content::Series(plan)) => {
-            series::deliver(state, target, version, zone, &plan, steps).await
+            deliver::deliver(state, target, version, zone, &plan, steps).await
         }
-        Some(Content::Respond(reply)) => respond::deliver(state, target, zone, &reply).await,
+        Some(Content::Respond(reply)) => respond::deliver(state, target, zone, &reply, steps).await,
         Some(Content::Create(draft)) => match target.insert(state, &body(&draft, false)?).await? {
             Some(event) => Ok(Done::with(event)),
             None => failed(GONE),
@@ -591,7 +618,8 @@ impl Job for Deliver {
         let state = &run.state;
         let row = sqlx::query_as::<_, Row>(
             "SELECT w.user_id, w.calendar_id, w.event_id, w.kind, w.version, w.draft, w.notify,
-                c.external_id, c.connection_id, c.time_zone, w.made_version, w.cutting
+                c.external_id, c.connection_id, c.time_zone, w.made_version, w.cutting,
+                w.target_version
              FROM calendar_writes w JOIN calendars c ON c.id = w.calendar_id
              WHERE w.id = $1 AND w.state = 'sending'",
         )
@@ -602,12 +630,13 @@ impl Job for Deliver {
             return Ok(());
         };
         let (user, calendar, event, kind, version, draft, notify, ..) = row;
-        let (.., external, connection, zone, made, cutting) = row;
+        let (.., external, connection, zone, made, cutting, aimed) = row;
         let mut steps = Steps {
             run,
             write: &self.id,
             made,
             cutting,
+            target: aimed,
         };
         let connection = stored_id(connection)?;
         let content = content(state, &self.id, &kind, draft.as_deref())?;

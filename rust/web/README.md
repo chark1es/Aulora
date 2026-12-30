@@ -118,6 +118,11 @@ The browser keeps its own menu for fields, links and pictures, for selected text
 `follow`. What comes late fills only a field that nobody has touched, and if somebody else changes the same text
 later, both stand there. Never set the signal of a field from an answer.
 
+[`follow_stream`](crates/shell/src/again.rs) is for every view that follows a stream and stays when access to it has
+ended. The server says nothing in a stream that it has closed, so this asks for it anew when it can be there again:
+once a right changes, once somebody comes back to the view, and by itself with longer and longer pauses. Say "Not
+available" until the first snapshot is here. `again` beside it is the same for whoever subscribes in a way of their own.
+
 [`Drag`](crates/ui/src/drag.rs) follows a pointer that moves something.
 
 Use these from the features that are there already:
@@ -137,7 +142,8 @@ stream that ends because the server is busy costs nothing: only `Denied` and `No
 
 The rail and the settings have links to [other servers](crates/shell/src/servers.rs) that someone uses. They are names
 and addresses in this browser. The page never asks another server for anything. `Options`
-also has `rail_end`, a place at the end of the rail for something like the controls of a call.
+also has `rail_end`, a place at the end of the rail for something like the controls of a call, and
+`home_end`, one at the end of the page `/`.
 
 ## Icons and tips
 
@@ -186,8 +192,11 @@ anything in it. The rail's icons are in [`glyph`](crates/shell/src/frame.rs), by
   text. A new use needs only `<EmojiPicker open on_choose />`. A right click, Shift+F10 or a finger that rests on
   an emoji offers its skin tones, and for two people one each.
 - **Search.** The [index](features/chat/src/search.rs) fills in the background, one page every half
-  second. Each hit is read from the server before it is shown. What fills it is in a part of its own. A
-  search that comes first says that it waits, and goes on without it if it can't be loaded.
+  second. A search in one channel reads the past of that one first, and then what is new in the others. While
+  nobody searches, the channel on screen comes first. A search everywhere begins with what is new. An open search
+  shows what it finds as the pages come. Each hit is read from the server before it is shown. What fills the index
+  is in a part of its own. A search that comes first says that it waits, and goes on without it if it can't be
+  loaded.
 
 - **The list.** Channels and categories [move](features/chat/src/arrange.rs) by dragging, with Alt and the
   arrow keys, and from the menu. [`arranged()`](features/workspace/src/order.rs) shows a move at once and
@@ -211,7 +220,11 @@ the message that quotes it.
 - **Links.** A link names only a kind and an ID. The card [asks](features/board/src/facts.rs) for the title, and
   whoever may not see the target reads "A note" or "A file".
 - **Texts.** The [description](features/board/src/words.rs) is a draft until it is saved. If someone else
-  changed it, their text stands beside it. A change to a comment or a message is a draft too.
+  changed it, their text stands beside it. A change to a comment or a message is a draft too. So is a
+  [new card](features/board/src/adding.rs), also half a title in the field. If its column is gone, it stands above the
+  others under ["What didn't get in"](features/board/src/strays.rs), where it can be put into another one, copied or
+  thrown away. And so is a [line for the checklist](features/board/src/checklist.rs) until the server has it: after a reload it stands there
+  with "Try again", and its ID keeps it from being added twice.
 
 ## Notes
 
@@ -222,9 +235,12 @@ the message that quotes it.
   into a folder by dragging or in its dialog.
 - **Writing.** The [editor](features/notes/src/write.rs) is the browser's own text field. Buttons and keys
   change its text as typing does, so the browser's undo takes them back. The keys are those of 1.x. It saves after a pause, and what
-  isn't saved is a draft.
+  isn't saved is a draft. The draft also has the lines that its author wrote themselves. Whoever may not see the
+  notes any more can copy those, and nothing of the note.
 - **Together.** Where nobody typed, the other person's changes show up at once. Where both did, their
   version stands beside it, line by line.
+- **Losing the notes and getting them back.** The library, what a search has found and every open dialog go at once.
+  A page that is still open has the notes again when the right or the add-on returns, as every view has.
 
 ## Files
 
@@ -378,7 +394,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: who is here | 32 kB (now 26 kB) |
 | Later: emojis, of which the list is 31 kB | 67.5 kB (now 65 kB) |
 | Later: joining | 12 kB (now 9.5 kB) |
-| Later: one's threads, and filling the index | 18 kB (now 15.5 kB) |
+| Later: one's threads, and filling the index | 21.3 kB (now 20.7 kB) |
 | Later: administration | 49.7 kB (now 42 kB) |
 | Later: invites, bans and the audit log | 45 kB (now 35 kB) |
 | Later: the server, for its owners | 54.1 kB (now 46 kB) |
@@ -386,7 +402,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: one bot | 65.5 kB (now 62 kB) |
 | Later: connected accounts | 31 kB (now 28 kB) |
 | Later: the calendar | 54 kB (now 49 kB) |
-| Later: dialogs of the calendar | 51.2 kB (now 46 kB) |
+| Later: dialogs of the calendar | 54.1 kB (54 kB at the last count) |
 | Later: GitHub | 84.2 kB (now 74 kB) |
 | Later: GitHub under messages | 28 kB (now 26 kB) |
 | Later: boards | 80 kB (now 46 kB) |
@@ -394,11 +410,11 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: the list of boards, and the search in it | 25 kB (now 21 kB) |
 | Later: changing a card, and the filter's choices | 27 kB (now 25 kB) |
 | Later: settings of a board | 21.7 kB (now 21 kB) |
-| Later: the library of notes | 47.7 kB (now 47 kB) |
+| Later: the library of notes | 49.3 kB (now 48.1 kB) |
 | Later: one note | 50 kB (now 39 kB) |
 | Later: calls | 64.6 kB (now 63 kB) |
 | Later: choosing devices | 28 kB (now 28 kB) |
-| With the first call: its engine | 58.6 kB (now 57 kB) |
+| With the first call: its engine | 60.2 kB (now 58.8 kB) |
 | With the first call: its small window | 15 kB (now 14.5 kB) |
 | With the first call: its stage | 18 kB (now 13.5 kB) |
 | With the first transcript: the way of a voice | 9.5 kB (now 9 kB) |
@@ -424,11 +440,11 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: name, place and people of a file | 22.5 kB (now 21 kB) |
 | Later: what a search for files finds | 9 kB (now 8 kB) |
 | Later: Google Drive | 38.6 kB (now 38 kB) |
-| Later: one file | 29.2 kB (now 29 kB) |
+| Later: one file | 29.8 kB (now 29.2 kB) |
 | Later: notices | 110 kB (now 103 kB) |
 | Later: For you | 20 kB (now 15 kB) |
 | Later: settings of notices | 40 kB (now 25 kB) |
-| Later: dialogs of channels and messages | 48 kB (now 44 kB) |
+| Later: dialogs of channels and messages | 49.7 kB (now 48.5 kB) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
 what someone waits for who opens a page first: the first screen, its part, and what that shares with others.
@@ -448,23 +464,25 @@ The cutter can also move code out of the first screen into a file that many part
 then, and each page that needs the file is larger. On 29 December 2026 that was 2 kB less there and 5 to 7 kB more for
 most pages, while all code together had grown by 7 kB, of which 1.7 kB were in the parts themselves. So the limits of
 signing in, one card, a call, a table, one bot and the dialogs of a channel are 0.5 % above what was measured then.
+Later that day another 7 kB left the first screen in the same way, and a table and GitHub got their 0.5 % again.
 
 | Opened first | Limit, Brotli |
 | --- | --- |
 | Signing in | 665 kB (now 662 kB) |
-| One card, by its link, with its board | 776.2 kB (now 772 kB) |
+| One card, by its link, with its board | 802 kB (now 789 kB) |
 | A call, by its link, with its stage and engine | 801.8 kB (now 798 kB) |
 | Something over the page of meetings, with that page | 750 kB (now at most 710 kB) |
 | Connected accounts, a group on the page of the settings | 763.9 kB (now 753 kB) |
 | An event in the calendar, over the days | 750 kB (now 729 kB) |
 | Settings of notices, a group on the page of the settings | 765.5 kB (now 754 kB) |
-| Administration | 713 kB (now 702 kB) |
+| Administration | 726 kB (now 714 kB) |
 | Settings | 716.6 kB (now 706 kB) |
 | Calls, before one is open | 721.5 kB (now 711 kB) |
-| A table, by its link | 724 kB (now 717 kB) |
+| A table, by its link | 731 kB (now 727 kB) |
+| GitHub | 705 kB (now 702 kB) |
 | One bot, by its link | 705.5 kB (now 702 kB) |
-| A dialog of a channel or message | 703.5 kB (now 700 kB) |
-| Any other page | 700 kB (now at most 694 kB, for GitHub) |
+| A dialog of a channel or message | 714 kB (now 704 kB) |
+| Any other page | 700 kB (now at most 694 kB, for the rules of notices) |
 
 [`budget.mjs`](tests/budget.mjs) fails the job `size` above these. The build of the server's image is some bytes
 larger, and only names a part that is over. Near the limit, move something that the

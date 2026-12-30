@@ -16,7 +16,7 @@ use aulora_client_files::{Trouble, making, trouble::again, words::clean};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Now, Part, Say, Want,
+    Now, Part, Say, Unfinished, Want,
     hub::{Asked, Hub},
     saves::work,
     words::refusal,
@@ -77,6 +77,9 @@ pub(crate) struct Kept {
     /// Where the unfinished file is. No other download has the same.
     #[serde(default)]
     place: Option<String>,
+    /// Of what is written there, in the words of the app.
+    #[serde(default)]
+    sum: String,
     paused: bool,
     failed: Option<String>,
 }
@@ -167,7 +170,9 @@ impl Loads {
         if let Some(place) = item.kept.place.clone() {
             item.unsure = true;
             let load = item.kept.number;
-            hub.want(Want::Look { load, place });
+            let (got, sum) = (item.kept.got, item.kept.sum.clone());
+            let there = Unfinished { place, got, sum };
+            hub.want(Want::Look { load, there });
         } else {
             item.kept.got = 0;
         }
@@ -221,6 +226,7 @@ impl Loads {
                 got: 0,
                 to: to.clone(),
                 place: None,
+                sum: String::new(),
                 paused: false,
                 failed: None,
             };
@@ -335,11 +341,10 @@ impl Loads {
 
     fn remove(&mut self, hub: &mut Hub, number: u64) {
         self.dirty.insert(number);
-        if let Some(item) = self.all.remove(&number)
+        if let Some(mut item) = self.all.remove(&number)
             && !item.done
-            && let Some(place) = item.kept.place
         {
-            hub.want(Want::Drop { place });
+            item.drop_it(hub);
         }
     }
 
@@ -469,13 +474,16 @@ impl Loads {
         let Some(item) = self.at(number) else {
             // It was given up meanwhile.
             if let Ok(place) = place {
-                hub.want(Want::Drop { place });
+                hub.want(Want::Drop(Unfinished {
+                    place,
+                    ..Unfinished::default()
+                }));
             }
             return;
         };
         match place {
             Ok(place) => {
-                (item.kept.place, item.kept.got) = (Some(place), 0);
+                item.begin(Some(place));
                 item.needs = None;
             }
             Err(why) => item.kept.failed = Some(why),
@@ -483,21 +491,20 @@ impl Loads {
         self.touch(hub, number);
     }
 
-    /// The app has written the last part, or why not.
-    pub fn wrote(&mut self, hub: &mut Hub, number: u64, result: Result<(), String>) {
+    /// The app has written the last part, and this is the sum of all until there. Or why not.
+    pub fn wrote(&mut self, hub: &mut Hub, number: u64, result: Result<String, String>) {
         let Some(item) = self.at(number) else { return };
         match result {
-            Ok(()) => {
+            Ok(sum) => {
+                item.kept.sum = sum;
                 let length = (item.kept.size - item.kept.got).min(PART);
                 (item.kept.got, item.tries) = (item.kept.got + length, 0);
                 item.done = !item.chosen && item.kept.got >= item.kept.size;
             }
             Err(why) => {
                 // Whatever was wrong with that file, the next try has another.
-                if let Some(place) = item.kept.place.take() {
-                    hub.want(Want::Drop { place });
-                }
-                (item.kept.got, item.kept.failed) = (0, Some(why));
+                item.drop_it(hub);
+                item.kept.failed = Some(why);
             }
         }
         self.touch(hub, number);
@@ -515,15 +522,18 @@ impl Loads {
         self.touch(hub, number);
     }
 
-    /// So much of an unfinished file is there after a restart.
-    pub fn found(&mut self, hub: &mut Hub, number: u64, there: u64) {
+    /// So much of an unfinished file is there after a restart. Nothing if it isn't surely this
+    /// download's: then nobody touches it, and this one gets a new place.
+    pub fn found(&mut self, hub: &mut Hub, number: u64, there: Option<u64>) {
         if let Some(item) = self.all.get_mut(&number) {
             item.unsure = false;
-            // Whole parts only, since the next one begins where the last one ended.
-            item.kept.got = item.kept.got.min(there / PART * PART);
-            if there == 0 {
-                // Somebody can have deleted it, so it gets a new place.
-                item.kept.place = None;
+            match there {
+                Some(there) if there >= item.kept.got => {}
+                Some(_) => {
+                    let place = item.kept.place.take();
+                    item.begin(place);
+                }
+                None => item.begin(None),
             }
         }
         self.touch(hub, number);
@@ -570,6 +580,22 @@ fn list(hub: &mut Hub, batch: u64, shelf: &Shelf, after: Option<String>) {
 }
 
 impl Item {
+    /// Nothing is written there yet.
+    fn begin(&mut self, place: Option<String>) {
+        self.kept.place = place;
+        self.kept.got = 0;
+        self.kept.sum.clear();
+    }
+
+    /// Nobody needs what is there of it.
+    fn drop_it(&mut self, hub: &mut Hub) {
+        if let Some(place) = self.kept.place.take() {
+            let (got, sum) = (self.kept.got, self.kept.sum.clone());
+            hub.want(Want::Drop(Unfinished { place, got, sum }));
+        }
+        self.begin(None);
+    }
+
     fn next(&mut self, hub: &mut Hub, number: u64, now: Now) {
         let kept = &self.kept;
         if kept.place.is_none() && !self.is_view() {
@@ -621,6 +647,7 @@ impl Item {
             name: self.kept.name.clone(),
             place: self.kept.place.clone(),
             from: self.kept.got,
+            sum: self.kept.sum.clone(),
             is_last: !self.chosen && end >= self.kept.size,
             bytes,
         }));

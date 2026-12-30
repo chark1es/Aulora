@@ -417,10 +417,47 @@ withNotes("notes are found by their words, and dragged into a folder", async ({ 
       .toBe(folder);
     await expect(place(page, `Animals ${word}`)).toContainText("1");
   }
+  // What was found goes too, also while the search is open.
+  await press(view(page), "Search");
+  await dialog.getByRole("textbox", { name: "Words in a note" }).fill(word.slice(0, 9));
+  await press(dialog, "Search");
+  await expect(dialog.getByRole("link", { name: title })).toBeVisible();
   await owner.run("access.set_addon", { addon: "notes", enabled: false });
   await expect(view(page).getByText("You can't see any notes.")).toBeVisible();
-  await expect(view(page).getByText(title)).toHaveCount(0);
+  await expect(page.getByText(title)).toHaveCount(0);
+  await expect(page.getByText(word)).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+  // The same page has them again once they are back, and the search begins anew.
   await owner.run("access.set_addon", { addon: "notes", enabled: true });
+  await expect(list(page, "All notes").getByRole("link", { name: title })).toBeVisible();
+  await expect(view(page).getByText("You can't see any notes.")).toHaveCount(0);
+  await press(view(page), "Search");
+  await expect(dialog.getByRole("textbox", { name: "Words in a note" })).toBeVisible();
+  await expect(dialog.getByRole("link")).toHaveCount(0);
+});
+
+withNotes("whoever loses the notes can copy what they hadn't saved", async ({ owner, member, write }) => {
+  const theo = await writer(owner, member);
+  const { id, title } = await write("Hut", "Written by Mira");
+  const page = await theo.open(`/notes/${id}`);
+  await expect(heading(page)).toHaveText(title);
+  await press(view(page), "Edit");
+  await words(page).fill("Written by Mira\nThe stove smokes");
+  // Before it saves itself, which takes a second and a half.
+  await owner.run("access.set_addon", { addon: "notes", enabled: false });
+  await expect(heading(page)).toHaveText("Not available");
+  // Only their own line. The others belong to a note that they may not see any more.
+  await expect(page.getByRole("group", { name: "What you wrote" })).toHaveText(["The stove smokes"]);
+  await expect(page.getByText(`“${title}” in the notes`, { exact: true })).toBeVisible();
+  await expect(page.getByText("Written by Mira")).toHaveCount(0);
+
+  await owner.run("access.set_addon", { addon: "notes", enabled: true });
+  await expect(heading(page)).toHaveText(title);
+  // Longer than the pause after which a text saves itself: nothing leaves on its own any more.
+  await page.waitForTimeout(3_000);
+  expect(await text(owner, id)).toBe("Written by Mira");
+  await press(view(page), "Edit");
+  await expect(words(page)).toHaveValue("Written by Mira");
 });
 
 withNotes("a folder that someone else renamed is not renamed unseen", async ({ owner, write }) => {

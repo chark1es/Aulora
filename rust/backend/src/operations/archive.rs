@@ -70,6 +70,15 @@ impl Manifest {
         lost.map(String::as_str).collect()
     }
 
+    /// What it takes by itself. Several keys can share one file.
+    pub fn bytes(&self) -> u64 {
+        let objects = self.objects.values();
+        let sizes: BTreeMap<&str, u64> = objects
+            .map(|object| (object.sha256.as_str(), object.bytes))
+            .collect();
+        self.dump.bytes + sizes.values().sum::<u64>()
+    }
+
     /// Fails if it can't be the manifest of this run.
     pub fn of(self, name: &str) -> anyhow::Result<Self> {
         ensure!(

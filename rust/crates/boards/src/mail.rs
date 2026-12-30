@@ -4,18 +4,22 @@
 
 use aulora_api::{
     Command, Id,
-    board::{AddComment, Board, CreateCard, github_link},
+    board::{AddComment, CreateCard, github_link},
 };
 use aulora_client_chat::outbox::{Posted, Posting};
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    BoardSpot, Boards, Fresh, NewCard, NewComment, Now, Out, Rescued, Say, Spot, Want,
-    board_stream, words,
+    BoardSpot, Boards, NewCard, NewComment, Now, Out, Rescued, Say, Spot, Want, board_stream,
+    cabinet::Words, words,
 };
 
 /// What to do with the outbox, for [`Want::Post`]. It is the one of the account's messages.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "each goes on at once, so nobody ever holds many of them"
+)]
 pub enum Post {
     /// Store this and send it. Tell [`Boards::written`] what came of storing it.
     New(Posting),
@@ -25,8 +29,8 @@ pub enum Post {
     GiveUp(Id),
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum What {
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) enum What {
     Card(CreateCard),
     Comment(AddComment),
 }
@@ -43,9 +47,31 @@ pub(crate) struct Mail {
     /// The outbox has it. Then it is done once it is no longer in there.
     stored: bool,
     problem: Option<String>,
+    /// The number of the one that this takes the place of, once the outbox has it.
+    replaces: Option<u64>,
+}
+
+/// How the store keeps one that the outbox doesn't have.
+#[derive(Serialize, Deserialize)]
+struct Loose {
+    id: Id,
+    what: What,
 }
 
 impl Mail {
+    pub(crate) fn number(&self) -> u64 {
+        self.number
+    }
+
+    pub(crate) fn what(&self) -> &What {
+        &self.what
+    }
+
+    /// Why it didn't get in.
+    pub(crate) fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
     pub(crate) fn board(&self) -> &Id {
         &self.board
     }
@@ -78,6 +104,8 @@ impl Mail {
             name: name.to_owned(),
             args,
             draft: None,
+            words: None,
+            keeps: None,
         })
     }
 }
@@ -95,7 +123,7 @@ fn read(posted: &Posted) -> Option<(Id, What)> {
 }
 
 impl Boards {
-    fn post(&mut self, board: Id, what: What) -> Result<(), String> {
+    fn post(&mut self, board: Id, what: What, replaces: Option<u64>) -> Result<(), String> {
         let id = self.fresh_id()?;
         let mail = Mail {
             number: self.number(),
@@ -104,12 +132,57 @@ impl Boards {
             what,
             stored: false,
             problem: None,
+            replaces,
         };
         let posting = mail.posting().ok_or(words::UNSAVED)?;
-        self.out.wants.push(Want::Post(Post::New(posting)));
+        let board = mail.board.clone();
         self.mail.push(mail);
+        // The field is empty from now on. So this has it until the outbox does.
+        self.keep_loose(&board);
+        self.out.wants.push(Want::Post(Post::New(posting)));
         self.deliver();
         Ok(())
+    }
+
+    /// Writes down what the outbox of this board doesn't have.
+    fn keep_loose(&mut self, board: &Id) {
+        // What another one takes the place of is still there.
+        let loose = |mail: &&Mail| mail.board == *board && !mail.stored && mail.replaces.is_none();
+        let loose = self.mail.iter().filter(loose).map(|mail| Loose {
+            id: mail.id.clone(),
+            what: mail.what.clone(),
+        });
+        let loose: Vec<Loose> = loose.collect();
+        let text = if loose.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(&loose).unwrap_or_default()
+        };
+        if self.left_of(board, &Words::Mail) != text {
+            self.keep_words(board.clone(), Words::Mail, text);
+        }
+    }
+
+    /// An earlier start left this. Nobody knows whether the outbox had it, unless it is there.
+    pub(crate) fn found_loose(&mut self, board: &Id, kept: &str) {
+        let found: Vec<Loose> = serde_json::from_str(kept).unwrap_or_default();
+        for Loose { id, what } in found {
+            if self.mail.iter().any(|mail| mail.id == id) {
+                continue;
+            }
+            let mail = Mail {
+                number: self.number(),
+                id,
+                board: board.clone(),
+                what,
+                stored: false,
+                problem: Some(words::ENDED.to_owned()),
+                replaces: None,
+            };
+            self.mail.push(mail);
+        }
+        self.keep_loose(board);
+        self.deliver();
     }
 
     /// Puts a new card at the end of a column.
@@ -118,6 +191,7 @@ impl Boards {
         board: &Id,
         column: &str,
         title: &str,
+        replaces: Option<u64>,
     ) -> Result<(), String> {
         // An address of GitHub becomes a card that points there.
         let link = github_link(title).map(|_| title.to_owned());
@@ -127,23 +201,48 @@ impl Boards {
             title: words::github_name(title),
             github_link: link,
         };
-        self.post(board.clone(), What::Card(command))
+        self.post(board.clone(), What::Card(command), replaces)
     }
 
     pub(crate) fn post_comment(&mut self, board: Id, comment: AddComment) -> Result<(), String> {
-        self.post(board, What::Comment(comment))
+        self.post(board, What::Comment(comment), None)
     }
 
     /// What came of storing a [`Post::New`], by the ID of its posting.
     pub fn written(&mut self, id: &Id, result: Result<(), String>, now: Now) -> Out {
-        if let Some(mail) = self.mail.iter_mut().find(|mail| mail.id == *id) {
-            match result {
-                Ok(()) => mail.stored = true,
-                Err(why) => mail.problem = Some(why),
+        if let Some(at) = self.mail.iter().position(|mail| mail.id == *id) {
+            let own = &mut self.mail[at];
+            match (result, own.replaces.take()) {
+                (Ok(()), old) => {
+                    own.stored = true;
+                    if let Some(old) = old {
+                        self.throw_away(old);
+                    }
+                }
+                // The other one is still there, so this one has cost nobody anything.
+                (Err(why), Some(_)) => {
+                    self.mail.remove(at);
+                    self.out.tell(why);
+                }
+                (Err(why), None) => {
+                    own.problem = Some(why);
+                    let mail = own.clone();
+                    self.refused(&mail);
+                }
             }
+            self.keep_all_loose();
             self.deliver();
         }
         self.finish(now)
+    }
+
+    fn keep_all_loose(&mut self) {
+        let left = self.left_words();
+        let left = left.filter(|(_, of, _)| **of == Words::Mail);
+        let left = left.map(|(board, ..)| board.clone());
+        for board in left.collect::<Vec<Id>>() {
+            self.keep_loose(&board);
+        }
     }
 
     /// Everything that the outbox of this account has now, also what isn't about boards. Call
@@ -152,9 +251,16 @@ impl Boards {
         let there = |mail: &Mail| all.iter().any(|posted| posted.id == mail.id);
         // The server has it, or nobody wants it any more.
         self.mail.retain(|mail| !mail.stored || there(mail));
+        self.given_up
+            .retain(|id| all.iter().any(|posted| posted.id == *id));
+        let mut old = vec![];
         for posted in all {
+            if self.given_up.contains(&posted.id) {
+                continue;
+            }
             if let Some(mail) = self.mail.iter_mut().find(|mail| mail.id == posted.id) {
                 mail.stored = true;
+                old.extend(mail.replaces.take());
                 let fails = mail.problem.is_none() && posted.failed.is_some();
                 mail.problem.clone_from(&posted.failed);
                 let mail = mail.clone();
@@ -170,13 +276,24 @@ impl Boards {
                     what,
                     stored: true,
                     problem: posted.failed.clone(),
+                    replaces: None,
                 };
                 self.mail.push(mail);
             }
         }
-        self.hand_back_homeless();
+        for old in old {
+            self.throw_away(old);
+        }
+        self.keep_all_loose();
         self.deliver();
         self.finish(now)
+    }
+
+    /// Whether another one is on its way in the place of this one.
+    pub(crate) fn is_replaced(&self, mail: &Mail) -> bool {
+        self.mail
+            .iter()
+            .any(|own| own.replaces == Some(mail.number))
     }
 
     /// The server doesn't take it. Where nobody sees that, it has to be said.
@@ -185,12 +302,7 @@ impl Boards {
             What::Card(_) => self.boards.contains_key(&mail.board),
             What::Comment(comment) => {
                 let sheet = self.cards.get(&comment.card);
-                if sheet.is_some_and(|sheet| sheet.fresh.is_gone()) {
-                    // It can never stand there again.
-                    self.hand_back(|own| own.id == mail.id);
-                    return;
-                }
-                sheet.is_some()
+                sheet.is_some_and(|sheet| !sheet.fresh.is_gone())
             }
         };
         if let Some(why) = mail.problem.as_ref().filter(|_| !shown) {
@@ -219,17 +331,27 @@ impl Boards {
     /// Throws such a card or comment away.
     pub fn give_up(&mut self, number: u64, now: Now) -> Out {
         let failed = |mail: &Mail| mail.number == number && mail.problem.is_some();
-        if let Some(at) = self.mail.iter().position(failed) {
-            let mail = self.mail.remove(at);
-            if mail.stored {
-                self.out.wants.push(Want::Post(Post::GiveUp(mail.id)));
-            }
+        if self.mail.iter().any(failed) {
+            self.throw_away(number);
+            self.keep_all_loose();
             self.deliver();
         }
         self.finish(now)
     }
 
-    fn described(&self, mail: &Mail) -> Rescued {
+    fn throw_away(&mut self, number: u64) {
+        let own = self.mail.iter().position(|mail| mail.number == number);
+        let Some(mail) = own.map(|at| self.mail.remove(at)) else {
+            return;
+        };
+        if mail.stored {
+            self.given_up.insert(mail.id.clone());
+            self.out.wants.push(Want::Post(Post::GiveUp(mail.id)));
+        }
+        self.out.say(Say::Board(mail.board));
+    }
+
+    pub(crate) fn described(&self, mail: &Mail) -> Rescued {
         match &mail.what {
             What::Card(card) => {
                 let board = self.boards.get(&mail.board).and_then(|open| open.board());
@@ -265,33 +387,8 @@ impl Boards {
         self.deliver();
     }
 
-    /// New cards that the server didn't take, and whose column has gone since. They would stand
-    /// nowhere.
-    pub(crate) fn hand_back_homeless(&mut self) {
-        let is_homeless = |mail: &&Mail| {
-            let What::Card(card) = &mail.what else {
-                return false;
-            };
-            // A board from before can lack a column that is new.
-            let open = self.boards.get(&mail.board);
-            let open = open.filter(|open| open.fresh == Fresh::Now);
-            let board = open.and_then(|open| open.board());
-            let there = |board: &Board| board.columns.iter().any(|own| own.id == card.column);
-            mail.problem.is_some() && board.is_some_and(|board| !there(board))
-        };
-        let homeless = self.mail.iter().filter(is_homeless);
-        let homeless: Vec<u64> = homeless.map(|mail| mail.number).collect();
-        if !homeless.is_empty() {
-            self.hand_back(|mail| homeless.contains(&mail.number));
-        }
-    }
-
     pub(crate) fn hand_back_board(&mut self, board: &Id) {
         self.hand_back(|mail| mail.board == *board);
-    }
-
-    pub(crate) fn hand_back_card(&mut self, card: &Id) {
-        self.hand_back(|mail| mail.on(card));
     }
 
     /// Whether something isn't on this device yet, and would be lost with the app.

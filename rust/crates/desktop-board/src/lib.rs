@@ -10,6 +10,7 @@ mod model;
 mod page;
 mod people;
 mod settings;
+mod strays;
 mod talk;
 #[cfg(test)]
 mod tests;
@@ -23,7 +24,7 @@ use gpui::{AnyView, App, AppContext as _, Entity, Global, SharedString, Window};
 
 pub use self::model::{Model, Said, Saving, unsaved_mark};
 use self::page::{Page, PageScreen, Target};
-pub use aulora_boards::has_unsaved;
+pub use aulora_boards::{OWN_SLOTS, has_unsaved};
 
 /// The models of all accounts that someone has looked at, by the server's ID. They stay when
 /// the last tab closes, because a move or a file can still be on its way.

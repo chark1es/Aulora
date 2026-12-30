@@ -14,7 +14,7 @@ as long as the account is there. Reminders and doors work only then. Each call r
 | --- | --- |
 | `dos` | Carry them out, as those of `Accounts`. `Do::Browse` opens the system's browser |
 | `jobs` | Give each to `Cabinet::run`, in the store's thread and in this order. Its answer goes to `back` |
-| `orders` | Pass them to the account's outbox, which is `Talks` |
+| `orders` | After the jobs, pass them to the account's outbox, `Talks`. It uses the same thread, in the same order |
 | `says` | Tell the views |
 | `wake` | Call `tick` after so many milliseconds. It replaces the last one |
 
@@ -41,14 +41,30 @@ Tell it what happens:
 - **It keeps what someone writes** with `open_draft`, `draft` and `typed`. A form is JSON. `has_drafts` says whether
   anything is written or was refused anywhere, for the question before someone signs out.
 - **Words are in the draft or in the outbox, and never in neither.** The outbox takes them out of the draft in the
-  same step. If it can't, they are back in the draft. While `is_sending` is true, nobody may send that form again.
+  same step. If it can't, they are back in the draft. While `is_sending` is true, nobody may send that form again,
+  and `comment` refuses with a sentence. What is typed meanwhile is the next draft and is stored at once.
+- **What the server has taken is never only in memory.** GitHub or Google can still refuse it. The outbox lets go of
+  it and puts it among the letters in one step (`Posting::keeps`), and every start looks there and asks what came of it.
+  What the outbox has no room for goes there in the same way, before anybody types the next words over it.
 - **A draft that can't be read isn't empty.** While `is_draft_unknown` is true, say `UNREADABLE` and offer
   `start_without_draft`. The store is asked again by itself, and nothing is written over it before.
-- **A comment names its GitHub account.** `try_again` sends it with the one that is connected then.
+- **A comment names its GitHub account,** because everybody sees who has written it. `try_again` keeps it. If another
+  one is connected by now, `other_author` has its name: ask with that name before `send_as`.
 - **It asks before `agree`,** with the name of the account, from `connect::confirm`.
 
-A meeting is planned and changed with `plan` and `replan`. They return an ID: keep the form and its draft until
-`ended` says what came of it.
+A meeting is planned and changed with `plan` and `replan`. Its draft has the name `meeting` in every client. They return
+an ID: keep the form and its draft until `ended` says what came of it.
+
+**A new meeting is planned once,** also if the app ends before the answer. The device writes the command and its ID down
+beside the draft before it leaves. Without a clear answer the same one goes again, with the next connection or the next
+`plan`, and the server recognizes it. A form that didn't send it itself finds its ID with `sending`. After a week nobody
+can be sure any more, so it says that somebody has to look. A draft goes by itself once the server has what was sent from it, also if its form is
+closed by then. What somebody has typed since stays, and for a new meeting the draft gets its ID as `of`: whoever saves
+it then changes that meeting and makes no second one.
+
+**The note of an answer** is a draft with the name `reply_draft`. `invite::keep` of `aulora-client-connections` says
+what is in it: a note that somebody emptied isn't the same as no draft. Nobody discards one or sends an answer before
+`draft` has said what was there.
 
 **Links to GitHub in messages.** Call `see_messages` for every message that is drawn. `linked` says what to show under it:
 what its author showed to everyone, or what this person's own account sees. For a link in their own message, call
@@ -63,7 +79,7 @@ by themselves, and `open_lobby` is for the call of a channel. A new link is in `
 show it until the person puts it away.
 
 **Transcripts.** Call `open_library` for the list, and `open_transcript` for one, with `leave_transcript` when its tab is
-gone. The rules are in [`aulora-client-calls`](../client-calls/README.md). `Say::Exported` has the text for a file.
+gone. A correction is a draft with the name `correction_draft`, one at a time for each transcript. The rules are in [`aulora-client-calls`](../client-calls/README.md). `Say::Exported` has the text for a file.
 
 `Say::Enter` means that a door opened for someone who waits on this device. Join the meeting for them, with
 `aulora-client-calls`.
@@ -71,10 +87,12 @@ gone. The rules are in [`aulora-client-calls`](../client-calls/README.md). `Say:
 ## What a device keeps
 
 The connections, the queue of GitHub, the calendar around today with the last two ranges that someone looked at, the
-meetings, drafts and an open visit. All of it is in the sealed store, in the person's own stream. It goes when the
-person disconnects, uses another account, leaves the workspace or signs out. Drafts stay until someone signs out.
+meetings, drafts and an open visit. All of it is in the sealed store, in the person's own stream. Comments and changes
+that are on their way or were refused have a stream of their own there, `connections:letters`. What was read goes when
+the person disconnects or uses another account. Everything goes when they leave the workspace or sign out.
 
-Transcripts and guests are only in memory, because they can be deleted for everyone at any time.
+Transcripts and guests are only in memory, because they can be deleted for everyone at any time. Only the part of a
+transcript that someone is correcting is in a draft, until that is saved or discarded.
 
 Repositories, issues and pull requests are only in memory. The server doesn't keep them either.
 

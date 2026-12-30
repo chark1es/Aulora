@@ -1,7 +1,7 @@
 //! What everyone else sees while it happens.
 use crate::{
     support::Socket,
-    world::{MINUTE, World, id, media, users},
+    world::{MINUTE, World, id, share, users},
 };
 use aulora_api::{
     Code, Server,
@@ -64,13 +64,12 @@ async fn others_see_who_comes_shares_and_leaves() {
     let (_, generation) = world.join(&theo, &call.id).await;
     let seen = change(&mut socket).await.call.unwrap();
     assert_eq!(users(&seen), ["mira", "theo"]);
-    let share = SetMedia {
-        sharing: Some(true),
-        ..media(&call.id, generation)
-    };
-    world.run(&theo, &share).await.unwrap();
+    let begin = share(&call.id, generation, "one");
+    world.run(&theo, &begin).await.unwrap();
     let seen = change(&mut socket).await.call.unwrap();
     assert_eq!(seen.sharer, Some(id("theo")));
+    // What it is called is between them and the server.
+    assert!(seen.participants.iter().all(|row| row.share.is_none()));
     let end = EndCall {
         call: call.id.clone(),
     };

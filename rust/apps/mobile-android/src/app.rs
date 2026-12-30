@@ -18,12 +18,13 @@ use std::{
 
 use aulora_account::{Chance, Do, Now, thread::Net};
 use aulora_api::{Id, identity::Device, notifications::PushTarget};
+use aulora_api_client::{is_authenticator, is_link};
 use aulora_calls::MakeHosts;
 use aulora_from_1x_phone::Store as OldStore;
 use aulora_media::{engine::TileKey, video::Planes};
 use aulora_screens::{
     Client, TURN,
-    alerts::Alert,
+    alerts::{Alert, Version},
     arriving::Disk,
     board::{Wall, Walled},
     calling::{Act, Call, Output, Sound},
@@ -690,7 +691,35 @@ impl App {
         }
         let mut wake = wake;
         let mut alerts = VecDeque::from(alerts);
-        while let Some(alert) = alerts.pop_front() {
+        // The reminders that Android has taken or refused, and those that it has lost.
+        let (mut given, mut gone) = (Vec::new(), Vec::<String>::new());
+        loop {
+            let Some(alert) = alerts.pop_front() else {
+                // First the words for a restart of the phone. Only with them it is all done.
+                let is_kept = self.reminders.keep(env);
+                if given.is_empty() && gone.is_empty() {
+                    break;
+                }
+                let now = now(env)?;
+                let mut client = self.client.borrow_mut();
+                for (one, is_there) in given.drain(..) {
+                    client.reminded(&one, is_there && is_kept, now);
+                }
+                for id in gone.drain(..) {
+                    client.taken_back(&id, now);
+                }
+                alerts.extend(client.alerts());
+                wake = client.wake();
+                continue;
+            };
+            let version = match &alert {
+                Alert::Later(at, notice) => Some(Version::of(*at, notice)),
+                _ => None,
+            };
+            let back = match &alert {
+                Alert::TakeBack(id) => Some(id.clone()),
+                _ => None,
+            };
             if let Alert::List(text) = &alert {
                 let is_written = self.notice_files().list(text);
                 let now = now(env)?;
@@ -709,7 +738,11 @@ impl App {
             }
             let is_notice = matches!(alert, Alert::Show(_));
             // One notice that Android refuses must not take the rest with it.
-            if notices::carry_out(env, self, alert).is_err() {
+            let is_done = notices::carry_out(env, self, alert).is_ok();
+            given.extend(version.map(|one| (one, is_done)));
+            // If this failed, the next start tries it again.
+            gone.extend(back.filter(|_| is_done));
+            if !is_done {
                 let why = net::thrown(env).unwrap_or_default();
                 env.exception_clear();
                 if is_notice {
@@ -720,7 +753,6 @@ impl App {
                 }
             }
         }
-        self.reminders.keep(env);
         self.timer.set(env, wake)
     }
 
@@ -729,8 +761,7 @@ impl App {
         let Some(window) = self.newest() else {
             return;
         };
-        if open_page(env, window.host.activity.as_ref(), page).is_err() {
-            env.exception_clear();
+        if !open_page(env, window.host.activity.as_ref(), page) {
             let todo = self.client.borrow_mut().no_browser();
             for one in todo {
                 self.net.order(one);
@@ -888,7 +919,10 @@ impl App {
                     NOT_SHARED.to_owned()
                 }
                 Hint::Authenticator(address) => {
-                    if open_page(env, activity.as_ref(), address.expose()).is_ok() {
+                    let address = address.expose();
+                    if is_authenticator(address)
+                        && open_address(env, activity.as_ref(), address).is_ok()
+                    {
                         continue;
                     }
                     env.exception_clear();
@@ -904,10 +938,9 @@ impl App {
                     continue;
                 }
                 Hint::Open(address) => {
-                    if open_page(env, activity.as_ref(), &address).is_ok() {
+                    if open_page(env, activity.as_ref(), &address) {
                         continue;
                     }
-                    env.exception_clear();
                     NO_BROWSER.to_owned()
                 }
                 Hint::KeepHiding(text) => {
@@ -947,10 +980,9 @@ impl App {
                     continue;
                 }
                 Hint::Store => {
-                    if open_page(env, activity.as_ref(), STORE).is_ok() {
+                    if open_page(env, activity.as_ref(), STORE) {
                         continue;
                     }
-                    env.exception_clear();
                     NO_BROWSER.to_owned()
                 }
                 Hint::Save {
@@ -2210,7 +2242,21 @@ fn open_saved(env: &mut Env, context: &Context, saved: &Saved) -> Result<()> {
     context.start_activity(env, &intent)
 }
 
-fn open_page(env: &mut Env, context: &Context, page: &str) -> Result<()> {
+/// Opens a web page or a mail, and nothing else: any other scheme is the way into some app. Says
+/// whether it did.
+fn open_page(env: &mut Env, context: &Context, page: &str) -> bool {
+    if !is_link(page) {
+        return false;
+    }
+    let is_open = open_address(env, context, page).is_ok();
+    if !is_open {
+        env.exception_clear();
+    }
+    is_open
+}
+
+/// Opens it in whichever app takes it. Check the address first.
+fn open_address(env: &mut Env, context: &Context, page: &str) -> Result<()> {
     let page = env.new_string(page)?;
     let address = Uri::parse(env, &page)?;
     let action = env.new_string(ACTION_VIEW)?;

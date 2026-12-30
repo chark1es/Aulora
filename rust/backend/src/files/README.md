@@ -82,7 +82,8 @@ result is a version over the current one, and `merged` says that somebody else's
 Anything less certain is `Moved`, with the current version and the reason. Nothing is saved then, and
 the client still has what was typed. It can show the current version and make the change again there, or
 send it with `beside`, which saves over the old version and leaves a conflict to decide, as a stale
-save does. A picture never fits another one.
+save does. More of that version, sent with `beside` too, goes into it as well, also what would fit into the
+current one: the person decides over all of it at once. A picture never fits another one.
 
 Edits of one file wait for each other in this process. What saves in between by another way, such as
 Drive or an upload, makes the edit a conflict, and neither is lost.
@@ -96,9 +97,10 @@ refused edit leaves its ID free.
 upload or an older version, and an upload is gone a day after its last use. A device that comes back after that
 still gets its answer, because the request is looked up before the bytes are.
 
-**One version of two.** `Decision::Edited` ends a conflict with one of the two versions and steps over it. The server's
-own editor writes the file, as for an edit, and a repeat gets the same answer. Both versions have to be the ones that
-the client names. If either has moved on, nothing is written.
+**One version of two.** `Decision::Edited` ends a conflict with one of the two versions and steps over it. The editor
+gets both, and refuses a step that would mean something else there, such as a formula that reads cells which are
+elsewhere in the other one. The server's own editor writes the file, as for an edit, and a repeat gets the same
+answer. Both versions have to be the ones that the client names. If either has moved on, nothing is written.
 
 **Results of formulas** say with `differs` that LibreOffice may show something else, and with `unknown`
 that and why the result can't be told here. `staleCharts` says after an edit that charts or pivot
@@ -303,7 +305,7 @@ files first, and says where the next one goes on. Nothing opened is kept.
 
 ## Decisions
 
-- **The engine's tables are the server's**, in migrations 1300, 1301 and 1315 to 1317, with the prefixes `file_` and
+- **The engine's tables are the server's**, in migrations 1300, 1301, 1315 to 1317 and 1319, with the prefixes `file_` and
   `drive_`. Access is checked, the version written and the event sent in one transaction, foreign keys
   hold between them, and the serving role, backups and the installer need no special case.
 - **Digests are keyed.** Nobody can confirm from a copy of the database that a file is a certain known

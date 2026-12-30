@@ -24,7 +24,7 @@ use aulora_client_connections::{
     meeting::Form,
 };
 use aulora_storage::{
-    Account as Owner, DataKey, KeyError, KeyProvider, MemoryBackend, Options, Store,
+    Account as Owner, DataKey, KeyError, KeyProvider, MemoryBackend, Options, Store, Submission,
 };
 use serde_json::{Value, json};
 
@@ -61,6 +61,12 @@ impl KeyProvider for NoKeys {
     }
 }
 
+/// Work for the thread of the store, which does all of it in its order.
+enum Errand {
+    Job(Job),
+    Post(Posting),
+}
+
 /// Mira's app, with one account.
 struct App {
     accounts: Accounts,
@@ -75,7 +81,7 @@ struct App {
     wake: Option<u64>,
     /// The disk is slow, and does nothing until it isn't.
     slow: bool,
-    jobs: VecDeque<Job>,
+    queue: VecDeque<Errand>,
     says: Vec<Say>,
     frames: Vec<Value>,
     /// Requests that wait for an answer: ticket, path and body.
@@ -83,9 +89,6 @@ struct App {
     pages: Vec<String>,
     /// What the account's outbox has.
     outbox: Vec<Posted>,
-    /// The outbox is slow, and these are on their way to it.
-    late: bool,
-    posts: VecDeque<Posting>,
     /// Why the outbox takes nothing.
     full: Option<String>,
     /// The store can't be read or written, as after a long time without the server.
@@ -146,14 +149,12 @@ impl App {
             ticks: 0,
             wake: None,
             slow: false,
-            jobs: VecDeque::new(),
+            queue: VecDeque::new(),
             says: vec![],
             frames: vec![],
             asked: vec![],
             pages: vec![],
             outbox: vec![],
-            late: false,
-            posts: VecDeque::new(),
             full: None,
             locked: false,
             damaged: None,
@@ -191,13 +192,19 @@ impl App {
         );
         self.services = services;
         self.cabinet = Cabinet::new(&me);
-        self.jobs.clear();
-        self.posts.clear();
+        self.queue.clear();
         self.says.clear();
         self.asked.clear();
         self.take(step);
         self.settle();
         self.hand_outbox();
+    }
+
+    /// The app ends right now, and whatever the disk hasn't done is lost. Then it starts again.
+    fn crash(&mut self) {
+        self.queue.clear();
+        self.slow = false;
+        self.restart();
     }
 
     fn now(&self) -> Now {
@@ -228,12 +235,14 @@ impl App {
     fn take(&mut self, step: Step) {
         self.carry(step.dos);
         self.says.extend(step.says);
-        self.jobs.extend(step.jobs);
+        self.queue.extend(step.jobs.into_iter().map(Errand::Job));
         self.wake = step.wake.map(|after| self.ticks + after);
         for order in step.orders {
             match order {
-                Order::Post(posting) if self.late => self.posts.push_back(posting),
-                Order::Post(posting) => self.post(posting),
+                Order::Post(posting) => {
+                    self.queue.push_back(Errand::Post(posting));
+                    continue;
+                }
                 Order::Again(old) => {
                     let failed = self.outbox.iter_mut().find(|one| one.id == old);
                     let failed = failed.expect("it is in the outbox");
@@ -247,30 +256,53 @@ impl App {
     }
 
     /// What the outbox of an account does, which takes the draft in the same step.
-    fn post(&mut self, posting: Posting) {
-        let result = match self.full.clone() {
-            Some(why) => Err(why),
-            None => outbox::post(&mut self.store, &posting).map_err(|error| format!("{error:?}")),
-        };
-        if result.is_ok() {
-            self.outbox.push(Posted {
-                id: posting.id.clone(),
-                stream: posting.stream,
-                name: posting.name,
-                args: posting.args,
-                failed: None,
+    fn post(&mut self, posting: Posting) -> Result<(), String> {
+        let fillers = self.full.iter().flat_map(|_| 0..32);
+        let fillers: Vec<_> = fillers.map(|number| format!("filler-{number}")).collect();
+        for filler in &fillers {
+            // Some have no room, because of what is there already.
+            let _ = self.store.enqueue(&Submission {
+                id: filler,
+                stream: "filler",
+                payload: b"x",
+                replaces: None,
+                draft: None,
             });
         }
-        self.call(|services, accounts, now| services.written(accounts, &posting.id, result, now));
+        let result = outbox::post(&mut self.store, &posting);
+        for filler in &fillers {
+            let gone = aulora_storage::Reply::Acknowledged(0);
+            self.store.resolve(filler, gone);
+        }
+        result.map_err(|error| self.full.clone().unwrap_or(format!("{error:?}")))?;
+        self.outbox.push(Posted {
+            id: posting.id,
+            stream: posting.stream,
+            name: posting.name,
+            args: posting.args,
+            failed: None,
+        });
+        Ok(())
     }
 
-    /// The slow outbox has caught up.
-    fn catch_up(&mut self) {
-        self.late = false;
-        while let Some(posting) = self.posts.pop_front() {
-            self.post(posting);
+    /// The disk does this much of what waits, and the app ends before it hears of that.
+    fn disk_only(&mut self, count: usize) {
+        for _ in 0..count {
+            match self.queue.pop_front().expect("something waits") {
+                Errand::Job(job) => {
+                    self.cabinet.run(&mut self.store, job);
+                }
+                Errand::Post(posting) => {
+                    let _ = self.post(posting);
+                }
+            }
         }
-        self.hand_outbox();
+    }
+
+    /// How many are on their way into the outbox.
+    fn leaving(&self) -> usize {
+        let posts = self.queue.iter();
+        posts.filter(|one| matches!(one, Errand::Post(_))).count()
     }
 
     fn hand_outbox(&mut self) {
@@ -292,8 +324,18 @@ impl App {
             if self.slow {
                 return;
             }
-            let Some(job) = self.jobs.pop_front() else {
-                return;
+            let job = match self.queue.pop_front() {
+                None => return,
+                Some(Errand::Job(job)) => job,
+                Some(Errand::Post(posting)) => {
+                    let op = posting.id.clone();
+                    let result = self.post(posting);
+                    let now = self.now();
+                    let step = self.services.written(&mut self.accounts, &op, result, now);
+                    self.take(step);
+                    self.hand_outbox();
+                    continue;
+                }
             };
             let is_damaged = |name: &String| job.slot().ends_with(name.as_str());
             let is_damaged = self.damaged.as_ref().is_some_and(is_damaged);
@@ -304,7 +346,7 @@ impl App {
                 Back {
                     slot: job.slot().to_owned(),
                     came: Came::Unread { damaged: true },
-                    revision: 0,
+                    place: job.place,
                 }
             } else if self.locked {
                 let came = if job.is_read() {
@@ -315,7 +357,7 @@ impl App {
                 Back {
                     slot: job.slot().to_owned(),
                     came,
-                    revision: 0,
+                    place: job.place,
                 }
             } else {
                 self.cabinet.run(&mut self.store, job)
@@ -464,15 +506,35 @@ impl App {
         self.hear(Server::Done { op, output });
     }
 
+    /// The server says so often that it can't answer that nobody asks it again.
+    fn unanswered(&mut self, command: &str) {
+        let last = self.left(command).last().map(|frame| frame["op"].clone());
+        let op = id(last.unwrap().as_str().unwrap());
+        for _ in 0..6 {
+            self.hear(Server::Failed {
+                op: op.clone(),
+                error: failure(Code::Unavailable, "Not now."),
+            });
+        }
+    }
+
     /// The server takes the first command of the outbox.
     fn deliver(&mut self, output: Value) {
-        let op = self.outbox.remove(0).id;
+        let op = self.server_takes(&output);
         self.tell(&Told::News {
             number: self.number,
             news: News::Done { op, output },
         });
         self.settle();
         self.hand_outbox();
+    }
+
+    /// The outbox lets go of its first command, as the server has it. Nobody else hears of that.
+    fn server_takes(&mut self, output: &Value) -> Id {
+        let op = self.outbox.remove(0).id;
+        let mut rules = outbox::Outbox::default();
+        rules.answered(&mut self.store, &op, outbox::Answer::Done(output), 0);
+        op
     }
 
     fn returned(&mut self, address: &str) {
@@ -644,6 +706,33 @@ fn an_account_is_connected_even_if_the_app_ends_meanwhile() {
     app.links(&[github("c1")]);
     assert!(app.services.links().active(Service::Github).is_some());
     assert!(app.is_asked("github.queue"));
+}
+
+#[test]
+fn a_server_can_not_start_anything_with_the_address_of_a_provider() {
+    for address in [
+        r"\\\\host\share\a.exe",
+        "file:///usr/bin/true",
+        "file://host/share/a.exe",
+        "javascript:alert(1)",
+        "tel:+491234",
+        "shortcuts://run-shortcut?name=x",
+        "http://github.com/login/oauth/authorize",
+    ] {
+        let mut app = App::online();
+        app.call(|services, accounts, now| {
+            services.connect(accounts, Service::Github, Access::Write, now)
+        });
+        app.answer("/connections/start", json!({ "url": address }));
+        assert!(app.pages.is_empty(), "{address}");
+        let links = app.services.links();
+        assert_eq!(*links.stage(), Stage::Idle);
+        let why = links.problem().map(|problem| problem.message.clone());
+        assert_eq!(why.as_deref(), Some(aulora_api_client::NOT_A_PAGE));
+        // It can be tried again at once, and a restart remembers no visit.
+        app.restart();
+        assert_eq!(*app.services.links().stage(), Stage::Idle);
+    }
 }
 
 #[test]
@@ -982,30 +1071,80 @@ fn a_comment_is_in_the_draft_or_in_the_outbox_whenever_the_app_ends() {
     let mut app = App::connected();
     let name = comment_draft(&subject());
     write(&mut app, &name, "Fine.");
-    app.late = true;
+    app.slow = true;
     send(&mut app);
     // The field is empty at once, and nobody can send it twice.
     assert_eq!(app.services.draft(&name), Some(""));
     assert!(app.services.is_sending(&name));
     send(&mut app);
-    assert_eq!(app.posts.len(), 1);
-    app.restart();
+    assert_eq!(app.leaving(), 1);
+    app.crash();
     assert!(app.outbox.is_empty());
     assert_eq!(app.services.draft(&name), Some("Fine."));
 
     // Now it ends right after the outbox has it, before anybody hears of that.
-    app.late = true;
+    app.slow = true;
     send(&mut app);
-    let posting = app.posts.pop_front().unwrap();
-    outbox::post(&mut app.store, &posting).unwrap();
-    app.restart();
-    assert_eq!(app.services.draft(&name), Some(""));
+    app.disk_only(1);
+    app.crash();
+    assert_eq!(app.outbox.len(), 1);
     assert_eq!(app.services.has_drafts(), Some(false));
     assert!(!has_unsaved(&app.store, &id("mira")).unwrap());
 }
 
 #[test]
-fn a_comment_waits_until_the_device_has_all_of_it() {
+fn the_next_comment_is_stored_while_the_one_before_leaves() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    write(&mut app, &name, "Fine.");
+    app.slow = true;
+    send(&mut app);
+    write(&mut app, &name, "And another.");
+    // One at a time, so that nothing leaves twice. The words stay in the field.
+    send(&mut app);
+    assert_eq!(app.leaving(), 1);
+    assert!(app.told()[0].contains("still being saved"));
+    assert_eq!(app.services.draft(&name), Some("And another."));
+    // The disk has both, and the app ends before it hears of either.
+    app.disk_only(app.queue.len());
+    app.crash();
+    assert_eq!(app.outbox.len(), 1);
+    assert_eq!(app.outbox[0].args["body"], "Fine.");
+    assert_eq!(app.services.draft(&name), Some("And another."));
+    send(&mut app);
+    let bodies: Vec<_> = app.outbox.iter().map(|one| &one.args["body"]).collect();
+    assert_eq!(bodies, ["Fine.", "And another."]);
+    assert_eq!(app.services.has_drafts(), Some(false));
+}
+
+/// GitHub or Google can refuse it long after the server has taken it.
+#[test]
+fn what_the_server_has_taken_is_there_whenever_the_app_ends() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    write(&mut app, &name, "Fine.");
+    send(&mut app);
+    // The outbox is done with it, and nobody else has heard of that.
+    app.server_takes(&json!("m1"));
+    app.crash();
+    assert!(app.outbox.is_empty());
+    assert_eq!(app.services.letters()[0].standing, Standing::Sending);
+    app.reconnect();
+    let refused = json!({"state": "failed", "message": "This conversation is locked."});
+    app.answer("github.sent", refused);
+    let letter = app.services.letters()[0].clone();
+    assert_eq!(letter.standing.words(), "This conversation is locked.");
+    let today = local(START, &|_| 0).0;
+    assert_eq!(letter.wish.text(today, &|_| 0).unwrap(), "Fine.");
+    assert!(has_unsaved(&app.store, &id("mira")).unwrap());
+    app.call(|services, accounts, now| services.give_up(accounts, &letter.op, now));
+    app.restart();
+    assert!(app.services.letters().is_empty());
+    assert!(!has_unsaved(&app.store, &id("mira")).unwrap());
+}
+
+#[test]
+fn a_comment_leaves_with_its_last_letter() {
     let mut app = App::connected();
     let name = comment_draft(&subject());
     app.slow = true;
@@ -1036,10 +1175,11 @@ fn a_full_outbox_gives_the_words_back() {
     assert_eq!(app.told(), ["Too many changes are waiting."]);
 
     // Somebody has written the next one meanwhile. Then the first can be sent from the page.
-    app.late = true;
+    app.slow = true;
     send(&mut app);
     write(&mut app, &name, "And another.");
-    app.catch_up();
+    app.slow = false;
+    app.settle();
     assert_eq!(app.services.draft(&name), Some("And another."));
     let refused = |app: &App| {
         let letter = &app.services.letters()[0];
@@ -1059,14 +1199,62 @@ fn a_full_outbox_gives_the_words_back() {
 }
 
 #[test]
+fn a_comment_without_room_is_on_the_disk_before_anybody_hears_of_it() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    let today = local(START, &|_| 0).0;
+    let text = |app: &App| {
+        let letters = app.services.letters();
+        let texts = letters.iter().map(|one| one.wish.text(today, &|_| 0));
+        texts.map(Option::unwrap).collect::<Vec<_>>()
+    };
+    app.full = Some("Too many changes are waiting.".into());
+    write(&mut app, &name, "Fine.");
+    app.slow = true;
+    send(&mut app);
+    write(&mut app, &name, "And another.");
+    app.disk_only(app.queue.len());
+    app.crash();
+    assert!(app.outbox.is_empty());
+    assert_eq!(app.services.draft(&name), Some("And another."));
+    assert_eq!(text(&app), ["Fine."]);
+    let letter = app.services.letters()[0].clone();
+    assert!(letter.standing.words().contains("wasn’t sent"));
+    assert!(has_unsaved(&app.store, &id("mira")).unwrap());
+
+    // Nobody has typed the next ones, and it isn't there twice.
+    app.call(|services, accounts, now| services.give_up(accounts, &letter.op, now));
+    app.slow = true;
+    send(&mut app);
+    app.disk_only(1);
+    app.crash();
+    app.call(|services, accounts, now| services.open_draft(accounts, &name, now));
+    assert_eq!(app.services.draft(&name), Some(""));
+    assert_eq!(text(&app), ["And another."]);
+
+    // Whoever does hear of it has them in the field again, and only there.
+    app.full = None;
+    let op = app.services.letters()[0].op.clone();
+    app.call(|services, accounts, now| services.try_again(accounts, &op, now));
+    assert_eq!(app.outbox[0].args["body"], "And another.");
+    app.full = Some("Too many changes are waiting.".into());
+    write(&mut app, &name, "A third.");
+    send(&mut app);
+    app.restart();
+    assert_eq!(app.services.draft(&name), Some("A third."));
+    assert_eq!(text(&app), ["And another."]);
+}
+
+#[test]
 fn what_is_written_while_a_comment_leaves_stays() {
     let mut app = App::connected();
     let name = comment_draft(&subject());
     write(&mut app, &name, "Fine.");
-    app.late = true;
+    app.slow = true;
     send(&mut app);
     write(&mut app, &name, "And another.");
-    app.catch_up();
+    app.slow = false;
+    app.settle();
     assert_eq!(app.outbox[0].args["body"], "Fine.");
     assert_eq!(app.services.draft(&name), Some("And another."));
     app.restart();
@@ -1230,11 +1418,31 @@ fn a_comment_goes_out_with_another_account_only_if_somebody_says_so() {
     app.links(&[other]);
     app.outbox[0].failed = Some("This was written with another account.".into());
     app.hand_outbox();
+    let accounts = |app: &App| -> Vec<String> {
+        let all = app.outbox.iter();
+        all.map(|one| one.args["account"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // The usual way changes nothing about who has written it.
     let op = app.services.letters()[0].op.clone();
     app.call(|services, accounts, now| services.try_again(accounts, &op, now));
-    let accounts: Vec<_> = app.outbox.iter().map(|one| &one.args["account"]).collect();
-    assert_eq!(accounts, ["8"]);
-    assert_eq!(app.services.letters().len(), 1);
+    assert_eq!(accounts(&app), ["7"]);
+    app.outbox[0].failed = Some("This was written with another account.".into());
+    app.hand_outbox();
+
+    // Somebody reads the other name, and says yes to that one.
+    let letter = app.services.letters()[0].clone();
+    assert_eq!(app.services.other_author(&letter), Some("mira-at-home"));
+    let send_as = |app: &mut App, name: &str| {
+        app.call(|services, accounts, now| services.send_as(accounts, &letter.op, name, now));
+    };
+    send_as(&mut app, "somebody-else");
+    assert_eq!(accounts(&app), ["7"]);
+    send_as(&mut app, "mira-at-home");
+    assert_eq!(accounts(&app), ["8"]);
+    let letters = app.services.letters();
+    assert_eq!(letters.len(), 1);
+    assert_eq!(app.services.other_author(&letters[0]), None);
 }
 
 #[test]
@@ -1279,6 +1487,7 @@ fn an_answer_and_a_change_of_a_series_go_out_with_the_time_that_was_meant() {
         calendar: id("work"),
         event: "dinner".into(),
         version: "v1".into(),
+        series_version: Some("s1".into()),
         title: "Dinner".into(),
         reach: Reach::One,
         at: Some(start.clone()),
@@ -1290,10 +1499,43 @@ fn an_answer_and_a_change_of_a_series_go_out_with_the_time_that_was_meant() {
     let sent = &app.outbox[0];
     assert_eq!(sent.name, "calendar.respond");
     assert_eq!(sent.args["answer"], "tentative");
+    assert_eq!(sent.args["seriesVersion"], "s1");
     assert_eq!(
         sent.args["at"],
         json!({"at": START + HOUR, "zone": "Etc/UTC"})
     );
+    // Every change of an event has this version under the same name, and the server reads it there.
+    let delete = Wish::Delete {
+        calendar: id("work"),
+        event: "dinner".into(),
+        version: "v1".into(),
+        series_version: Some("s1".into()),
+        title: "Dinner".into(),
+        notify: false,
+        reach: Reach::All,
+        at: Some(start.clone()),
+    };
+    let update = Wish::Update {
+        calendar: id("work"),
+        event: "dinner".into(),
+        version: "v1".into(),
+        series_version: Some("s1".into()),
+        draft: Draft {
+            title: "Dinner".into(),
+            description: String::new(),
+            location: String::new(),
+            start: start.clone(),
+            end: start.clone(),
+        },
+        notify: false,
+        reach: Reach::All,
+        at: Some(start.clone()),
+    };
+    for wish in [delete, update] {
+        let mut app = App::connected();
+        app.call(|services, accounts, now| services.change_event(accounts, wish, "", now));
+        assert_eq!(app.outbox[0].args["seriesVersion"], "s1");
+    }
     // Whatever is refused can be copied, also after a restart.
     app.deliver(json!({"id": "w1", "event": "dinner"}));
     app.answer(
@@ -1765,7 +2007,7 @@ fn a_form_for_a_meeting_learns_what_came_of_it() {
     let create = form.create(START, &|_| 0).unwrap();
     let mut sent = None;
     app.call(|services, accounts, now| {
-        let (op, step) = services.plan(accounts, &create, "meeting", now);
+        let (op, step) = services.plan(accounts, &create, now);
         sent = op;
         step
     });
@@ -1791,7 +2033,7 @@ fn a_meeting_that_the_server_has_leaves_no_draft_to_send_again() {
     form.people = vec![id("eli")];
     let create = form.create(START, &|_| 0).unwrap();
     app.call(|services, accounts, now| services.typed(accounts, "meeting", "{}".into(), now));
-    app.call(|services, accounts, now| services.plan(accounts, &create, "meeting", now).1);
+    app.call(|services, accounts, now| services.plan(accounts, &create, now).1);
     assert_eq!(app.services.draft("meeting"), Some("{}"));
     // Nobody has the form open any more.
     app.done("meetings.create", json!("m1"));
@@ -1806,12 +2048,137 @@ fn what_is_changed_while_a_meeting_is_saved_stays() {
     form.people = vec![id("eli")];
     let create = form.create(START, &|_| 0).unwrap();
     write(&mut app, "meeting", "{}");
-    app.call(|services, accounts, now| services.plan(accounts, &create, "meeting", now).1);
+    app.call(|services, accounts, now| services.plan(accounts, &create, now).1);
     assert!(app.services.is_sending("meeting"));
-    write(&mut app, "meeting", "{\"newer\":1}");
+    write(&mut app, "meeting", "{\"newer\":1,\"of\":null}");
     app.done("meetings.create", json!("m1"));
     assert!(!app.services.is_sending("meeting"));
-    assert_eq!(app.services.draft("meeting"), Some("{\"newer\":1}"));
+    // Nobody has the form open any more. Whoever saves this changes the meeting that is there, and
+    // makes no second one. That is on the device too.
+    let kept = "{\"newer\":1,\"of\":\"m1\"}";
+    assert_eq!(app.services.draft("meeting"), Some(kept));
+    app.restart();
+    app.call(|services, accounts, now| services.open_draft(accounts, "meeting", now));
+    assert_eq!(app.services.draft("meeting"), Some(kept));
+}
+
+/// Sends what the form has, and returns its operation.
+fn plan(app: &mut App, title: &str) -> Id {
+    let mut form = Form::new(local(START + DAY, &|_| 0).0, 600);
+    form.title = title.into();
+    form.people = vec![id("eli")];
+    let create = form.create(START, &|_| 0).unwrap();
+    let mut sent = None;
+    app.call(|services, accounts, now| {
+        let (op, step) = services.plan(accounts, &create, now);
+        sent = op;
+        step
+    });
+    sent.unwrap()
+}
+
+/// The operation and the title of each that has left.
+fn planned(app: &App) -> Vec<(String, String)> {
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    let all = app.left("meetings.create").into_iter();
+    all.map(|one| (text(&one["op"]), text(&one["args"]["title"])))
+        .collect()
+}
+
+#[test]
+fn a_meeting_that_was_sent_right_before_the_end_is_planned_once() {
+    let mut app = App::online();
+    write(&mut app, "meeting", "{}");
+    app.slow = true;
+    let op = plan(&mut app, "Roadmap");
+    // Only what the device has can go again after a start.
+    assert!(planned(&app).is_empty() && app.services.is_sending("meeting"));
+    app.slow = false;
+    app.settle();
+    let first = (op.to_string(), "Roadmap".to_owned());
+    assert_eq!(planned(&app), std::slice::from_ref(&first));
+
+    // The server has it, and the app ends before it hears of that.
+    app.restart();
+    assert_eq!(app.services.draft("meeting"), Some("{}"));
+    assert_eq!(has_unsaved(&app.store, &id("mira")), Ok(true));
+    app.frames.clear();
+    app.reconnect();
+    assert!(app.services.is_sending("meeting"));
+    // Whoever presses again gets the same one.
+    assert_eq!(plan(&mut app, "Roadmap"), op);
+    assert!(planned(&app).iter().all(|one| *one == first));
+    app.hear(Server::Done {
+        op,
+        output: json!("m1"),
+    });
+    assert_eq!(app.services.draft("meeting"), Some(""));
+    assert!(!app.services.is_sending("meeting"));
+    assert_eq!(has_unsaved(&app.store, &id("mira")), Ok(false));
+}
+
+#[test]
+fn a_meeting_without_an_answer_goes_again_as_it_was() {
+    let mut app = App::online();
+    write(&mut app, "meeting", "{}");
+    let op = plan(&mut app, "Roadmap");
+    app.unanswered("meetings.create");
+    let why = app.services.ended(&op).unwrap().unwrap_err();
+    assert!(why.message.contains("won’t be planned twice"));
+    assert!(!app.services.is_sending("meeting"));
+
+    // What is different by now is a change of it.
+    write(&mut app, "meeting", "{\"newer\":1,\"of\":null}");
+    assert_eq!(plan(&mut app, "Roof"), op);
+    let first = (op.to_string(), "Roadmap".to_owned());
+    assert_eq!(planned(&app), [first.clone(), first]);
+    app.done("meetings.create", json!("m1"));
+    let kept = "{\"newer\":1,\"of\":\"m1\"}";
+    assert_eq!(app.services.draft("meeting"), Some(kept));
+    // The next one is another.
+    assert_ne!(plan(&mut app, "Roof"), op);
+}
+
+#[test]
+fn a_meeting_that_somebody_gave_up_or_the_server_refused_does_not_go_again() {
+    let mut app = App::online();
+    write(&mut app, "meeting", "{}");
+    let first = plan(&mut app, "Roadmap");
+    app.unanswered("meetings.create");
+    write(&mut app, "meeting", "");
+    app.restart();
+    app.reconnect();
+    assert!(!app.services.is_sending("meeting"));
+
+    write(&mut app, "meeting", "{}");
+    let second = plan(&mut app, "Roadmap");
+    assert_ne!(first, second);
+    app.restart();
+    app.reconnect();
+    app.hear(Server::Failed {
+        op: second.clone(),
+        error: failure(Code::Invalid, "Only members can be invited, and no bots."),
+    });
+    // Nobody has the form open, and what they wrote is still there.
+    assert_eq!(app.told(), ["Only members can be invited, and no bots."]);
+    assert_eq!(app.services.draft("meeting"), Some("{}"));
+    assert_ne!(plan(&mut app, "Roadmap"), second);
+}
+
+#[test]
+fn a_meeting_of_long_ago_needs_somebody_to_look() {
+    let mut app = App::online();
+    write(&mut app, "meeting", "{}");
+    plan(&mut app, "Roadmap");
+    app.unanswered("meetings.create");
+    app.restart();
+    app.frames.clear();
+    app.epoch += 8 * DAY;
+    app.reconnect();
+    // The server may have forgotten it by the time it answers.
+    assert!(planned(&app).is_empty() && !app.services.is_sending("meeting"));
+    assert!(app.told()[0].starts_with("Aulora doesn’t know whether your meeting was planned."));
+    assert_eq!(app.services.draft("meeting"), Some("{}"));
 }
 
 #[test]
@@ -1987,6 +2354,31 @@ fn a_link_is_shown_once_and_the_server_sees_only_its_code() {
     let guests = app.services.guests();
     assert_eq!(guests.problem(), Some("Guests are turned off."));
     assert!(guests.made(&hosted).is_none() && !guests.is_making());
+}
+
+#[test]
+fn whoever_tries_again_without_an_answer_gets_one_link() {
+    let mut app = App::online();
+    app.snapshot("meetings", meetings(&[hosted()]));
+    let make = |app: &mut App| {
+        let new = NewLink {
+            hosted: Hosted::Meeting(id("roadmap")),
+            label: "Roofers".into(),
+            life_ms: HOUR,
+            max_uses: 5,
+        };
+        app.call(|services, accounts, now| services.make_link(accounts, new, now));
+        let last = app.left("guests.create_link").pop().unwrap();
+        (last["op"].clone(), last["args"].clone())
+    };
+    let first = make(&mut app);
+    app.unanswered("guests.create_link");
+    assert!(!app.services.guests().is_making());
+    // The same code too, or the server would take it for another one.
+    assert_eq!(make(&mut app), first);
+    app.done("guests.create_link", json!({}));
+    let (op, args) = make(&mut app);
+    assert!(op != first.0 && args["code"] != first.1["code"]);
 }
 
 fn transcript(name: &str, summary: &str) -> Value {
@@ -2189,4 +2581,51 @@ fn the_device_says_when_it_has_looked() {
     app.settle();
     assert!(!app.services.is_reading());
     assert_eq!(app.services.meetings().at(), None);
+}
+
+#[test]
+fn a_correction_stays_until_the_server_has_all_of_it() {
+    let mut app = App::online();
+    let roof = id("roof");
+    let name = correction_draft(&roof);
+    let correct = |app: &mut App, line: &str| {
+        app.call(|services, accounts, now| {
+            let line = id(line);
+            services
+                .correct_line(accounts, &roof, line, "tyles", "tiles", now)
+                .1
+        });
+        let sent = app.left("transcripts.edit_line");
+        id(sent.last().unwrap()["op"].as_str().unwrap())
+    };
+    let done = |op: Id| Server::Done {
+        op,
+        output: Value::Null,
+    };
+    write(&mut app, &name, "one turn");
+    let ops = [correct(&mut app, "l1"), correct(&mut app, "l2")];
+    let [first, second] = ops;
+    app.hear(done(first));
+    assert_eq!(app.services.draft(&name), Some("one turn"));
+    assert!(app.services.is_sending(&name));
+    app.hear(done(second));
+    assert_eq!(app.services.draft(&name), Some(""));
+
+    // One part is refused, so nobody loses the others either.
+    write(&mut app, &name, "another turn");
+    let ops = [correct(&mut app, "l1"), correct(&mut app, "l2")];
+    let [first, second] = ops;
+    app.hear(Server::Failed {
+        op: first,
+        error: failure(Code::Conflict, "It says something else now."),
+    });
+    app.hear(done(second));
+    assert_eq!(app.services.draft(&name), Some("another turn"));
+
+    // What is typed meanwhile isn't there yet.
+    let last = correct(&mut app, "l1");
+    write(&mut app, &name, "a longer turn");
+    app.hear(done(last));
+    assert_eq!(app.services.draft(&name), Some("a longer turn"));
+    assert_eq!(app.services.has_drafts(), Some(true));
 }

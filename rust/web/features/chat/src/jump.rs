@@ -3,16 +3,19 @@
 use crate::{counts::counts, parts, search::Search};
 use aulora_api::{Id, access::ChannelKind};
 use aulora_client_chat::mentions::suggest;
+use aulora_web_client::Link;
 use aulora_web_shell::{Route, Section, Shell, piece};
 use aulora_web_ui::{Dialog, For, Icon, composes, fresh_id, icon, icons};
 use aulora_web_workspace::{Finder, Standing, talk_to, workspace};
 use leptos::{ev::KeyboardEvent, prelude::*, task::spawn_local};
-use std::{cell::Cell, cmp::Reverse};
+use std::{cell::Cell, cmp::Reverse, time::Duration};
 use wasm_bindgen::JsCast;
 
 const CHANNELS: usize = 8;
 const SECTIONS: usize = 4;
 const PEOPLE: usize = 5;
+/// So long Enter waits for what the server knows. A refused list never comes.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// What the field and the list have in common. The field is in the first screen, so that
 /// nothing that is typed gets lost, and the list is in a part.
@@ -258,8 +261,17 @@ fn Choices(shell: Shell) -> impl IntoView {
         all
     });
     let chosen = RwSignal::new(0_usize);
-    // Enter came before the server had said whom it knows by that name.
+    // Enter came before the server had said what it knows by that name.
     let waits = RwSignal::new(false);
+    // Whether nothing better can come than what is there. Nothing comes without a connection,
+    // and no channels for somebody outside the workspace.
+    let is_all = move || {
+        let workspace = workspace();
+        let known = workspace.has_all_channels()
+            || workspace.standing().get() == Standing::Outside
+            || shell.link().get() == Link::Offline;
+        finder.is_settled() && known
+    };
     Effect::new(move |_| {
         typed.track();
         chosen.set(0);
@@ -294,10 +306,14 @@ fn Choices(shell: Shell) -> impl IntoView {
             "ArrowDown" => chosen.set((now + 1) % count),
             "ArrowUp" => chosen.set((now + count - 1) % count),
             "Enter" => {
-                // Nothing but the search in messages is there yet.
+                // Nothing but the search in messages is there yet. Right after the start the page
+                // doesn't even know its own channels.
                 let is_alone = count == 1;
-                if is_alone && !untrack(|| finder.is_settled()) {
-                    waits.set(true);
+                if is_alone && !untrack(is_all) {
+                    // A key that is held down doesn't begin the wait anew.
+                    if !waits.get_untracked() {
+                        waits.set(true);
+                    }
                 } else {
                     go(now);
                 }
@@ -312,8 +328,17 @@ fn Choices(shell: Shell) -> impl IntoView {
     };
     jump.key.set_value(Some(Callback::new(key)));
     Effect::new(move |_| {
-        if waits.get() && finder.is_settled() {
+        if waits.get() && is_all() {
             go(at.get_untracked());
+        }
+    });
+    Effect::new(move |_| {
+        if !waits.get() {
+            return;
+        }
+        let end = move || go(at.get_untracked());
+        if let Ok(timer) = set_timeout_with_handle(end, PATIENCE) {
+            on_cleanup(move || timer.clear());
         }
     });
     Effect::new(move |_| jump.marked.set(Some(option(at.get()))));

@@ -255,6 +255,13 @@ impl Desks {
         self.desks.get(&account)?.ending.as_ref()
     }
 
+    /// Whether the store has said what an earlier run hadn't saved.
+    pub fn is_read(&self, account: u64) -> bool {
+        self.desks
+            .get(&account)
+            .is_some_and(|desk| desk.keeper.is_open())
+    }
+
     /// Whether the store has something that is written and not sent, in the channels that are
     /// known. Nothing until it has answered.
     pub fn has_unsent_words(&self, account: u64) -> Option<bool> {
@@ -426,7 +433,7 @@ impl Part for Desks {
             | Told::Version { .. }
             | Told::Unsaved
             | Told::Untold
-            | Told::Undeleted => Outcome::default(),
+            | Told::Undeleted { .. } => Outcome::default(),
         }
     }
 

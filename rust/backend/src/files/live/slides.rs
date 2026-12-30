@@ -483,6 +483,7 @@ fn review(expected: &Deck, now: &Deck) -> Vec<Review> {
                     yours: wanted[at].clone(),
                     now: near[at].map(|at| found[at].clone()),
                     at: place,
+                    cell: None,
                 });
             }
         }

@@ -7,7 +7,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
         mpsc::{Receiver, Sender, channel},
     },
     thread,
@@ -39,6 +39,33 @@ pub enum Stored {
     Unopened(u64),
     /// Someone signed out, and some of the data may still be here.
     Uncleared,
+}
+
+/// How much the stores still have to do.
+struct Load {
+    left: AtomicUsize,
+    /// The main thread wants to hear when that is nothing.
+    is_awaited: AtomicBool,
+    desk: Arc<Desk<Stored>>,
+}
+
+/// One piece of it, until it is done, broke off, or never began.
+struct Piece(Arc<Load>);
+
+impl Piece {
+    fn new(load: &Arc<Load>) -> Self {
+        load.left.fetch_add(1, SeqCst);
+        Self(load.clone())
+    }
+}
+
+impl Drop for Piece {
+    fn drop(&mut self) {
+        let is_last = self.0.left.fetch_sub(1, SeqCst) == 1;
+        if is_last && self.0.is_awaited.load(SeqCst) {
+            self.0.desk.nudge();
+        }
+    }
 }
 
 /// Something to do in an account's store, by who wants it.
@@ -163,10 +190,14 @@ impl<T> Desk<T> {
     }
 
     pub fn tell(&self, event: T) {
-        if self.events.send(event).is_err() || self.posted.swap(true, SeqCst) {
-            return;
+        if self.events.send(event).is_ok() {
+            self.nudge();
         }
-        if !(self.wake)() {
+    }
+
+    /// Lets the main thread look, also if there is no event.
+    fn nudge(&self) {
+        if !self.posted.swap(true, SeqCst) && !(self.wake)() {
             self.posted.store(false, SeqCst);
         }
     }
@@ -181,6 +212,7 @@ pub struct Stores<K> {
     owners: BTreeMap<u64, (Owner, Arc<Mutex<Hands>>)>,
     desk: Arc<Desk<Stored>>,
     events: Receiver<Stored>,
+    load: Arc<Load>,
 }
 
 impl<K: KeyProvider + 'static> Stores<K> {
@@ -199,12 +231,18 @@ impl<K: KeyProvider + 'static> Stores<K> {
                 }
             });
         }
+        let load = Load {
+            left: AtomicUsize::new(0),
+            is_awaited: AtomicBool::new(false),
+            desk: desk.clone(),
+        };
         Self {
             place,
             shelves: HashMap::new(),
             owners: BTreeMap::new(),
             desk,
             events,
+            load: Arc::new(load),
         }
     }
 
@@ -212,6 +250,18 @@ impl<K: KeyProvider + 'static> Stores<K> {
     pub fn events(&self) -> Vec<Stored> {
         self.desk.taken();
         self.events.try_iter().collect()
+    }
+
+    /// Whether a store still has something to do, such as writing down what somebody has just
+    /// written. Whoever has asked it to [`Stores::watch`] is woken once that is over.
+    pub fn is_busy(&self) -> bool {
+        self.load.left.load(SeqCst) > 0
+    }
+
+    /// Whether the main thread wants to hear when there is nothing more to do, because the system
+    /// would stop the app then. Say it before asking [`Stores::is_busy`].
+    pub fn watch(&self, on: bool) {
+        self.load.is_awaited.store(on, SeqCst);
     }
 
     /// Never waits for a store.
@@ -228,6 +278,7 @@ impl<K: KeyProvider + 'static> Stores<K> {
                     return;
                 };
                 let (hands, desk) = (hands.clone(), self.desk.clone());
+                let piece = Piece::new(&self.load);
                 shelf.run(
                     move |store| {
                         // If one of them broke off, the others are still good.
@@ -238,6 +289,7 @@ impl<K: KeyProvider + 'static> Stores<K> {
                         if !backs.is_empty() {
                             desk.tell(Stored::Back { account, backs });
                         }
+                        drop(piece);
                     },
                 );
             }
@@ -251,12 +303,14 @@ impl<K: KeyProvider + 'static> Stores<K> {
                     return;
                 };
                 let desk = self.desk.clone();
+                let piece = Piece::new(&self.load);
                 shelf.run(
                     move |store| job.run(store),
                     move |back| {
                         if let Some(back) = back {
                             desk.tell(Stored::Remembered(back));
                         }
+                        drop(piece);
                     },
                 );
             }
@@ -452,6 +506,7 @@ mod tests {
         assert!(stores.events().is_empty());
         assert!(rooms.talks(number).unwrap().search().is_busy);
         assert!(rooms.talks(number).unwrap().unsent().is_empty());
+        assert!(stores.is_busy());
 
         *OPEN.lock().unwrap() = true;
         OPENED.notify_all();
@@ -479,6 +534,27 @@ mod tests {
         let used_by = USED_BY.lock().unwrap();
         assert!(!used_by.is_empty() && used_by.iter().all(|name| name == "store"));
         drop(used_by);
+
+        // They leave the app in the middle of a sentence. It has to hear when that is written down,
+        // or it would keep the phone awake for nothing.
+        until("the stores rest", || !stores.is_busy());
+        stores.events();
+        while wakes.try_recv().is_ok() {}
+        stores.watch(true);
+        let at = (number, &channel);
+        rooms.with(&mut accounts, at, NOW, |talk, now| {
+            talk.typed(Slot::Channel, "and".into(), now)
+        });
+        for errand in std::mem::take(&mut rooms.errands) {
+            stores.carry_out(errand);
+        }
+        loop {
+            wakes.recv_timeout(SOON).expect("it hears of the end");
+            stores.events();
+            if !stores.is_busy() {
+                break;
+            }
+        }
 
         stores.carry_out(Errand::Clear(number));
         drop(stores);

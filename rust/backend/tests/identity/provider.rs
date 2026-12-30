@@ -867,6 +867,24 @@ async fn apple_comes_back_with_a_form() {
         .ok()
         .token();
     assert_eq!(world.me(&token).await.name, "Mira Sol");
+
+    // Anybody can post here. What is longer than Apple's form isn't taken in, and neither is one
+    // form after another.
+    let fails = async |form: String| {
+        let url = format!("http://{}{}", world.server.address, route("apple"));
+        let request = world.http.post(url).body(form);
+        let answer = world.send(request.header("origin", APPLE)).await;
+        let error = answer.location.unwrap_or_default();
+        let (_, error) = error.split_once("error=").unwrap_or_default();
+        error.split('&').next().unwrap_or_default().to_owned()
+    };
+    let long = format!("code={}", "x".repeat(17 * 1024));
+    assert_eq!(fails(long).await, "invalid_request");
+    let mut last = String::new();
+    for _ in 0..60 {
+        last = fails(String::new()).await;
+    }
+    assert_eq!(last, "rate_limited");
     world.server.close().await;
 }
 

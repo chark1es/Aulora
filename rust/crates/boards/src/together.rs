@@ -173,6 +173,63 @@ fn a_move_goes_to_the_server_and_its_refusal_comes_back() {
     assert!(app.says.contains(&told), "{:?}", app.says);
 }
 
+/// Over a real connection, which forgets a stream that has ended.
+#[test]
+fn a_board_and_its_card_are_back_when_the_add_on_is() {
+    let mut app = App::new();
+    app.call(|boards, now| boards.open(&id("b"), now));
+    app.arrives("board:b", 1, json!(snapshot()));
+    app.call(|boards, now| boards.open_card(&id("c1"), None, now));
+    let card = crate::tests::whole(crate::tests::card());
+    app.arrives("card:c1", 1, json!(card));
+    let access = |state: &str| {
+        let rights = Permissions::of(&[Permission::ViewKanban, Permission::EditKanban]);
+        let mut access = fixtures::access(&[], false);
+        access["me"]["permissions"] = json!(rights);
+        access["me"]["sections"] = json!([["board", state]]);
+        access
+    };
+    let changes = |app: &mut App, seq, state| {
+        app.hear(Server::Event {
+            stream: "workspace".into(),
+            seq,
+            kind: "access".into(),
+            data: Some(access(state)),
+        });
+    };
+    for stream in ["boards", "board:b", "card:c1"] {
+        app.hear(Server::Closed {
+            stream: stream.into(),
+            error: failure(Code::Denied, "Not here."),
+        });
+    }
+    changes(&mut app, 2, "disabled");
+    assert_eq!(app.todo(), 0);
+    app.frames.clear();
+    changes(&mut app, 3, "available");
+    // Each of them is asked for as a whole, once the one before it is there.
+    for (stream, data) in [
+        ("boards", json!([listed("b")])),
+        ("board:b", json!(snapshot())),
+        ("card:c1", json!(card)),
+    ] {
+        let asks = |frame: &&Value| frame["type"] == "subscribe" && frame["stream"] == stream;
+        let frame = app.frames.iter().find(asks);
+        let frame = frame.unwrap_or_else(|| panic!("{stream}: {:?}", app.frames));
+        assert_eq!(frame["cursor"], Value::Null, "{stream}");
+        app.arrives(stream, 9, data);
+    }
+    assert_eq!(app.todo(), 2);
+    assert!(
+        app.carrier
+            .boards()
+            .card(&id("c1"))
+            .unwrap()
+            .card()
+            .is_some()
+    );
+}
+
 #[test]
 fn whoever_loses_the_workspace_loses_its_boards() {
     let mut app = App::new();

@@ -494,7 +494,8 @@ impl Handle for UpdateMeeting {
         .bind(now)
         .execute(ctx.db())
         .await?;
-        if (meeting.starts_at, meeting.ends_at()) != (before.starts_at, before.ends_at()) {
+        let times = |one: &Row| (one.starts_at, one.opens_at(), one.ends_at());
+        if times(&meeting) != times(&before) {
             super::door::move_times(ctx, &meeting).await?;
         }
         turn::plan(ctx, &meeting).await?;

@@ -188,7 +188,7 @@ pub fn call(room: &GuestRoom, version: i64) -> Call {
         silenced: one.silenced,
         client: one.own.then(me),
         rights: one.own.then_some(room.rights),
-        shares: 0,
+        share: None,
     });
     Call {
         id: id("call"),

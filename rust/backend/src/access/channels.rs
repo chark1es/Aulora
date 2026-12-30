@@ -8,11 +8,11 @@ use super::{
     text, views,
 };
 use crate::{
-    Answer, Ctx, Error, Handle, Result, View, calls, notifications,
+    Answer, Ctx, Error, Handle, Result, View, bots, calls, notifications,
     seen::{changed, check_text},
 };
 use aulora_api::{
-    Id,
+    Code, Id,
     access::{
         AddChannelMember, ArchiveChannel, ArrangeCategories, ArrangeChannels, BlockUsers,
         ChannelKind, ClearOverride, CreateCategory, CreateChannel, DeleteCategory, GetOverrides,
@@ -128,9 +128,11 @@ async fn part(ctx: &mut Ctx, channel: &Id, users: &[String]) -> Result<u64> {
 // Overrides
 
 /// Judges the difference between the stored overrides and the new ones. A role
-/// at or above the caller's own can't be touched, and a permission that the
-/// caller lacks can't be allowed. What stays the same isn't judged again. 1.x
-/// checked only channels this way, which let a category hand out anything.
+/// at or above the caller's own can't be touched, and neither can a person at or
+/// above them, or they themselves: otherwise a denial that names them would hold
+/// only until they lift it. A permission that the caller lacks can't be allowed.
+/// What stays the same isn't judged again. 1.x checked only channels this way,
+/// which let a category hand out anything.
 async fn check_overrides(
     db: &mut PgConnection,
     actor: &Member,
@@ -168,12 +170,17 @@ async fn check_overrides(
     }
     let mut roles = Vec::new();
     let mut users = Vec::new();
+    let mut people = Vec::new();
     for target in touched {
         match target {
             Target::Role(id) => roles.push(id.to_string()),
-            // One that is dropped may belong to an account from anywhere.
-            Target::Member(id) if new.contains_key(target) => users.push(id.to_string()),
-            Target::Member(_) => {}
+            Target::Member(id) => {
+                people.push(id.clone());
+                // One that is dropped may belong to an account from anywhere.
+                if new.contains_key(target) {
+                    users.push(id.to_string());
+                }
+            }
         }
     }
     let positions: Vec<i32> = sqlx::query_scalar("SELECT position FROM roles WHERE id = ANY($1)")
@@ -182,7 +189,7 @@ async fn check_overrides(
         .await?;
     let accounts: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE id = ANY($1)")
         .bind(&users)
-        .fetch_one(db)
+        .fetch_one(&mut *db)
         .await?;
     if positions.len() != roles.len() || accounts != users.len() as i64 {
         return Err(Error::not_found());
@@ -190,7 +197,28 @@ async fn check_overrides(
     for position in positions {
         check_below(actor, position)?;
     }
-    Ok(())
+    check_people(db, actor, &people).await
+}
+
+/// Refuses exceptions for whoever isn't below the caller. Owners make them for everybody, also
+/// for themselves.
+async fn check_people(db: &mut PgConnection, actor: &Member, people: &[Id]) -> Result<()> {
+    if actor.is_owner() || people.is_empty() {
+        return Ok(());
+    }
+    if people.contains(actor.user()) {
+        return Err(Error::new(
+            Code::Denied,
+            "Someone above you has to change what applies to you.",
+        ));
+    }
+    if store::highest(db, people).await? < actor.person.rank() {
+        return Ok(());
+    }
+    Err(Error::new(
+        Code::Denied,
+        "Their highest role isn't below yours.",
+    ))
 }
 
 /// Replaces the overrides of a category or channel. Empty ones aren't kept.
@@ -540,6 +568,8 @@ impl Handle for CreateChannel {
         // Otherwise whoever makes a public channel would hear nothing of it.
         members.push(actor.user().to_string());
         join(ctx, &id, &members).await?;
+        // A bot can read it at once, and with it whoever holds the bot.
+        bots::channel_made(ctx).await?;
         channel_changed(ctx, id.as_str());
         let metadata = json!({"kind": kind, "private": self.private});
         audit(ctx, "channel.create", Some(&id), metadata).await?;

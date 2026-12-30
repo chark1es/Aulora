@@ -351,14 +351,34 @@ fn signing_out_doesnt_wait_for_the_server() {
     });
     let (ticket, gone) = kept.unwrap();
     assert_eq!(gone, [id("s1")]);
-    all.handle(
-        Event::Saved {
-            ticket,
-            kept: false,
-        },
-        NOW,
-    );
-    assert_eq!(told(&mut all), [Told::Undeleted]);
+    // Neither the key store nor the disk takes it, so the next start could sign Mira in again.
+    let came = |ticket, gone| Event::Saved {
+        ticket,
+        kept: true,
+        gone,
+    };
+    let out_again = all.handle(came(ticket, Departed::Unsure), NOW);
+    assert!(matches!(
+        out_again[..],
+        [Do::Wake {
+            timer: Timer::Leave,
+            ..
+        }]
+    ));
+    assert!(all.is_leaving());
+    assert_eq!(told(&mut all), [Told::Undeleted { noted: false }]);
+    // It tries again by itself, and says that only once.
+    for how in [Departed::Unsure, Departed::Noted] {
+        let again = all.handle(Event::Woke(Timer::Leave), NOW);
+        let [Do::Keep { ticket, gone, .. }] = &again[..] else {
+            panic!("{again:?}")
+        };
+        assert_eq!(*gone, [id("s1")]);
+        all.handle(came(*ticket, how), NOW);
+        assert!(told(&mut all).is_empty());
+        assert_eq!(all.is_leaving(), how == Departed::Unsure);
+    }
+    assert!(all.handle(Event::Woke(Timer::Leave), NOW).is_empty());
     let silence = Event::Replied {
         ticket: sent(&out, path::SIGN_OUT),
         reply: None,
@@ -366,6 +386,38 @@ fn signing_out_doesnt_wait_for_the_server() {
     };
     all.handle(silence, NOW);
     assert_eq!(told(&mut all), [Told::Untold]);
+}
+
+/// Theo signs out, and Mira stays. Only the vault knows what a write that failed has left of them.
+#[test]
+fn whoever_stays_hears_only_what_is_true_for_them() {
+    let undeleted = Told::Undeleted { noted: true };
+    for (stays, gone, says) in [
+        // A phone gave up all of it, so that Theo can't come back.
+        (false, Departed::Gone, vec![Told::Unsaved]),
+        // A computer still has both.
+        (true, Departed::Noted, vec![undeleted.clone()]),
+        (false, Departed::Noted, vec![undeleted, Told::Unsaved]),
+        (true, Departed::Gone, vec![]),
+    ] {
+        let origin = "https://chat.example.org";
+        let (mut all, _) = started(vec![kept(origin, "mira"), kept(origin, "theo")]);
+        let number = all.all()[1].number;
+        let out = all.sign_out(number, NOW);
+        told(&mut all);
+        let ticket = out.iter().find_map(|one| match one {
+            Do::Keep { ticket, .. } => Some(*ticket),
+            _ => None,
+        });
+        let ticket = ticket.unwrap();
+        let saved = Event::Saved {
+            ticket,
+            kept: stays,
+            gone,
+        };
+        all.handle(saved, NOW);
+        assert_eq!(told(&mut all), says, "{stays} {gone:?}");
+    }
 }
 
 /// Mira deletes her account. Its number, its socket, the operation and what leaves.
@@ -564,6 +616,7 @@ fn a_mark_that_cant_be_saved_says_nothing_about_the_sign_in() {
             Event::Saved {
                 ticket,
                 kept: false,
+                gone: Departed::Gone,
             },
             NOW,
         );
@@ -881,7 +934,11 @@ fn only_the_page_that_someone_waits_for_opens() {
         let [Do::Keep { ticket, .. }] = out[..] else {
             panic!("the visit wasn't saved first: {out:?}")
         };
-        Event::Saved { ticket, kept: true }
+        Event::Saved {
+            ticket,
+            kept: true,
+            gone: Departed::Gone,
+        }
     }
     fn page(out: &[Do]) -> Option<&str> {
         match out {
@@ -1189,6 +1246,47 @@ fn unread_messages_are_counted_and_followed() {
     assert_eq!(count(&all), (None, 0, false));
     all.handle(reply(ticket, json!([unread("c1", 9, 9, 9, 99)])), NOW);
     assert_eq!(count(&all), (None, 0, false));
+}
+
+#[test]
+fn a_thread_that_was_seen_elsewhere_stays_seen() {
+    const UNREAD: &str = "/v2/query/chat.unread";
+    let (mut all, number, socket) = online();
+    let snapshot = |stream: &str, data| Server::Snapshot {
+        stream: stream.into(),
+        head: 1,
+        data,
+    };
+    let event = |seq, kind: &str, data| Server::Event {
+        stream: "user:mira".into(),
+        seq,
+        kind: kind.into(),
+        data: Some(data),
+    };
+    let counts = |threads: u32| {
+        let mut one = unread("c1", 0, 0, 4, 7);
+        one["threads"] = json!(threads);
+        json!([one])
+    };
+    let threads = |all: &Accounts| {
+        let account = all.account(number).unwrap();
+        account.unread(&id("c1")).map(|one| one.threads)
+    };
+    let me = snapshot("user:mira", user(true, &[], false));
+    hear(&mut all, socket, me);
+    let lists = snapshot("workspace", workspace(&[], &[readable("c1")]));
+    let ticket = sent(&hear(&mut all, socket, lists), UNREAD);
+    all.handle(reply(ticket, counts(1)), NOW);
+    assert_eq!(threads(&all), Some(1));
+    // This answer takes its time, and the thread is seen on another device meanwhile.
+    let read = event(2, "read", json!({"id": "c1", "seq": 4}));
+    let slow = sent(&hear(&mut all, socket, read), UNREAD);
+    hear(&mut all, socket, event(3, "threads", json!({})));
+    let out = all.handle(Event::Woke(Timer::Counts(number)), NOW);
+    all.handle(reply(sent(&out, UNREAD), counts(0)), NOW);
+    assert_eq!(threads(&all), Some(0));
+    all.handle(reply(slow, counts(1)), NOW);
+    assert_eq!(threads(&all), Some(0));
 }
 
 #[test]

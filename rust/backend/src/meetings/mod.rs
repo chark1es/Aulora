@@ -140,7 +140,12 @@ impl Cleanup for Endings {
         for meeting in invited {
             plan::changed(ctx, &stored_id(meeting)?);
         }
-        // Links that they made for guests. Nobody would answer for them.
+        Ok(())
+    }
+
+    /// Links that they made for guests. Nobody would answer for them, and they could wait at the
+    /// door themselves.
+    async fn left(ctx: &mut Ctx, user: &Id) -> Result<()> {
         let now = ctx.now;
         sqlx::query(
             "UPDATE guest_links SET revoked_at = $2 WHERE created_by = $1 AND revoked_at IS NULL",

@@ -9,7 +9,7 @@ use aulora_client_update::{
 };
 use aulora_ui_gpui::{
     diagnostics::{Level, record},
-    features::{Feature, Host, Manifest, Screen},
+    features::{Feature, Host, Manifest, Screen, open_external},
     kit::{self, Kind},
 };
 use aulora_workspace::Route;
@@ -357,7 +357,9 @@ impl UpdatesView {
             Press::Ask => updating.ask(cx),
             Press::Load => updating.load(cx),
             Press::Restart(version) => cx.emit(Wish::Restart(version)),
-            Press::Page => cx.open_url(PAGE),
+            Press::Page => {
+                open_external(PAGE, cx);
+            }
         });
     }
 }

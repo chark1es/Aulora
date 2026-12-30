@@ -19,6 +19,7 @@ use aulora_preferences::NoticesFile;
 use aulora_ui_gpui::{
     Shell,
     diagnostics::{Level, record},
+    features::open_external,
 };
 use gpui::{App, Entity, SystemNotification};
 use std::{
@@ -69,7 +70,9 @@ pub fn start(desktop: &Rc<Desktop>, events: Sender<Event>, cx: &mut App) -> Enti
         };
         match way {
             Way::Here(link) => desktop.follow(&link.to_string(), cx),
-            Way::Web(page) => cx.open_url(&page),
+            Way::Web(page) => {
+                open_external(&page, cx);
+            }
         }
     })
     .detach();

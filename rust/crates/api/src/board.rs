@@ -433,8 +433,10 @@ requests! { Command:
         estimate_minutes: Option<Option<f64>>,
     }
     /// In front of another card, or to the end. If that card has left the
-    /// column meanwhile, the answer is a conflict.
-    MoveCard("board.move_card") -> () {
+    /// column meanwhile, the answer is a conflict. The output is the last
+    /// event of the board before it: every order of the column that comes with
+    /// a later one has this move.
+    MoveCard("board.move_card") -> i64 {
         card: Id,
         column: String,
         #[serde(default)]

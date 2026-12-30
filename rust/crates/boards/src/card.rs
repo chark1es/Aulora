@@ -7,6 +7,7 @@ use aulora_api::{
     attachments::Attachment,
     board::{Activity, Card, CardSnapshot, Comment},
 };
+use aulora_api_client::Again;
 use aulora_client_board::Detail;
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +64,8 @@ pub struct Sheet {
     pub(crate) board: Option<Id>,
     pub(crate) holds: u32,
     pub(crate) fresh: Fresh,
+    /// When to ask for it again, if it is gone.
+    pub(crate) again: Again,
     /// The last event that is in here. The same one can come twice.
     pub(crate) seq: i64,
     pub(crate) detail: Option<Detail>,
@@ -76,6 +79,11 @@ pub struct Sheet {
     pub(crate) loading: bool,
     /// Nothing for a file that is gone, or not for this person.
     pub(crate) files: BTreeMap<Id, Option<FileInfo>>,
+    /// Why nobody knows what the other files are. They are asked for again.
+    pub(crate) unknown: Option<String>,
+    /// When, and how often that has failed.
+    pub(crate) files_at: Option<u64>,
+    pub(crate) files_tries: u32,
     /// The store has said what it has.
     pub(crate) loaded: bool,
     /// It hasn't yet said whether it has the card, or on which board that is.
@@ -91,6 +99,7 @@ impl Sheet {
             board: None,
             holds: 0,
             fresh: Fresh::Loading,
+            again: Again::default(),
             seq: 0,
             detail: None,
             shown: None,
@@ -99,6 +108,9 @@ impl Sheet {
             coming: vec![],
             loading: false,
             files: BTreeMap::new(),
+            unknown: None,
+            files_at: None,
+            files_tries: 0,
             loaded: false,
             reads: true,
             due: None,
@@ -168,6 +180,12 @@ impl Sheet {
         self.files.get(file).map(Option::as_ref)
     }
 
+    /// Why [`Self::file`] knows nothing about a file. It is asked for again after a while, or
+    /// with [`Boards::look_again`](crate::Boards::look_again). Without a reason it is on its way.
+    pub fn file_problem(&self) -> Option<&str> {
+        self.unknown.as_deref()
+    }
+
     /// What someone writes in this place.
     pub fn form(&self, spot: &Spot) -> Option<&Form> {
         self.forms.get(spot)
@@ -200,6 +218,19 @@ impl Sheet {
         }
     }
 
+    /// Whether the place of a text is gone from the card. A comment that isn't here can also be
+    /// an older one.
+    pub(crate) fn is_stray(&self, spot: &Spot) -> bool {
+        let Some(detail) = &self.detail else {
+            return false;
+        };
+        let is_known = match spot {
+            Spot::EditComment(comment) => detail.has_lost(comment) || !self.has_older(),
+            _ => true,
+        };
+        is_known && self.saved(spot).is_none()
+    }
+
     pub(crate) fn replace(&mut self, snapshot: CardSnapshot) {
         match &mut self.detail {
             Some(detail) => detail.replace(snapshot),
@@ -211,6 +242,13 @@ impl Sheet {
 
     pub(crate) fn redraw(&mut self) {
         self.shown = self.detail.as_ref().map(Detail::card);
+    }
+
+    /// What its files are is asked for at once, if that didn't work before.
+    pub(crate) fn ask_again(&mut self, now: u64) {
+        if self.unknown.is_some() {
+            (self.files_at, self.files_tries) = (Some(now), 0);
+        }
     }
 
     /// It is written down soon.

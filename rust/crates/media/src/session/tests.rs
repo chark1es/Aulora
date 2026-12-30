@@ -19,7 +19,7 @@ fn row(user: &str, generation: Generation, client: Option<&str>) -> Participant 
         media: MediaFlags::default(),
         silenced: false,
         rights: None,
-        shares: 0,
+        share: None,
     }
 }
 
@@ -384,6 +384,17 @@ fn a_new_room_generation_moves_the_connection() {
         assert_eq!(session.granted(at, late, Some(SERVER), 1_300), []);
     }
     assert_eq!(session.link(), Some(Link::Connected));
+
+    // It can be the first to say that the call has moved again. The roster is no news then.
+    let newer = Grant {
+        room_generation: 3,
+        ..grant(3)
+    };
+    let answer = session.granted(at, Ok(newer), Some(SERVER), 1_400);
+    assert_eq!(answer, [Effect::Disconnect, fetch(at)]);
+    let mut moved = call(3, vec![row("me", 3, Some("here"))]);
+    moved.room_generation = 3;
+    assert_eq!(session.server(ServerEvent::Call(moved), 1_500), []);
 }
 
 #[test]

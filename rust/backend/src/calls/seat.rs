@@ -11,7 +11,8 @@ use aulora_api::{
     Id,
     calls::{
         CallStatus, DeclineCall, EndCall, EndedBecause, LeaveCall, ReportConnected,
-        STAYS_PER_MINUTE, SeatState, SetDecodes, SetMedia, StayInCall, VideoCodec,
+        STAYS_PER_MINUTE, SeatState, SetDecodes, SetMedia, ShareScreen, ShareState, StayInCall,
+        VideoCodec,
     },
 };
 use serde_json::json;
@@ -163,6 +164,46 @@ impl Handle for SetMedia {
     }
 }
 
+impl Handle for ShareScreen {
+    async fn run(self, ctx: &mut Ctx) -> Result<ShareState> {
+        let (mut call, mut seat) = match hold(ctx, &self.call, self.generation).await? {
+            Ok(held) => held,
+            Err(SeatState::Taken) => return Ok(ShareState::Taken),
+            Err(_) => return Ok(ShareState::Gone),
+        };
+        let is_known = seat.share.as_ref() == Some(&self.share);
+        let runs = is_known && call.sharer.as_ref() == Some(&seat.user);
+        if self.on == runs || (self.on && is_known) {
+            return Ok(if runs {
+                ShareState::Shares
+            } else {
+                ShareState::Over
+            });
+        }
+        if self.on {
+            if !seat.rights.share {
+                return Err(Error::denied());
+            }
+            sqlx::query("UPDATE call_seats SET sharing = false WHERE call_id = $1")
+                .bind(call.id.as_str())
+                .execute(ctx.db())
+                .await?;
+            call.sharer = Some(seat.user.clone());
+            seat.share = Some(self.share);
+        } else {
+            call.sharer = None;
+        }
+        seat.media.sharing = self.on;
+        store::put_seat(ctx.db(), &seat).await?;
+        store::save(ctx, &mut call).await?;
+        Ok(if self.on {
+            ShareState::Shares
+        } else {
+            ShareState::Over
+        })
+    }
+}
+
 impl Handle for SetDecodes {
     async fn run(self, ctx: &mut Ctx) -> Result<SeatState> {
         let (mut call, seat) = match hold(ctx, &self.call, self.generation).await? {
@@ -191,7 +232,6 @@ pub(super) async fn apply(
     for (wanted, allowed) in [
         (wanted.muted == Some(false), seat.rights.speak),
         (wanted.camera == Some(true), seat.rights.camera),
-        (wanted.sharing == Some(true), seat.rights.share),
     ] {
         if wanted && !allowed {
             return Err(Error::denied());
@@ -201,22 +241,9 @@ pub(super) async fn apply(
     next.media.muted = wanted.muted.unwrap_or(seat.media.muted);
     next.media.deafened = wanted.deafened.unwrap_or(seat.media.deafened);
     next.media.camera = wanted.camera.unwrap_or(seat.media.camera);
-    next.media.sharing = wanted.sharing.unwrap_or(seat.media.sharing);
     if next == seat {
         return Ok(());
     }
-    let begins = next.media.sharing && !seat.media.sharing;
-    next.shares += i64::from(begins);
     store::put_seat(ctx.db(), &next).await?;
-    if begins {
-        sqlx::query("UPDATE call_seats SET sharing = false WHERE call_id = $1 AND user_id <> $2")
-            .bind(call.id.as_str())
-            .bind(seat.user.as_str())
-            .execute(ctx.db())
-            .await?;
-        call.sharer = Some(seat.user);
-    } else if !next.media.sharing && call.sharer.as_ref() == Some(&seat.user) {
-        call.sharer = None;
-    }
     store::save(ctx, &mut call).await
 }

@@ -3,7 +3,10 @@ use crate::{
     support::{Socket, call},
     world::*,
 };
-use aulora_api::{Client, Code, Id, Server, SessionOver, access::*, bots::*, chat::*};
+use aulora_api::{
+    COMMAND, Client, Code, Id, MAX_CLIENT_FRAME, MAX_LARGE_FRAME, Server, SessionOver, access::*,
+    bots::*, chat::*,
+};
 use aulora_backend::{execute, query};
 use serde_json::{Value, json};
 use sqlx::postgres::PgListener;
@@ -280,6 +283,63 @@ async fn two_managers_do_not_undo_what_a_bot_may() {
         .unwrap();
     let late = run(&server, "owner", rename("Guide", "Helper")).await;
     assert_eq!(code(late), Code::Conflict);
+    server.close().await;
+}
+
+/// What a bot may do in every channel of a large workspace, before and after.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_longest_lists_of_channels_fit_into_one_command() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let bot = run(&server, "owner", new_bot("Helper")).await.unwrap();
+    // As many as there can be, with IDs as long as real ones.
+    sql(
+        &server,
+        "INSERT INTO channels (id, kind, private, created_at)
+         SELECT md5(n::text), 'text', false, 1 FROM generate_series(1, 5000) n",
+    )
+    .await;
+    let all: Vec<Id> = ask(&server, "owner", Channels { after: None })
+        .await
+        .unwrap()
+        .channels
+        .into_iter()
+        .map(|channel| channel.id)
+        .collect();
+    let mut all: std::collections::BTreeSet<Id> = all.into_iter().collect();
+    while all.len() < 5000 {
+        let after = all.last().cloned();
+        let page = ask(&server, "owner", Channels { after }).await.unwrap();
+        assert!(!page.channels.is_empty());
+        all.extend(page.channels.into_iter().map(|channel| channel.id));
+    }
+    let all: Vec<Id> = all.into_iter().take(5000).collect();
+    let give = |channels: Vec<Id>, before: Option<Granted>| SetGrants {
+        bot: bot.clone(),
+        grants: TALKS,
+        channels: Some(channels),
+        before,
+    };
+    run(&server, "owner", give(all.clone(), None))
+        .await
+        .unwrap();
+    let before = Granted {
+        grants: TALKS,
+        channels: Some(all.clone()),
+    };
+    let fewer = give(all[1..].to_vec(), Some(before));
+    let (_, token) = server.sign_in("owner").await;
+    let command = serde_json::to_value(call("fewer", server.now(), &fewer)).unwrap();
+    let size = command.to_string().len();
+    assert!(
+        (MAX_CLIENT_FRAME..MAX_LARGE_FRAME).contains(&size),
+        "{size}"
+    );
+    let bearer = format!("Bearer {token}");
+    let answer = http(&server, "POST", COMMAND, &bearer, Some(command)).await;
+    assert_eq!(answer, (200, Value::Null));
+    assert_eq!(look(&server, &bot).await.channels.unwrap().len(), 4999);
     server.close().await;
 }
 

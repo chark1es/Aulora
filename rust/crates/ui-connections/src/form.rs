@@ -33,6 +33,9 @@ struct Rough {
     calendar: Id,
     /// Which event it changes, and the version that the person saw.
     of: Option<(String, String)>,
+    /// The version of its series, if it was changed on its own.
+    #[serde(default)]
+    series_version: Option<String>,
     guests: bool,
     notify: bool,
     /// What the change can be for, if it is one of a series, and what it is for.
@@ -112,6 +115,7 @@ impl EventForm {
             form,
             calendar,
             of: None,
+            series_version: None,
             guests: false,
             notify: false,
             reaches: vec![],
@@ -136,6 +140,7 @@ impl EventForm {
             form,
             calendar: event.calendar.clone(),
             of: Some((event.event.clone(), event.version.clone())),
+            series_version: event.series_version.clone(),
             guests: invite::has_guests(event),
             // Nobody gets a mail before somebody says so.
             notify: false,
@@ -283,6 +288,7 @@ impl EventForm {
                 calendar,
                 event,
                 version,
+                series_version: self.rough.series_version.clone(),
                 draft,
                 notify: self.rough.notify,
                 reach: self.rough.reach,
@@ -320,6 +326,7 @@ pub fn delete(event: &Event, reach: Reach, notify: bool) -> Wish {
         calendar: event.calendar.clone(),
         event: event.event.clone(),
         version: event.version.clone(),
+        series_version: event.series_version.clone(),
         title: title(event).to_owned(),
         notify,
         reach,
@@ -339,6 +346,7 @@ mod tests {
             form,
             calendar: Id::new("work").unwrap(),
             of: None,
+            series_version: None,
             guests: false,
             notify: false,
             reaches: vec![],

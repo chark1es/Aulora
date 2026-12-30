@@ -5,16 +5,20 @@ use crate::{
     room::Room,
     row::card,
     search::Search,
+    shelf,
 };
 use aulora_api::{
     Id,
     access::{Cursor, HideChannel, JoinChannel, LeaveChannel, Permission, PinDirect, channel_link},
     chat::{MarkRead, Message, Pins},
+    read,
 };
+use aulora_client_chat::Pinned;
+use aulora_web_client::{StreamUpdate, Subscription};
 use aulora_web_identity::run;
 use aulora_web_shell::Route;
 use aulora_web_ui::{Dialog, For, Icon, IconButton, Menu, MenuItem, Show, icon, icons};
-use aulora_web_workspace::{LateDialog, copy, late, workspace};
+use aulora_web_workspace::{LateDialog, chat_stream, copy, late, workspace};
 use leptos::{ev::MouseEvent, prelude::*, task::spawn_local};
 use web_sys::HtmlElement;
 
@@ -312,65 +316,99 @@ impl ChannelMenu {
 pub(crate) fn PinList(open: RwSignal<bool>, channel: Id, show: Callback<Id>) -> impl IntoView {
     let shell = workspace().shell();
     let id = StoredValue::new(channel);
-    let found = RwSignal::new(Vec::<Message>::new());
-    let next = RwSignal::new(None::<Cursor>);
+    let pins = RwSignal::new(Pinned::default());
     let problem = RwSignal::new(None::<String>);
-    let loaded = RwSignal::new(false);
     let round = StoredValue::new(0_u32);
     let load = move |before: Option<Cursor>| {
-        let more = before.is_some();
+        let is_first = before.is_none();
         let channel = id.get_value();
         round.update_value(|r| *r += 1);
         let own = round.get_value();
+        pins.update_untracked(Pinned::asked);
         spawn_local(async move {
             let page = shell.http().ask(&Pins { channel, before }).await;
-            // Only the last question counts, or two clicks would add a page twice.
+            // Only the last question counts.
             if round.try_get_value() != Some(own) {
                 return;
             }
             match page {
                 Ok(page) => {
-                    found.update(|found| {
-                        if !more {
-                            found.clear();
-                        }
-                        found.extend(page.items);
-                    });
-                    next.set(page.next);
+                    pins.update(|pins| pins.add(page, is_first));
                     problem.set(None);
-                    loaded.set(true);
                 }
-                Err(failure) => problem.set(Some(failure.message)),
+                Err(failure) => {
+                    pins.update_untracked(Pinned::gave_up);
+                    problem.set(Some(failure.message));
+                }
             }
         });
     };
-    Effect::new(move |_| {
-        if open.get() {
-            loaded.set(false);
-            load(None);
+    // What becomes of the messages while someone looks at them. The channel itself need not be
+    // open.
+    let hear = move |update: &StreamUpdate| {
+        if pins.is_disposed() {
+            return;
         }
+        match update {
+            StreamUpdate::Event {
+                kind,
+                data: Some(data),
+                ..
+            } if kind == "message" => {
+                if let Some(message) = read::<Message>(data) {
+                    pins.maybe_update(|pins| pins.receive(&message));
+                }
+            }
+            // Events are missing.
+            StreamUpdate::Snapshot { .. } => load(None),
+            StreamUpdate::Closed(_) => {
+                round.update_value(|r| *r += 1);
+                pins.set(Pinned::default());
+            }
+            _ => {}
+        }
+    };
+    let subscription = StoredValue::new_local(None::<Subscription>);
+    Effect::new(move |_| {
+        if !open.get() {
+            subscription.set_value(None);
+            return;
+        }
+        pins.set(Pinned::default());
+        problem.set(None);
+        load(None);
+        let stream = id.with_value(chat_stream);
+        let from = shell.local();
+        let from = from.and_then(|local| shelf::cursor(&local, &stream));
+        let live = shell.live();
+        subscription.set_value(Some(live.subscribe_from(&stream, from, hear)));
     });
     view! {
         <Dialog open title="Pinned messages">
             <p class="problem" role="alert">
                 {move || problem.get()}
             </p>
-            <Show when=move || loaded.get() && found.with(Vec::is_empty)>
+            <Show when=move || pins.with(|pins| pins.is_loaded && pins.messages.is_empty())>
                 <p>"Nothing is pinned here."</p>
             </Show>
             <ul role="list" class="rows">
-                {move || {
-                    found
-                        .with(|found| {
-                            found
-                                .iter()
-                                .map(|message| view! { <li>{card(message, None, show)}</li> })
-                                .collect_view()
-                        })
-                }}
+                <For
+                    each=move || pins.with(|pins| pins.messages.clone())
+                    key=|one: &Message| {
+                        let replies = one.replies.as_ref().map(|replies| replies.count);
+                        (one.id.clone(), one.edited_at, replies)
+                    }
+                    let(one)
+                >
+                    <li>{card(&one, None, show)}</li>
+                </For>
             </ul>
-            <Show when=move || next.with(Option::is_some)>
-                <button class="button" type="button" on:click=move |_| load(next.get_untracked())>
+            <Show when=move || pins.with(|pins| pins.next.is_some())>
+                <button
+                    class="button"
+                    type="button"
+                    on:click=move |_| load(pins.with_untracked(|pins| pins.next.clone()))
+                >
                     "Show more"
                 </button>
             </Show>

@@ -239,6 +239,28 @@ pub(crate) async fn mailed(ctx: &mut Ctx, invite: &Id, mail: Option<&InviteMail>
     Ok(())
 }
 
+/// Whoever isn't a member any more knows the links and codes that they made, and would let
+/// themselves in again. One for the address of somebody else lets in nobody but them, so it stays.
+pub(super) async fn left(ctx: &mut Ctx, user: &Id) -> Result<()> {
+    let now = ctx.now;
+    let ended: Vec<String> = sqlx::query_scalar(
+        "UPDATE invites SET revoked_at = $2 WHERE created_by = $1
+            AND (email IS NULL OR email = (SELECT email FROM addresses WHERE user_id = $1))
+         AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $2)
+         AND (max_uses = 0 OR uses < max_uses) RETURNING id",
+    )
+    .bind(user.as_str())
+    .bind(now)
+    .fetch_all(ctx.db())
+    .await?;
+    for invite in ended {
+        let invite = stored_id(invite)?;
+        told(ctx, &invite);
+        audit(ctx, "invite.revoke", Some(&invite), json!({"user": user})).await?;
+    }
+    Ok(())
+}
+
 /// Whoever may see invites gets this one again.
 fn told(ctx: &mut Ctx, invite: &Id) {
     ctx.emit(WORKSPACE, "invite", json!({"id": invite}));

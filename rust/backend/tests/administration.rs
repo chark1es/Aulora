@@ -284,6 +284,42 @@ async fn owners_still_hear_of_backups_after_a_long_outage_of_the_relay() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn owners_hear_of_every_file_that_was_lost_lately() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    let lacks = async |lost: i64, newly: i64| {
+        office.server.advance(HOUR);
+        backup(&office, "incomplete", 0).await;
+        let newest = format!(
+            "UPDATE backup_runs SET lost_files = {lost}, newly_lost = {newly}
+             WHERE finished_at = (SELECT max(finished_at) FROM backup_runs)"
+        );
+        office.sql(&newest).await;
+        let found = about(&overview(&office).await, "backups");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].1.contains("has lost"), "{found:?}");
+        found[0].0
+    };
+    // There was none before the first one, so nobody has heard of them yet.
+    assert_eq!(lacks(2, 2).await, Level::Broken);
+    office.server.advance(HOUR);
+    office.drain().await;
+    assert_eq!(office.letters().len(), 2);
+
+    // Later they know. Then one file comes back and another one goes, and the number is the same.
+    office.server.advance(8 * DAY);
+    assert_eq!(lacks(2, 0).await, Level::Warning);
+    office.drain().await;
+    assert!(office.letters().is_empty());
+    assert_eq!(lacks(2, 1).await, Level::Broken);
+    office.server.advance(HOUR);
+    office.drain().await;
+    assert_eq!(office.letters().len(), 2);
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_last_good_backup_is_one_that_lacks_nothing() {
     let Some(office) = office(&[]).await else {
         return;

@@ -231,10 +231,7 @@ mod tests {
         assert_eq!(found(&["a", "x", "x", "b"], &["a", "x", "b"], 1), None);
         assert_eq!(found(&["a", "", "b"], &["a", "", "", "b"], 1), None);
         // Something else came.
-        assert_eq!(
-            found(&["a", "", "b"], &["new", "a", "", "c", "b"], 1),
-            Some(2)
-        );
+        assert_eq!(found(&["a", "", "b"], &["new", "a", "", "c", "b"], 1), None);
         assert_eq!(
             found(&["a", "x", "x", "b"], &["a", "x", "y", "b"], 1),
             Some(1)
@@ -259,5 +256,63 @@ mod tests {
         assert_eq!(found(own, &["t", "Bob|/Alice|"], 2), None);
         assert_eq!(found(own, &["t", "Carol|/Dave|"], 2), None);
         assert_eq!(found(own, &["t", "Alice|/Bob|", "Alice|/Bob|"], 2), None);
+    }
+
+    /// Some changes at random by somebody else. A paragraph is either found as the very one that
+    /// it was, or as the only one that says the same.
+    #[test]
+    fn whatever_somebody_does_no_paragraph_is_taken_for_another() {
+        let mut number = 0x5eed_0303_u64;
+        let mut dice = move |most: usize| {
+            number ^= number << 13;
+            number ^= number >> 7;
+            number ^= number << 17;
+            (number % most as u64) as usize
+        };
+        let words = ["", "", "x", "x", "a", "b", "c"];
+        let (mut kept, mut lost) = (0, 0);
+        for round in 0..20_000 {
+            let count = 1 + dice(5);
+            let old: Vec<(usize, &str)> = (0..count).map(|name| (name, words[dice(7)])).collect();
+            // Paragraphs come, or they go. Both at once can't be seen.
+            let (mut new, comes) = (old.clone(), dice(2) == 0);
+            for nth in 0..=dice(2) {
+                match dice(2) {
+                    0 if comes => {
+                        let at = dice(new.len() + 1);
+                        new.insert(at, (100 + nth, words[dice(7)]));
+                    }
+                    0 if new.len() > 1 => {
+                        let at = dice(new.len());
+                        new.remove(at);
+                    }
+                    _ => {
+                        let at = dice(new.len());
+                        new[at].1 = words[dice(7)];
+                    }
+                }
+            }
+            let texts = |list: &[(usize, &'static str)]| -> Vec<&'static str> {
+                list.iter().map(|(_, text)| *text).collect()
+            };
+            let found = follow(&document(&texts(&old)), &document(&texts(&new)));
+            for (name, text) in &old {
+                let Some(there) = found.paragraphs.get(name) else {
+                    lost += 1;
+                    continue;
+                };
+                kept += 1;
+                let once = |list: &[(usize, &str)]| {
+                    list.iter().filter(|(_, own)| own == text).count() == 1
+                };
+                let is_only = says(text) && once(&old) && once(&new);
+                assert_eq!(new[*there].1, *text, "{round}: {old:?} {new:?}");
+                assert!(
+                    new[*there].0 == *name || is_only,
+                    "{round}: {old:?} {new:?}"
+                );
+            }
+        }
+        assert!(kept > 5000 && lost > 5000, "{kept} {lost}");
     }
 }

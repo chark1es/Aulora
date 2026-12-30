@@ -1,5 +1,5 @@
 use crate::{
-    Part, Place, Server, Shell, Storage, ThemePicker, View, initials,
+    Part, Place, Server, Shell, Storage, View, initials,
     part::{load_all, piece},
     rescue::Rescued,
     shell::{Phase, Within},
@@ -29,6 +29,9 @@ pub struct Options {
     /// controls of a call. A narrow page has no such place, so nothing can be
     /// only here.
     pub rail_end: fn(Shell) -> AnyView,
+    /// Drawn at the end of the start page, such as [`ThemePicker`](crate::ThemePicker). Few people
+    /// ever see that page, so it can be in a part.
+    pub home_end: fn(Shell) -> AnyView,
     /// Where `/` leads for someone who wasn't anywhere before.
     pub start: Option<Route>,
     /// What to load in the background once someone is connected, the last one
@@ -46,6 +49,7 @@ impl Options {
             begin: |_| {},
             above: |_| ().into_any(),
             rail_end: |_| ().into_any(),
+            home_end: |_| ().into_any(),
             start: None,
             parts: vec![],
             log: None,
@@ -68,6 +72,7 @@ pub fn run(options: Options) {
             options.sign_in,
             options.above,
             options.rail_end,
+            options.home_end,
             options.log,
         )
     });
@@ -78,6 +83,7 @@ fn frame(
     sign_in: fn(Shell) -> AnyView,
     above: fn(Shell) -> AnyView,
     rail_end: fn(Shell) -> AnyView,
+    home_end: fn(Shell) -> AnyView,
     log: Option<Part>,
 ) -> impl IntoView {
     // A memo, so that a page isn't built again for the same phase.
@@ -96,7 +102,7 @@ fn frame(
             Phase::SignedOut => sign_in(shell),
             Phase::Leaving => leaving(shell),
             Phase::SomeoneElse => someone_else(shell),
-            Phase::Open => open(shell, above, rail_end),
+            Phase::Open => open(shell, above, rail_end, home_end),
         }}
         // An open page has its own, below what stands above the views.
         {told(shell, Signal::derive(move || !is_open.get()))}
@@ -306,7 +312,12 @@ fn blocked(shell: Shell, gate: &Gate, log: Option<Part>) -> AnyView {
     .into_any()
 }
 
-fn open(shell: Shell, above: fn(Shell) -> AnyView, rail_end: fn(Shell) -> AnyView) -> AnyView {
+fn open(
+    shell: Shell,
+    above: fn(Shell) -> AnyView,
+    rail_end: fn(Shell) -> AnyView,
+    home_end: fn(Shell) -> AnyView,
+) -> AnyView {
     let (route, kept) = (shell.route(), shell.kept());
     let current = Memo::new(move |_| route.with(|r| r.as_ref().map(Route::view)));
     let views = Memo::new(move |_| kept.with(|k| k.views().cloned().collect::<Vec<_>>()));
@@ -320,7 +331,7 @@ fn open(shell: Shell, above: fn(Shell) -> AnyView, rail_end: fn(Shell) -> AnyVie
             {panes(shell)}
             <main id="view" class="views" tabindex="-1">
                 <For each=move || views.get() key=|view| view.to_string() let(view)>
-                    {mounted(shell, view, current)}
+                    {mounted(shell, view, current, home_end)}
                 </For>
                 <Show when=move || current.get().is_none()>
                     <section class="view page" data-view>
@@ -337,7 +348,12 @@ fn open(shell: Shell, above: fn(Shell) -> AnyView, rail_end: fn(Shell) -> AnyVie
 }
 
 /// One view, for as long as it is kept.
-fn mounted(shell: Shell, view: Route, current: Memo<Option<Route>>) -> impl IntoView {
+fn mounted(
+    shell: Shell,
+    view: Route,
+    current: Memo<Option<Route>>,
+    home_end: fn(Shell) -> AnyView,
+) -> impl IntoView {
     if let Some(number) = shell.kept().with_untracked(|kept| kept.number(&view)) {
         provide_context(Within(number));
     }
@@ -358,8 +374,10 @@ fn mounted(shell: Shell, view: Route, current: Memo<Option<Route>>) -> impl Into
         route: route.into(),
         visible: visible.into(),
     };
+    // Whatever it holds can ask whether anyone sees it.
+    provide_context(place);
     let content = match shell.owner(&route.get_untracked()) {
-        Owner::Shell => home(shell),
+        Owner::Shell => home(shell, home_end),
         Owner::Feature(i) => shell.features()[i].view(shell, place),
         Owner::Unavailable => page(
             "Switched off",
@@ -388,7 +406,7 @@ fn page(title: &'static str, text: &'static str) -> AnyView {
     .into_any()
 }
 
-fn home(shell: Shell) -> AnyView {
+fn home(shell: Shell, end: fn(Shell) -> AnyView) -> AnyView {
     view! {
         <div class="page">
             <h1>"Aulora"</h1>
@@ -404,7 +422,7 @@ fn home(shell: Shell) -> AnyView {
                     })
                     .collect_view()}
             </ul>
-            <ThemePicker />
+            {end(shell)}
         </div>
     }
     .into_any()

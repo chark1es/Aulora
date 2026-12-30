@@ -270,13 +270,14 @@ fn asked(
     words: &'static str,
     can: May,
     question: String,
-    detail: &'static str,
+    detail: impl Into<String>,
     act: impl Fn(&mut View, &mut gpui::Context<View>) + Clone + 'static,
 ) -> Button {
+    let detail = detail.into();
     button(id, words, can, move |view, w, cx| {
         let act = act.clone();
         let act: Act = Rc::new(move |view, _, cx| act(view, cx));
-        view.ask(&question, detail, words, act, w, cx);
+        view.ask(&question, &detail, words, act, w, cx);
     })
 }
 
@@ -390,7 +391,10 @@ fn moderation(view: &mut View, form: &mut Form, member: &MemberView, name: &str,
         "Remove",
         kicks,
         format!("Remove {name} from the workspace?"),
-        "They can come back with an invite.",
+        format!(
+            "They lose access at once, and can come back with a new invite. {}",
+            words::THEIRS_STOPS
+        ),
         move |view, cx| {
             let user = kicked.clone();
             change(view, Kick { user }, cx);
@@ -435,7 +439,10 @@ fn moderation(view: &mut View, form: &mut Form, member: &MemberView, name: &str,
             "Ban",
             bans,
             format!("Ban {name}? {words}."),
-            "They are removed, and no invite lets them back in.",
+            format!(
+                "They lose access at once, and no invite lets them back in meanwhile. {}",
+                words::THEIRS_STOPS
+            ),
             move |view, cx| {
                 let reason = view.value("reason", cx).trim().to_owned();
                 let command = BanUser {

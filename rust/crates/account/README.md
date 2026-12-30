@@ -35,7 +35,8 @@ For everything beyond the lists, an app uses an account's connection through the
 | `signal` | Typing and the like, which nobody keeps |
 | `shown(false)` | No window is shown. Streams rest, but not the account's own, and not `calls` for an app that follows it: they ring, and one can be running. So a phone that follows it has to give it back by itself when it may rest |
 | `ask(number, &query)` | One question. `Told::Answer` brings the answer, or why there is none |
-| `change(number, &command, now)` | A change, sent again until there is an answer. Lost if the app ends |
+| `change(number, &command, now)` | A change, sent again until there is an answer. Lost if the app ends. If it makes something, such as a channel, and there was no clear answer, the same one within an hour has the same ID, so the server makes it once |
+| `once`, `run` | A change that may happen only once and has to outlast the app. Write the `Once` down with its form before `run`, and run the same one again until the answer isn't `is_unclear` |
 | `transmit`, `check` | An operation that the app keeps itself, for an outbox. It left if they return anything |
 
 While nobody is signed in, the app calls `begin` to add a workspace. It turns its fields and buttons into
@@ -60,15 +61,22 @@ from any thread. Hand it to the thread that has the `Desk`, and there to `Desk::
   until the app ends.
   An app beside another one of the same person has no folder. It leaves the key store alone, or it would write over the
   list of the other one.
-- **Signing out holds for good.** `Left` writes down which session is over, before anything is deleted. A key store that
-  doesn't answer, or an end of the app in the middle, brings nobody back: the next start leaves those sign-ins out, and
-  tries to delete them again. Before an app ends, it waits for `Desk::finish`, so that the server hears of it too.
+- **Signing out holds for good.** `Left` writes down which session is over before the key store hears of it. A key store
+  that doesn't answer, or an end of the app in the middle, brings nobody back: the next start leaves those sign-ins out,
+  and tries to delete them again. If it can't read who has left, it opens nobody's. If neither the mark nor the deletion
+  works, `Told::Undeleted` says so, and it is tried again every two seconds. Before an app ends, it waits for
+  `Desk::finish`, so that one of both is sure and the server hears of it too. On the desktop, threads of its own do all
+  of that.
+- **A second process of the app** can read the key store too, such as the one for pushes on an iPhone. `Here` is a
+  folder that both can reach, with an empty file for each session that is signed in. `Left::telling` keeps it as it is,
+  before the key store hears of a change. `Here::only` leaves out everybody who isn't in there, and that is everybody
+  if the folder can't be read.
 - **Stores** belong to an address and a person, not to an account's number, which is new with each sign-in. If
   an account lapses, its store stays. If someone signs out, `Desk::sign_out` ends the connection,
   blocks the store, tells the server, and deletes the key and the data, in that order. A mark is on the disk before
   the sign-in is forgotten, so the next start finishes this if the app ends meanwhile.
 - **A store can be in memory,** if the system refuses its key or its file. `Desk::is_lasting` says so. What somebody
-  has written goes with the app then, so it asks before it ends.
+  has written goes with the app then, so it asks before it ends. `Store::risks` says what that is.
 - **What a store has to know** of a connection, such as that access to a stream is gone, it gets from
   `aulora_conversation::Talks`. So an app has one of those for each account.
 - **Deleting the account** is a command like any other: `Accounts::change` with `DeleteAccount`. The account then

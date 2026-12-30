@@ -16,9 +16,15 @@ use aulora_api::{
     files::{FilePlace, Person, Shelf},
 };
 use aulora_client_files::viewer::{Can, Pdf};
-use aulora_drive::{Disk, Drive, Keeper, Now, Out, Part, Runner, Say, Step, To, others_read};
+use aulora_drive::{
+    Disk, Drive, Keeper, Now, Out, Part, Runner, Say, Step, To, Unfinished, others_read,
+};
 use aulora_feature::{Access, Sending};
-use aulora_local_files::{disk, download, picture};
+use aulora_local_files::{
+    disk,
+    download::{self, Got, Written},
+    picture,
+};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, Global, RenderImage, SharedString,
     Subscription, Task,
@@ -382,9 +388,10 @@ impl Files {
                 })
                 .detach();
             }
-            Disk::Look { load, place } => {
+            Disk::Look { load, there } => {
                 let executor = cx.background_executor();
-                let found = executor.spawn(async move { download::written(Path::new(&place)) });
+                let found =
+                    executor.spawn(async move { download::written(&there.place, got(&there)) });
                 cx.spawn(async move |this, cx| {
                     let bytes = found.await;
                     let _ = this.update(cx, |this, cx| {
@@ -395,11 +402,11 @@ impl Files {
             }
             // A chosen file is read where it is, and there is no copy of it.
             Disk::Free(_) => {}
-            Disk::Drop { place } => {
+            Disk::Drop(there) => {
                 let executor = cx.background_executor();
                 let forget = async move {
                     // At worst an unfinished file stays, with a name that says so.
-                    let _ = download::forget(Path::new(&place));
+                    let _ = download::forget(&there.place, got(&there));
                 };
                 executor.spawn(forget).detach();
             }
@@ -420,12 +427,16 @@ impl Files {
             let result = written.await.map_err(|_| NOT_WRITTEN.to_owned());
             let _ = this.update(cx, |this, cx| {
                 // A file that is there is never replaced, so the name can be another one.
-                if let Ok(Some(target)) = &result {
+                if let Ok(Written {
+                    there: Some(target),
+                    ..
+                }) = &result
+                {
                     let name = target.file_name().unwrap_or_default().to_string_lossy();
                     cx.emit(Heard(Say::Speak(format!("Saved as {name}."))));
                 }
-                let result = result.map(drop);
-                this.call(cx, |drive, now| drive.wrote(load, result, now));
+                let result = result.map(|written| written.sum);
+                this.call(cx, |drive, now| drive.wrote_part(load, result, now));
             });
         })
         .detach();
@@ -679,23 +690,28 @@ fn target(to: &To, name: &str) -> std::io::Result<PathBuf> {
 
 /// An unfinished file for this download alone, in words that find it again after a restart.
 fn reserve(to: &To, name: &str) -> std::io::Result<String> {
-    let place = download::reserve(&target(to, name)?)?;
-    let words = place.to_str().map(str::to_owned);
-    words.ok_or_else(|| {
-        let _ = download::forget(&place);
-        std::io::ErrorKind::InvalidInput.into()
-    })
+    download::reserve(&target(to, name)?)
+}
+
+fn got(there: &Unfinished) -> Got<'_> {
+    Got {
+        bytes: there.got,
+        sum: &there.sum,
+    }
 }
 
 /// Writes one part. With the last one the file gets its name, and this says where it is.
-fn put(part: &Part) -> std::io::Result<Option<PathBuf>> {
+fn put(part: &Part) -> std::io::Result<Written> {
     let place = part
         .place
         .as_deref()
         .ok_or(std::io::ErrorKind::InvalidInput)?;
     let target = target(&part.to, &part.name)?;
-    let (from, bytes) = (part.from, &part.bytes.0);
-    download::write(Path::new(place), &target, from, bytes, part.is_last)
+    let got = Got {
+        bytes: part.from,
+        sum: &part.sum,
+    };
+    download::write(place, &target, got, &part.bytes.0, part.is_last)
 }
 
 /// Where a download is offered to go.

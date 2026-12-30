@@ -5,7 +5,7 @@ use crate::{
     google::{Linked, STATUS},
     history::{Looks, Past, save},
     library::mark,
-    may, name,
+    may, may_see, name,
     paper::{Reads, Source},
     player::{Kind, player},
     saving::{Changes, once},
@@ -22,9 +22,9 @@ use aulora_client_files::{
     viewer::{Can, Pdf, Viewer, shown},
 };
 use aulora_web_attachments::{Arrived, Care, Pick, Tray, pages};
-use aulora_web_client::{StreamUpdate, Subscription};
+use aulora_web_client::StreamUpdate;
 use aulora_web_identity::moment;
-use aulora_web_shell::{Place, Route, Shell, piece};
+use aulora_web_shell::{Place, Route, Shell, follow_stream, piece};
 use aulora_web_ui::Show;
 use aulora_web_workspace::{document, workspace};
 use leptos::{prelude::*, task::spawn_local};
@@ -57,7 +57,6 @@ pub struct Page {
     asking: StoredValue<bool>,
     /// Something happened while it was asked for.
     again: StoredValue<bool>,
-    subscription: StoredValue<Option<Subscription>, LocalStorage>,
 }
 
 impl Page {
@@ -73,9 +72,8 @@ impl Page {
             news: RwSignal::new(0),
             asking: StoredValue::new(false),
             again: StoredValue::new(false),
-            subscription: StoredValue::new_local(None),
         };
-        let subscription = shell.live().subscribe(&stream, move |update| {
+        follow_stream(shell, stream, may_see, move |update| {
             // It can be called once more after its view is gone.
             if page.opened.is_disposed() {
                 return;
@@ -88,10 +86,6 @@ impl Page {
                 StreamUpdate::Closed(_) => page.close(),
                 _ => {}
             }
-        });
-        page.subscription.set_value(Some(subscription));
-        on_cleanup(move || {
-            page.subscription.try_set_value(None);
         });
         page
     }

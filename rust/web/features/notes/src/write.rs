@@ -1,6 +1,7 @@
 //! Writing in a note. It saves itself a moment after typing stops. What isn't
 //! saved is a draft in this browser, also after the page was closed.
 use crate::{
+    actions::note_title,
     note::Page,
     shelf::{TOO_BUSY, TRIES},
 };
@@ -56,13 +57,22 @@ pub struct Writer {
     node: NodeRef<Textarea>,
     /// The field gets the focus when it is drawn next.
     focused: StoredValue<bool>,
+    /// What this person wrote when nobody may see the notes any more, if no store gave it back.
+    lost: RwSignal<Option<String>>,
 }
 
 impl Writer {
     pub fn new(page: Page, visible: Signal<bool>) -> Self {
         let shell = page.shelf.shell;
         let slot = page.id.with_value(draft_slot);
-        let draft = Draft::new(shell, "notes".into(), slot);
+        // Whoever may not see the notes any more gets their own lines back, and not the note.
+        let place = Signal::derive(move || {
+            page.note.with(|note| {
+                let title = note_title(&note.as_ref()?.summary);
+                Some(format!("“{title}” in the notes"))
+            })
+        });
+        let draft = Draft::new(shell, "notes".into(), slot).named(place, Some("words"));
         let kept = Editing::restored(&draft.text.get_untracked());
         let node = NodeRef::new();
         let writer = Self {
@@ -78,9 +88,12 @@ impl Writer {
             composing: StoredValue::new(false),
             node,
             focused: focus_when_drawn(node),
+            lost: RwSignal::new(None),
         };
         Effect::new(move |_| {
-            let kept = writer.editing.with(|own| own.as_ref().map(Editing::stored));
+            let kept = writer
+                .editing
+                .with(|own| own.as_ref().map(Editing::stored_with_words));
             let kept = kept.unwrap_or_default();
             if draft.text.with_untracked(|text| *text != kept) {
                 draft.text.set(kept);
@@ -105,6 +118,19 @@ impl Writer {
                 }
             });
         });
+        // The shell has given back what was stored, right when it heard of this. What is still here
+        // would leave by itself if the right came back.
+        Effect::new(move |_| {
+            if !page.shelf.closed.get() || !untrack(|| writer.is_open()) {
+                return;
+            }
+            let own = writer
+                .editing
+                .with_untracked(|own| own.as_ref().map(Editing::own_words));
+            let own = own.filter(|own| !own.is_empty() && !draft.is_kept());
+            writer.close();
+            writer.lost.set(own);
+        });
         // Leaving the note doesn't wait for the pause.
         Effect::new(move |_| {
             if !visible.get() {
@@ -117,7 +143,7 @@ impl Writer {
             let changed = writer
                 .editing
                 .with(|own| own.as_ref().is_some_and(Editing::is_changed));
-            changed && storage.get() != Storage::Ready
+            changed && storage.get() != Storage::Ready || writer.has_lost()
         }));
         writer
     }
@@ -387,15 +413,25 @@ impl Writer {
 
     /// What was typed and can't be saved, because the note is gone.
     pub fn left_over(&self) -> Option<String> {
+        // Whoever may not see the note any more sees nothing of it but their own.
+        if self.page.shelf.closed.get() || self.has_lost() {
+            return self.lost.get();
+        }
         self.editing.with(|own| {
             let own = own.as_ref().filter(|own| own.is_changed())?;
             Some(format!("{}\n\n{}", own.text.title, own.text.body))
         })
     }
 
+    /// Whether there are words here that no store gave back when the notes were closed.
+    pub fn has_lost(&self) -> bool {
+        self.lost.with(Option::is_some)
+    }
+
     pub fn close(self) {
         self.editing.set(None);
         self.state.set(State::Saved);
+        self.lost.set(None);
     }
 }
 

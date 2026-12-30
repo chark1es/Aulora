@@ -11,11 +11,11 @@ pub mod log;
 mod web;
 pub use aulora_api::decode;
 pub use aulora_api_client::{
-    Connection, Day, Effect, Fetch, Gate, Link, Name, News, OLD_SERVER, Origin, Reply, Restore,
-    Route, Section, check, sign_in,
+    Connection, Day, Effect, Fetch, Gate, Link, NOT_A_PAGE, Name, News, OLD_SERVER, Origin, Reply,
+    Restore, Route, Section, check, may_lead, sign_in,
 };
 #[cfg(target_family = "wasm")]
 pub use crash::notice_crashes;
 pub use feature::{Badge, Feature, Owner, mistakes, owner};
 #[cfg(target_family = "wasm")]
-pub use web::{Http, Live, Order, StreamUpdate, Subscription, new_id};
+pub use web::{Http, Live, Order, StreamUpdate, Subscription, new_id, page_of};

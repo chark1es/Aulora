@@ -16,11 +16,13 @@ mod error;
 pub mod fixtures;
 mod keys;
 mod lease;
+mod long;
 mod memory;
 mod outbox;
 #[cfg(not(target_family = "wasm"))]
 mod private;
 mod projection;
+mod risk;
 mod search;
 mod settings;
 #[cfg(not(target_family = "wasm"))]
@@ -51,6 +53,7 @@ pub use outbox::{
     Transmission,
 };
 pub use projection::{Applied, Change, Collection, Edge, Event, Purged, Record};
+pub use risk::{Risk, Why};
 pub use search::{
     ArchivePage, BackfillTask, Document, Hit, MAX_HITS, MAX_SEGMENT, MAX_WORK, Progress, Results,
     SearchText,

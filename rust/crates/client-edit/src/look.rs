@@ -14,7 +14,7 @@ use crate::{
     grid::Area,
     numbers,
     region::Region,
-    typed::{Around, field, read, told},
+    typed::{Around, field, meant_with, read, told},
 };
 
 use aulora_api::documents::{
@@ -556,7 +556,7 @@ impl Table {
             let had = around.format.unwrap_or("General").to_owned();
             let had = read.format.is_some().then_some(had);
             let kept = CellContent::Text(text.to_owned());
-            let steps = self.steps((row, column), read.content.clone(), kept, had);
+            let steps = self.steps((row, column), read.content.clone(), (kept, None), had);
             (words, Edits::Workbook(steps))
         });
         let format = match (&read.format, &old.format) {
@@ -579,7 +579,8 @@ impl Table {
         &self,
         (row, column): (usize, usize),
         seen: CellContent,
-        content: CellContent,
+        // With the format that it is meant with, if it counts.
+        (content, meant): (CellContent, Option<String>),
         number: Option<String>,
     ) -> Vec<SheetEdit> {
         let set = SheetEdit::Set {
@@ -587,6 +588,7 @@ impl Table {
             cell: name_of(row, column),
             seen,
             content,
+            number: meant,
         };
         let format = number.map(|number| SheetEdit::FormatCells {
             sheet: self.name.clone(),
@@ -688,12 +690,14 @@ pub fn cell_change(
         Content::Workbook(_) => {
             let seen = old.and_then(|cell| cell.holds.clone());
             let seen = seen.unwrap_or(CellContent::Empty);
-            let read = read(new, table.around(old));
+            let around = table.around(old);
+            let read = read(new, around);
+            let meant = meant_with(&read, around);
             // The same in other words, such as `1.50`.
             if read.content == seen && read.format.is_none() {
                 return None;
             }
-            let steps = table.steps((row, column), seen, read.content, read.format);
+            let steps = table.steps((row, column), seen, (read.content, meant), read.format);
             Some(Edits::Workbook(steps))
         }
         Content::Grid(_) if old.is_some() => Some(Edits::Grid(vec![GridEdit::Set {
@@ -831,6 +835,22 @@ pub fn with_steps(text: &str, edits: &Edits) -> Option<String> {
             return None;
         }
         text.replace_range(step.start..step.end, &step.new);
+    }
+    Some(text)
+}
+
+/// The text as it was before these steps, or nothing if they didn't lead to it.
+pub fn without_steps(text: &str, edits: &Edits) -> Option<String> {
+    let Edits::Text(steps) = edits else {
+        return None;
+    };
+    let mut text = text.to_owned();
+    for step in steps.iter().rev() {
+        let there = step.start..step.start + step.new.len();
+        if text.get(there.clone())? != step.new {
+            return None;
+        }
+        text.replace_range(there, &step.seen);
     }
     Some(text)
 }
@@ -1170,6 +1190,7 @@ mod tests {
             cell: "B2".into(),
             seen,
             content,
+            number: None,
         };
         let format = |number: &str| SheetEdit::FormatCells {
             sheet: "Tides".into(),
@@ -1201,6 +1222,25 @@ mod tests {
         table.type_in((2, 2), "1,5", true);
         assert_eq!(table.typed(2, 2), "1,5");
         assert_eq!(cell_change(&book, &table, (2, 2), "1,50"), None);
+        // A number that brings no format says with which one it is meant.
+        let meant = |table: &Table, at, text: &str| match cell_change(&book, table, at, text) {
+            Some(Edits::Workbook(all)) => match all.as_slice() {
+                [SheetEdit::Set { number, .. }] => number.clone(),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(meant(&table, (2, 2), "2").as_deref(), Some("General"));
+        table.type_in((3, 3), "10 €", true);
+        let euros = "#,##0 \"€\"";
+        for text in ["20", "20 €"] {
+            assert_eq!(
+                meant(&table, (3, 3), text).as_deref(),
+                Some(euros),
+                "{text}"
+            );
+        }
+        assert_eq!(meant(&table, (3, 3), "words"), None);
     }
 
     #[test]
@@ -1218,6 +1258,9 @@ mod tests {
         assert_eq!(with_steps("one", &edits).as_deref(), Some("öne"));
         // Somebody else has changed it since.
         assert_eq!(with_steps("two", &edits), None);
+        // The same way back.
+        assert_eq!(without_steps("öne", &edits).as_deref(), Some("one"));
+        assert_eq!(without_steps("one", &edits), None);
     }
 
     #[test]

@@ -9,7 +9,7 @@ writes the files that people download. It never publishes anything.
     release.py assemble <in> <out>        every file of the release
     release.py sums <folder> [--check]    SHA256SUMS
     release.py sign <file>                signs it with AULORA_RELEASE_PRIVATE_KEY
-    release.py verify <file>              looks at that with AULORA_RELEASE_KEYS
+    release.py verify <file>              looks at that with the public keys that `plan` handed on
     release.py back <ours> <back>         whether GitHub gave back exactly our files
     release.py out <tag>                  is it public already? For GITHUB_OUTPUT
     release.py same <approved> <public>   whether a public version is the approved one
@@ -62,6 +62,10 @@ WORKFLOWS = (
 # To be required as soon as it has been green once: rust-ios-server.yml, the iPhone's app
 # against a real server. releasing-2.md says so too.
 ENVIRONMENT = "rust-release"
+# Its keys sign the apps. A signed dry run uses them too, before anybody agreed to a release.
+SIGNING = "release-signing"
+# The public keys that are built into every server. In no setting, where nobody sees a change.
+KEYS = HERE / "keys.txt"
 # Never "v": installers of 1.x take the highest tag vX.Y.Z, and its servers offer it.
 TAG = "aulora-"
 # Where the stores have 2.x, as variables of the repository. Never a channel of 1.x: it would
@@ -225,14 +229,18 @@ def channels(stores, old):
             wrong = sorted(one for one in {own, *theirs} - {"", "none"} if not GROUP.fullmatch(one))
             if own == "none" or wrong:
                 why.append(f"{setting} and {before} need the IDs of groups, and not {', '.join(wrong) or own}. {how}")
-        if theirs <= {"none"}:
-            continue
-        # The setting that uploads 1.x says one more of its tracks.
-        if name == "android":
-            theirs.add(same_channel(old.get("PLAY_TRACK", "")))
-            # Google Play gives a phone the highest version of all tracks that it may have.
-            if own == "production":
-                why.append("android would get 2.x in production, and people in every test of 1.x get that too")
+        # The setting that uploads 1.x says one more of its tracks, whatever the owner has found.
+        uploads = same_channel(old.get("PLAY_TRACK", "")) if name == "android" else ""
+        theirs |= {uploads} - {""}
+        if "none" in theirs and len(theirs) > 1:
+            theirs.remove("none")
+            why.append(
+                f"{before} says `none`, and all the same 1.x is in {', '.join(sorted(theirs))}"
+                + (". PLAY_TRACK uploads it there. Name that track too, or delete PLAY_TRACK" if uploads else "")
+            )
+        # Google Play gives a phone the highest version of all tracks that it may have.
+        if name == "android" and own == "production" and theirs - {"none"}:
+            why.append("android would get 2.x in production, and people in every test of 1.x get that too")
         if own and own in theirs:
             shared.append(name)
     code = lambda url: url.strip().partition("?")[0].rstrip("/").rpartition("/")[2]
@@ -266,6 +274,24 @@ def bad_keys(text):
     if len(set(keys)) < 2:
         return "needs two different keys. Without a spare one, a lost key ends all updates"
     return None
+
+
+def read_keys(text):
+    """As release.rs and the builds take them: with commas between."""
+    lines = (line.partition("#")[0].strip() for line in text.splitlines())
+    return ",".join(line for line in lines if line)
+
+
+def trusted(keys, last, before):
+    """Whom servers believe after this release, for whoever approves it. `before` are the keys of
+    `last`, the newest version that is out."""
+    now, then = ([key for key in re.split("[, ]", text) if key] for text in (keys, before or ""))
+    if not last:
+        return [f"- `{key}`" for key in now] or ["- nobody yet"]
+    return [
+        *(f"- `{key}`" + ("" if key in then else f": **new since {last}**") for key in now),
+        *(f"- `{key}`: **no longer, but in {last}**" for key in then if key not in now),
+    ] or ["- nobody"]
 
 
 # What a run's name begins with if somebody chose only a part of its tests.
@@ -319,15 +345,18 @@ def decide(facts):
         why.append(
             "the owner hasn't read rust/deploy/licenses/source-offer.txt. Its first line says what to do"
         )
-    if not facts["reviewers"]:
-        why.append(
-            f"the environment {ENVIRONMENT} asks nobody. Give it a required reviewer, because "
-            "GitHub makes a missing environment by itself and lets everything pass"
-        )
+    unguarded = [
+        f"the environment {name} asks nobody. Give it a required reviewer, because "
+        "GitHub makes a missing environment by itself and lets everything pass"
+        for name in facts["unguarded"]
+    ]
+    why += unguarded
+    if facts["signed"] and SIGNING in facts["unguarded"]:
+        raise Refused("nothing is signed, not even in a dry run:\n- " + "\n- ".join(unguarded))
     if not facts["keys"]:
-        why.append("the variable AULORA_RELEASE_KEYS is empty, so no server could trust this")
+        why.append(f"rust/deploy/release/{KEYS.name} has no key, so no server could trust this")
     elif wrong := bad_keys(facts["keys"]):
-        why.append(f"AULORA_RELEASE_KEYS {wrong}")
+        why.append(f"rust/deploy/release/{KEYS.name} {wrong}")
     parts = facts["parts"]
     if stable:
         for name, part in parts.items():
@@ -376,6 +405,12 @@ def published(repo, tag):
     return sorted({*versions(r["tag_name"] for r in found if not r["draft"])})
 
 
+def is_guarded(repo, environment):
+    """Whether somebody has to agree before a job gets the secrets of this environment."""
+    rules = gh(f"repos/{repo}/environments/{environment}", {}).get("protection_rules", [])
+    return any(rule["type"] == "required_reviewers" and rule.get("reviewers") for rule in rules)
+
+
 def git(*args):
     done = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
     return done.stdout.strip() if done.returncode == 0 else None
@@ -399,34 +434,34 @@ def plan():
     for name in WORKFLOWS:
         runs = gh(f"repos/{repo}/actions/workflows/{name}/runs?head_sha={commit}&per_page=100", {})
         checks[name] = newest(runs.get("workflow_runs", []))
-    environment = gh(f"repos/{repo}/environments/{ENVIRONMENT}", {})
-    reviewers = [
-        rule for rule in environment.get("protection_rules", [])
-        if rule["type"] == "required_reviewers" and rule.get("reviewers")
-    ]
     tags = git("ls-remote", "--tags", "--refs", "origin")
     if tags is None:
         raise Refused("the tags of the repository can't be read")
     stores = {name: env.get(name, "").strip() for both in STORES.values() for name in both}
     old = {name: env.get(name, "").strip() for name in ("PLAY_TRACK", *(old[1] for old in OLD_STORES.values()))}
     tag = TAG + version
+    keys = read_keys(KEYS.read_text())
+    out_already = published(repo, tag)
     decided, why = decide({
         "version": version,
         "tag": tag,
         "ref": ref,
         "confirmed": confirmed,
         "on_main": git("merge-base", "--is-ancestor", commit, "origin/main") is not None,
-        "published": published(repo, tag),
+        "published": out_already,
         "strays": strays(re.findall(r"refs/tags/(\S+)", tags)),
         "stores": stores,
         "old_stores": old,
         "notes": (ROOT / f"docs/release-notes-{tag}.md").is_file(),
         "checks": checks,
         "offer": offered(OFFER.read_text()),
-        "reviewers": reviewers,
-        "keys": env.get("AULORA_RELEASE_KEYS", "").strip(),
+        "unguarded": [name for name in (ENVIRONMENT, SIGNING) if not is_guarded(repo, name)],
+        "signed": env.get("SIGNED") == "true",
+        "keys": keys,
         "parts": read_parts(),
     })
+    # Every later job takes them from here, so that all of them have the same.
+    decided["keys"] = keys
     # From the commit, so that a second run writes the same files.
     decided["date"] = git("show", "-s", "--format=%cd", "--date=format-local:%Y-%m-%dT%H:%M:%SZ", commit)
     with open(env["GITHUB_OUTPUT"], "a") as out:
@@ -443,6 +478,10 @@ def plan():
         if why:
             out.write("It couldn't be published yet:\n\n")
             out.writelines(f"- {reason}\n" for reason in why)
+        last = max(out_already, key=lambda one: parse(one.removeprefix(TAG)), default=None)
+        before = last and git("show", f"{last}:rust/deploy/release/{KEYS.name}")
+        out.write("\n## Whose updates servers believe\n\n")
+        out.writelines(f"{line}\n" for line in trusted(keys, last, read_keys(before or "")))
         # Whoever approves this has to see whom it reaches.
         out.write("\n## Where phones get it\n\n")
         out.writelines(f"- `{name}`: {value or 'empty'}\n" for name, value in {**stores, **old}.items())
@@ -970,7 +1009,7 @@ def sign(file, key):
 def verify(file, keys):
     """Whether one of the keys that are built into every program signed exactly these bytes."""
     if wrong := bad_keys(keys):
-        raise Refused(f"AULORA_RELEASE_KEYS {wrong}")
+        raise Refused(f"rust/deploy/release/{KEYS.name} {wrong}")
     file = pathlib.Path(file)
     try:
         signature = base64.b64decode(pathlib.Path(f"{file}.sig").read_text().strip(), validate=True)
@@ -982,7 +1021,7 @@ def verify(file, keys):
                 key=PUBLIC_FORM + base64.b64decode(key), data=data, signature=signature) is not None
         for key in re.split("[, ]", keys) if key
     ):
-        raise Refused(f"{file.name} isn't signed with one of the keys in AULORA_RELEASE_KEYS")
+        raise Refused(f"{file.name} isn't signed with one of the keys in rust/deploy/release/{KEYS.name}")
 
 
 def same(approved, public):

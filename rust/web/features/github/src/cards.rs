@@ -8,7 +8,7 @@ use aulora_api::{
 };
 use aulora_client_connections::card::{Ask, Cards, Own, Shown, about, name, question};
 use aulora_web_chat::{Linked, shared};
-use aulora_web_client::Link;
+use aulora_web_client::{Link, page_of};
 use aulora_web_connections::{links, page_owner};
 use aulora_web_identity::{act, run};
 use aulora_web_shell::{Route, Shell};
@@ -160,15 +160,15 @@ fn shown(shared: &Shared, by_author: bool, connected: bool) -> AnyView {
     let title = shared.title.clone();
     let link = match to {
         Some(to) => view! { <a href=to.to_string()>{title}</a> }.into_any(),
-        None => {
-            let url = shared.url.clone();
-            view! {
+        None => match page_of(shared.url.clone()) {
+            Some(url) => view! {
                 <a href=url target="_blank" rel="noreferrer">
                     {title}
                 </a>
             }
-            .into_any()
-        }
+            .into_any(),
+            None => title.into_any(),
+        },
     };
     let who = (!by_author).then_some(" · Only you see this, with your account");
     view! {

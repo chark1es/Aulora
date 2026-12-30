@@ -49,10 +49,10 @@ impl Backend for Behind {
 
     fn store(&self, number: u64, work: Work, cx: &mut App) {
         self.update(cx, |people, _| {
-            let refused = people.refused.clone();
+            let risks = people.risks.clone();
             let work = move |store: &mut Store| {
                 work(store);
-                super::note_refused(&refused, number, store);
+                super::note_risks(&risks, number, store);
             };
             people.desk.store(number, work, |()| {});
         });

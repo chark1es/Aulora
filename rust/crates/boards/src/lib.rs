@@ -15,6 +15,7 @@ mod mail;
 mod open;
 mod search;
 mod settings;
+mod strays;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -38,7 +39,7 @@ pub use aulora_conversation::{Added, Asker, Changer, Going, Now, Picked};
 
 pub use self::{
     boards::Boards,
-    cabinet::{Back, Cabinet, Job, has_unsaved},
+    cabinet::{Back, Cabinet, Job, OWN_SLOTS, has_unsaved},
     card::{FileInfo, NewComment, Sheet},
     carrier::{Carrier, Step},
     forms::{Form, FormState},
@@ -46,6 +47,7 @@ pub use self::{
     open::{Key, NewCard, Open, Row},
     search::Search,
     settings::{COLORS, Setting},
+    strays::{Stray, StrayKey},
     uploads::Read,
     words::{github_name, meanwhile, refusal},
 };

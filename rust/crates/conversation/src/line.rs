@@ -68,6 +68,8 @@ pub struct Line {
     loading: Option<(Page, u64)>,
     /// Events since the question whose answer will replace everything.
     pending: Option<Vec<Message>>,
+    /// That question. The answers to the ones before it are for nobody any more.
+    awaited: Option<u64>,
     /// Up to where the reader had read when they came. The line of the unread messages
     /// stays there while they read on.
     pub(crate) mark: Option<i64>,
@@ -145,24 +147,38 @@ impl Line {
                 .is_some_and(|(first, mark)| mark > 0 && first.seq > mark + 1)
     }
 
-    /// Call before asking for what [`Line::show`] gets. The answer can be older than an
+    /// Call with the question for what [`Line::show`] gets. The answer can be older than an
     /// event that comes first, and even a deletion would be lost.
-    pub(crate) fn expect(&mut self) {
-        self.pending.get_or_insert_default();
+    pub(crate) fn expect(&mut self, ask: u64) {
+        self.awaited = Some(ask);
+        self.pending = Some(vec![]);
     }
 
-    /// The answer after [`Line::expect`] didn't come.
+    /// The question whose answer will replace everything.
+    pub(crate) fn awaited(&self) -> Option<u64> {
+        self.awaited
+    }
+
+    /// The answer after [`Line::expect`] didn't come, or isn't needed.
     pub(crate) fn gave_up(&mut self) {
+        self.awaited = None;
         self.pending = None;
     }
 
+    /// Nothing is known any more, not even that there is nothing. The rows have to be gone.
+    pub(crate) fn forget(&mut self) {
+        self.loaded = false;
+        self.mark = None;
+    }
+
     /// Takes the place of everything. Messages that were here already and are the same keep
-    /// their rows.
+    /// their rows. Whatever was asked for before is older than this.
     pub(crate) fn show(&mut self, window: Window, reader: &Id) -> Vec<Change> {
         let thread = self.thread.clone();
         let old = std::mem::replace(&mut self.track, Track::new(thread, window));
         // A page that is on its way belongs to the old list.
         self.loading = None;
+        self.awaited = None;
         self.loaded = true;
         for message in self.pending.take().into_iter().flatten() {
             self.track.receive(&message);

@@ -384,9 +384,9 @@ fn main() {
     // Held until the app ends.
     let mut _instance = None;
     let mut saves = true;
-    if !cfg!(target_os = "macos")
-        && let Some(dir) = run_dir()
-    {
+    // A Mac brings the running app to the front by itself. But anybody can start the program
+    // directly, and two would each write their own list of who is signed in.
+    if let Some(dir) = run_dir() {
         _instance = take_place(&dir, link.as_deref(), handing);
         if matches!(_instance, Some(instance::Start::HandedOver)) {
             return;
@@ -544,6 +544,8 @@ mod tests {
                     folders.push(path);
                 } else if path.extension().is_some_and(|it| it == "rs") {
                     let text = std::fs::read_to_string(path).unwrap();
+                    // A quote within a text neither begins nor ends one.
+                    let text = text.replace("\\\"", "");
                     let words = text.split('"').filter(|word| word.starts_with("--"));
                     let is_flag = |word: &&str| {
                         word[2..]

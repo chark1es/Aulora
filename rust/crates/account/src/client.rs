@@ -1,6 +1,6 @@
 //! Everyone who is signed in on this device, and someone who is adding a workspace.
 
-use std::ops::Range;
+use std::{collections::BTreeMap, ops::Range};
 
 use aulora_api::{
     Call, Code, Command, Failure, Id, Query, SessionOver,
@@ -13,12 +13,15 @@ use aulora_api_client::{
 };
 
 use crate::{
-    Account, Act, Ask, Asked, Bytes, Chance, Do, Enter, Event, Gone, Kept, Lapse, Now, Refusal,
-    Remembered, Saved, Tickets, Timer, Told, Unopened,
+    Account, Act, Ask, Asked, Bytes, Chance, Departed, Do, Enter, Event, Gone, Kept, Lapse, Now,
+    Once, Refusal, Remembered, Saved, Tickets, Timer, Told, Unopened,
     account::{Work, query, query_by_name},
     enter::Outcome,
+    once::Makes,
 };
 
+/// How long until the next try to delete a sign-in, in milliseconds.
+const LEAVE_AGAIN: u64 = 2_000;
 const NO_INVITE: &str = "Enter the invite as you got it.";
 const UNANSWERED: &str = "The server didn’t answer. Try again.";
 
@@ -43,6 +46,12 @@ pub struct Accounts {
     hears: bool,
     /// The way back from the browser, if it came before they were.
     arrived: Option<(String, i64)>,
+    /// Which sessions each [`Do::Keep`] on its way leaves behind, by its ticket.
+    leaving: BTreeMap<u64, Vec<Id>>,
+    /// Those whose sign-in is neither deleted nor written down as left. The next start would sign
+    /// them in again.
+    unsettled: Vec<Id>,
+    makes: Makes,
     told: Vec<Told>,
 }
 
@@ -61,6 +70,9 @@ impl Accounts {
             visible: false,
             hears: false,
             arrived: None,
+            leaving: BTreeMap::new(),
+            unsettled: vec![],
+            makes: Makes::default(),
             told: vec![],
         };
         (this, vec![Do::Recall])
@@ -172,14 +184,16 @@ impl Accounts {
     fn pass_on(&mut self) {
         for account in &mut self.accounts {
             let number = account.number;
-            let news = account.news.drain(..);
-            self.told
-                .extend(news.map(|news| Told::News { number, news }));
+            for news in account.news.drain(..) {
+                self.makes.hear(number, &news);
+                self.told.push(Told::News { number, news });
+            }
         }
     }
 
     /// After an account is gone from the list. Its sign-in doesn't stay, here or on disk.
     fn left(&mut self, gone: &Account, why: Gone) -> Do {
+        self.makes.forget(gone.number);
         self.told.push(Told::Left {
             number: gone.number,
             name: gone.name().to_owned(),
@@ -191,6 +205,7 @@ impl Accounts {
     /// After an account has lost its session, and stays.
     fn lapsed(&mut self, at: usize, why: Lapse) -> Do {
         let account = &self.accounts[at];
+        self.makes.lose(account.number);
         self.told.push(Told::Lapsed {
             number: account.number,
             name: account.name().to_owned(),
@@ -231,10 +246,17 @@ impl Accounts {
         self.keep_without(vec![], then)
     }
 
-    fn keep_without(&mut self, gone: Vec<Id>, then: Asked) -> Do {
+    fn keep_without(&mut self, mut gone: Vec<Id>, then: Asked) -> Do {
         let accounts = self.accounts.iter().map(|a| a.kept.clone()).collect();
+        let more = self.unsettled.iter().filter(|own| !gone.contains(own));
+        let more: Vec<Id> = more.cloned().collect();
+        gone.extend(more);
+        let ticket = self.tickets.ask(then);
+        if !gone.is_empty() {
+            self.leaving.insert(ticket, gone.clone());
+        }
         Do::Keep {
-            ticket: self.tickets.ask(then),
+            ticket,
             saved: Saved {
                 accounts,
                 visit: self.visit.clone(),
@@ -255,7 +277,10 @@ impl Accounts {
     pub fn handle(&mut self, event: Event, now: Now) -> Vec<Do> {
         match event {
             Event::Recalled(saved) => self.recalled(saved, now),
-            Event::Saved { ticket, kept } => match self.tickets.waiting.remove(&ticket) {
+            Event::Saved { ticket, kept, gone } if self.leaving.contains_key(&ticket) => {
+                self.has_left(ticket, kept, gone, now)
+            }
+            Event::Saved { ticket, kept, .. } => match self.tickets.waiting.remove(&ticket) {
                 // Without the file it still works, unless the system ends the app meanwhile.
                 Some(Asked::Browse(page)) => {
                     let enter = self.enter.as_ref();
@@ -265,13 +290,7 @@ impl Accounts {
                 Some(Asked::Mark) => vec![],
                 _ => {
                     if !kept {
-                        let is_empty = self.accounts.is_empty();
-                        let told = if is_empty {
-                            Told::Undeleted
-                        } else {
-                            Told::Unsaved
-                        };
-                        self.told.push(told);
+                        self.told.push(Told::Unsaved);
                     }
                     vec![]
                 }
@@ -329,7 +348,40 @@ impl Accounts {
                 |account| account.number == number,
                 |account, tickets| account.recount(tickets),
             ),
+            // Whoever is here has heard already whether their own sign-in is kept.
+            Event::Woke(Timer::Leave) if self.is_leaving() => vec![self.keep(Asked::Mark)],
+            Event::Woke(Timer::Leave) => vec![],
         }
+    }
+
+    /// Whether the next start could still sign somebody in who has left. The app tries again by
+    /// itself, so wait for it before the end.
+    pub fn is_leaving(&self) -> bool {
+        !self.unsettled.is_empty()
+    }
+
+    /// What came of leaving some sessions out of the saved ones.
+    fn has_left(&mut self, ticket: u64, kept: bool, how: Departed, now: Now) -> Vec<Do> {
+        let gone = self.leaving.remove(&ticket).unwrap_or_default();
+        let is_new = gone.iter().any(|own| !self.unsettled.contains(own));
+        self.unsettled.retain(|own| !gone.contains(own));
+        let mut out = vec![];
+        if how == Departed::Unsure {
+            self.unsettled.extend(gone);
+            let timer = Timer::Leave;
+            out.push(Do::Wake {
+                timer,
+                after: LEAVE_AGAIN,
+            });
+        }
+        if how != Departed::Gone && is_new {
+            let noted = how == Departed::Noted;
+            self.told.push(Told::Undeleted { noted });
+        }
+        // And what it means for everybody else.
+        let gone = Departed::Gone;
+        out.extend(self.handle(Event::Saved { ticket, kept, gone }, now));
+        out
     }
 
     /// Tries again to open the saved sign-ins.
@@ -904,8 +956,10 @@ impl Accounts {
     /// Changes something, under an operation of its own. It is sent again until there is an
     /// answer, which is [`News::Done`] or [`News::Failed`] with this ID. After
     /// [`DeleteAccount`], [`Told::Left`] says what became of the account. It is lost if the
-    /// app ends. For what has to survive that, see [`Accounts::transmit`]. Nothing without
-    /// the account, or if the system has no chance to give.
+    /// app ends. For what has to survive that, see [`Accounts::once`] and
+    /// [`Accounts::transmit`]. If it makes something new, and nobody knows what became of the
+    /// same one a moment ago, this is that one again. Nothing without the account, or if the
+    /// system has no chance to give.
     ///
     /// [`News::Done`]: aulora_api_client::News::Done
     /// [`News::Failed`]: aulora_api_client::News::Failed
@@ -940,7 +994,14 @@ impl Accounts {
         now: Now,
     ) -> Option<(Id, Vec<Do>)> {
         self.signed_in_as(number)?;
-        let op = self.new_id()?;
+        let op = match self.makes.again(number, name, &args, now.ticks) {
+            Some(op) => op,
+            None => {
+                let op = self.new_id()?;
+                self.makes.left(number, &op, name, &args, now.ticks);
+                op
+            }
+        };
         let own = op.clone();
         // Whoever sends it. An account that is deleted must not leave anything behind.
         let mut out = if name == DeleteAccount::NAME {
@@ -956,6 +1017,29 @@ impl Accounts {
             }
         }));
         Some((op, out))
+    }
+
+    /// A command for [`Accounts::run`]. Write it down first. Nothing without the account, or if
+    /// the system has no chance to give.
+    pub fn once<C: Command>(&self, number: u64, command: &C, now: Now) -> Option<Once> {
+        // It is sent by its name later, and nobody hears of its size then.
+        const { assert!(!C::LARGE) };
+        let account = self.signed_in_as(number)?;
+        Some(Once {
+            op: self.new_id()?,
+            at: account.server_time(now.ticks).unwrap_or(now.unix),
+            name: C::NAME.to_owned(),
+            args: serde_json::to_value(command).ok()?,
+        })
+    }
+
+    /// Sends a command that the app has written down, as [`Accounts::change`] does, but under its
+    /// own ID. [`is_unclear`](crate::is_unclear) says whether to run the same one again after a
+    /// failure. Not while it has no answer yet. Nothing without the account.
+    pub fn run(&mut self, number: u64, once: &Once, now: Now) -> Option<Vec<Do>> {
+        self.signed_in_as(number)?;
+        let Once { op, name, args, .. } = once.clone();
+        Some(self.live(number, now, |live, now| live.command(op, &name, args, now)))
     }
 
     /// Before the command, in case the app ends now.

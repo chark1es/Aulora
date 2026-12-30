@@ -18,7 +18,7 @@ use aulora_api::{
     identity::RecoverFactor,
     people::{GetNote, GetProfile, Status, WriteNote},
 };
-use aulora_client_settings::terms::TIMEOUTS;
+use aulora_client_settings::{terms::TIMEOUTS, words};
 use aulora_web_identity::{act, moment, run};
 use aulora_web_shell::{Feature, Place, Route, Shell, View};
 use aulora_web_ui::{Confirm, For, Show, TextArea, TextField, Toggle};
@@ -544,7 +544,10 @@ fn person(shell: Shell, id: Id) -> AnyView {
             <Confirm
                 open=removing
                 title="Remove this person?"
-                text="They lose access at once, and can come back with an invite."
+                text=format!(
+                    "They lose access at once, and can come back with a new invite. {}",
+                    words::THEIRS_STOPS,
+                )
                 action="Remove"
                 on_yes=Callback::new(move |()| {
                     run(shell, Kick { user: user() }, move |()| away());

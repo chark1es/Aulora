@@ -65,6 +65,9 @@ pub(crate) struct Rough {
     pub calendar: Id,
     /// Which event it changes, and the version that the person saw.
     pub of: Option<(String, String)>,
+    /// The version of its series, if it was changed on its own.
+    #[serde(default)]
+    pub series_version: Option<String>,
     /// Others are invited.
     pub guests: bool,
     pub notify: bool,
@@ -99,6 +102,7 @@ impl Writing {
             form,
             calendar,
             of: None,
+            series_version: None,
             guests: false,
             notify: false,
             reaches: vec![],
@@ -112,6 +116,7 @@ impl Writing {
             form,
             calendar: event.calendar.clone(),
             of: Some((event.event.clone(), event.version.clone())),
+            series_version: event.series_version.clone(),
             guests: invite::has_guests(event),
             // Nobody gets a mail before somebody says so.
             notify: false,
@@ -168,6 +173,7 @@ impl Writing {
                 calendar,
                 event,
                 version,
+                series_version: self.rough.series_version.clone(),
                 draft,
                 notify: self.rough.notify,
                 reach: self.rough.reach,

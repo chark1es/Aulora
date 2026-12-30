@@ -1,6 +1,6 @@
 //! The server's encryption keys, from the version registry in Postgres.
 use crate::{
-    Inner, Outbound, Request, Settings, State,
+    Env, Inner, Outbound, Request, Settings, State,
     waiting::{FIRST, longer},
 };
 use anyhow::{Context, anyhow, bail};
@@ -49,6 +49,42 @@ pub(crate) async fn rotate_now(pool: &PgPool, settings: &Settings) -> anyhow::Re
         .await
         .context("nothing was changed")?;
     Ok(providers.current_version().to_owned())
+}
+
+/// Whether an exported key opens this version, with nothing of the settings of now. `text` has the
+/// form of `AULORA_RETIRED_KEYS` with this version alone. The proof stays in the registry also
+/// after the version was removed.
+pub(crate) async fn proves(
+    pool: &PgPool,
+    settings: &Settings,
+    version: &str,
+    text: &str,
+) -> anyhow::Result<()> {
+    let mut given: BTreeMap<String, BTreeMap<String, String>> =
+        serde_json::from_str(text).context("that isn't an exported key")?;
+    let entry = given.remove(version);
+    let entry = entry.filter(|_| given.is_empty());
+    let entry =
+        entry.with_context(|| format!("that isn't the export of version {version} alone"))?;
+    let alone = Settings {
+        env: Env::new(entry).with("AULORA_ENCRYPTION_KEY_VERSION", version),
+        ..settings.clone()
+    };
+    let row = sqlx::query_as::<_, Row>(
+        "SELECT version, provider, kek_id, status, key_check FROM encryption_keys
+         WHERE version = $1",
+    )
+    .bind(version)
+    .fetch_optional(pool)
+    .await?;
+    let row = row.with_context(|| format!("this server knows no key version {version}"))?;
+    let record = record(row).map_err(|e| anyhow!(e))?;
+    let ring = Keyring::load(&providers(&alone)?, &[record]).await;
+    match ring.readiness().pop().map(|key| key.state) {
+        Some(KeyState::Ready) => Ok(()),
+        Some(KeyState::Blocked(e)) => bail!("it doesn't open version {version}: {e}"),
+        _ => bail!("nothing here proves that it is the key of version {version}"),
+    }
 }
 
 /// Loads every registered key. The first start registers the configured one.
@@ -345,6 +381,20 @@ impl PgRegistry {
 
 type Row = (String, String, String, String, Option<String>);
 
+fn record((version, provider, kek_id, status, check): Row) -> Result<VersionRecord, StoreError> {
+    Ok(VersionRecord {
+        version,
+        provider: ProviderKind::parse(&provider).ok_or("unknown key provider")?,
+        kek_id,
+        status: match status.as_str() {
+            "pending" => Status::Pending,
+            "active" => Status::Active,
+            _ => Status::Retired,
+        },
+        check,
+    })
+}
+
 impl Registry for PgRegistry {
     async fn list(&self) -> Result<Vec<VersionRecord>, StoreError> {
         let rows = sqlx::query_as::<_, Row>(
@@ -353,21 +403,7 @@ impl Registry for PgRegistry {
         )
         .fetch_all(&self.0)
         .await?;
-        rows.into_iter()
-            .map(|(version, provider, kek_id, status, check)| {
-                Ok(VersionRecord {
-                    version,
-                    provider: ProviderKind::parse(&provider).ok_or("unknown key provider")?,
-                    kek_id,
-                    status: match status.as_str() {
-                        "pending" => Status::Pending,
-                        "active" => Status::Active,
-                        _ => Status::Retired,
-                    },
-                    check,
-                })
-            })
-            .collect()
+        rows.into_iter().map(record).collect()
     }
 
     async fn prepare(&self, new: &NewVersion) -> Result<bool, StoreError> {
@@ -470,6 +506,39 @@ mod tests {
             }
             self.key.unwrap_root()
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_exported_key_has_to_open_its_version_by_itself() {
+        let Some(server) = support::server(vec![]).await else {
+            return;
+        };
+        let (pool, settings) = (server.state.pool(), server.state.settings());
+        let active = server.state.keys().active_version().unwrap();
+        let proves = async |text: String| proves(pool, settings, &active, &text).await;
+        let export = |version: &str, key: &str, more: &str| {
+            format!(
+                r#"{{"{version}":{{"AULORA_EKM_PROVIDER":"local","AULORA_ENCRYPTION_KEY":"{key}"{more}}}}}"#
+            )
+        };
+        let good = export(&active, support::KEY, "");
+        proves(good.clone()).await.unwrap();
+        // A sound key, only not this one. It would open none of the backups.
+        let other = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+        let wrong = proves(export(&active, other, "")).await.unwrap_err();
+        assert!(wrong.to_string().contains("doesn't open"), "{wrong}");
+        for bad in [
+            "{}".to_owned(),
+            "not JSON".to_owned(),
+            // The settings of now have the key, and those of a new machine won't.
+            format!(r#"{{"{active}":{{}}}}"#),
+            export("unknown", support::KEY, ""),
+            export(&active, support::KEY, r#","VAULT_ADDR":7"#),
+            good.replacen('{', r#"{"other":{},"#, 1),
+        ] {
+            assert!(proves(bad.clone()).await.is_err(), "{bad}");
+        }
+        server.close().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

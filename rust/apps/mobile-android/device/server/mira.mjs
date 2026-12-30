@@ -268,6 +268,7 @@ async function speaker() {
 }
 
 let seat = null;
+let shares = 0;
 async function films(isPainted) {
   await page.evaluate(shows, isPainted);
   await run("calls.set_media", { ...seat, camera: true });
@@ -350,7 +351,8 @@ const does = {
     await page.bringToFront();
     const shared = await page.evaluate(presents);
     await colors.bringToFront();
-    await run("calls.set_media", { ...seat, sharing: true });
+    shares += 1;
+    await run("calls.share", { ...seat, share: `mira-${shares}`, on: true });
     return shared;
   },
   async leave() {

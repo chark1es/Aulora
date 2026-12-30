@@ -36,9 +36,9 @@ use crate::{
 };
 
 const DRAFT: &str = "meeting";
+const NEWER: &str = "The meeting is saved. What you changed since then isn’t yet.";
 const UNREAD: &str =
     "Aulora doesn’t know yet whether you have begun a meeting here. Try again in a moment.";
-const NEWER: &str = "The meeting is saved. What you changed since then isn’t yet.";
 
 /// The form as the device keeps it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -46,7 +46,8 @@ struct Rough {
     form: Form,
     /// The day, the start, the length and how early people can join, as they were typed.
     typed: [String; 4],
-    /// The meeting that it changes.
+    /// The meeting that it changes. `aulora-connections` writes it here for a new one that was made
+    /// while somebody went on typing.
     of: Option<Id>,
 }
 
@@ -1010,6 +1011,8 @@ impl MeetingsView {
                 "plan.sent",
                 if services.is_online() {
                     "Saving…"
+                } else if is_new {
+                    "You’re offline. The meeting is planned once you’re connected."
                 } else {
                     "You’re offline. It isn’t saved yet. Leave Aulora open until you’re connected."
                 },
@@ -1076,7 +1079,7 @@ fn send(
         };
         model.update(cx, |model, cx| {
             model.drive(cx, |services, accounts, now| {
-                let (op, step) = services.replan(accounts, &update, DRAFT, now);
+                let (op, step) = services.replan(accounts, &update, now);
                 sent = op;
                 step
             });
@@ -1085,7 +1088,7 @@ fn send(
         let create = form.create(now, offset)?;
         model.update(cx, |model, cx| {
             model.drive(cx, |services, accounts, now| {
-                let (op, step) = services.plan(accounts, &create, DRAFT, now);
+                let (op, step) = services.plan(accounts, &create, now);
                 sent = op;
                 step
             });
@@ -1297,6 +1300,11 @@ mod tests {
         assert!(rough.settle().unwrap_err().contains("14:30"));
         let text = serde_json::to_string(&rough).unwrap();
         assert_eq!(serde_json::from_str::<Rough>(&text).unwrap(), rough);
+        // The services write this into it, once a new one is there that somebody went on with.
+        let mut text: serde_json::Value = serde_json::from_str(&text).unwrap();
+        text["of"] = "m1".into();
+        let rough: Rough = serde_json::from_value(text).unwrap();
+        assert_eq!(rough.of, Id::new("m1"));
     }
 
     #[test]

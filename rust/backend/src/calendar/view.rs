@@ -162,7 +162,9 @@ const RULES: &str = "SELECT w.place, e.calendar_id, e.external_id, e.details,
      FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS w (calendar, event, place)
      JOIN calendar_events e ON e.calendar_id = w.calendar AND e.external_id = w.event
      ORDER BY w.place";
-const SHOWN: &str = "SELECT w.place, e.series_id, e.version, e.details
+const SHOWN: &str = "SELECT w.place, e.series_id, e.version, e.details,
+        (SELECT s.version FROM calendar_events s
+         WHERE s.calendar_id = e.calendar_id AND s.external_id = e.series_id)
      FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS w (calendar, event, place)
      JOIN calendar_events e ON e.calendar_id = w.calendar AND e.external_id = w.event";
 
@@ -178,7 +180,7 @@ type ShownCalendar = (
     Option<i64>,
 );
 type RuleRow = (i64, String, String, String, Vec<i64>);
-type ShownRow = (i64, Option<String>, String, String);
+type ShownRow = (i64, Option<String>, String, String, Option<String>);
 
 impl Shown {
     fn event(
@@ -211,6 +213,7 @@ impl Shown {
             url: stored.url,
             guests: stored.guests,
             version,
+            series_version: None,
             meeting: stored.meeting,
             incomplete,
         }
@@ -240,6 +243,7 @@ impl Shown {
             invited: false,
             busy: true,
             version: String::new(),
+            series_version: None,
             meeting: None,
             incomplete: false,
         }
@@ -457,7 +461,7 @@ impl Answer for Events {
             .await?;
         let events = aside(move || {
             let starts: Vec<(usize, Vec<i64>)> = starts.into_iter().collect();
-            for (place, series, version, details) in rows {
+            for (place, series, version, details, whole) in rows {
                 let Some((number, starts)) = starts.get(index(place)) else {
                     continue;
                 };
@@ -467,7 +471,8 @@ impl Answer for Events {
                 };
                 let stored = opened(&state, &one.calendar, &one.event, &details)?;
                 let incomplete = unknown.contains(number);
-                let event = shown.event(&one.event, series, version, stored, incomplete);
+                let mut event = shown.event(&one.event, series, version, stored, incomplete);
+                event.series_version = whole;
                 if one.kind == Kind::Series {
                     events.extend(each_time(event, &shown.zone, starts));
                 } else {

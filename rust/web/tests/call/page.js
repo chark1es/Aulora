@@ -37,6 +37,36 @@ window.Audio = class extends window.Audio {
   }
 };
 
+// To let somebody hear later what the server says, as on a slow line.
+const lines = [];
+window.WebSocket = class extends window.WebSocket {
+  #hear = null;
+  #kept = null;
+
+  constructor(url, ...more) {
+    super(url, ...more);
+    const token = new URL(url, location.href).searchParams.get("access_token") ?? "";
+    const claims = token.split(".")[1]?.replaceAll("-", "+").replaceAll("_", "/");
+    this.who = claims ? JSON.parse(atob(claims)).sub : "";
+    super.onmessage = (event) => (this.#kept ? this.#kept.push(event) : this.#hear?.(event));
+    lines.push(this);
+  }
+
+  get onmessage() {
+    return this.#hear;
+  }
+
+  set onmessage(hear) {
+    this.#hear = hear;
+  }
+
+  hold(on) {
+    const kept = this.#kept ?? [];
+    this.#kept = on ? kept : null;
+    if (!on) for (const event of kept) this.#hear?.(event);
+  }
+};
+
 // The engine only says that a room can't be covered. Its thread says why.
 const said = [];
 window.Worker = class extends window.Worker {
@@ -150,7 +180,7 @@ class Person {
     this.identity = identity;
     this.name = name;
     this.log = [];
-    this.now = { state: "", people: {}, tracks: {}, mine: {}, speaking: {}, sound: "plays" };
+    this.now = { state: "", people: {}, tracks: {}, mine: {}, speaking: {}, sound: "plays", voice: false };
     this.grants = 0;
     this.pictures = new Map();
     this.made = new Map();
@@ -220,6 +250,12 @@ class Person {
   shaped(is) {
     this.note("shaped", is);
     this.now.shaped = is;
+  }
+
+  /** Our voice goes into the call, so a transcript may have it. */
+  voice(goes) {
+    this.note("voice", goes);
+    this.now.voice = goes;
   }
 
   sound(sound) {
@@ -992,6 +1028,11 @@ const trial = {
     mute = broken === "mute";
     const file = broken === true ? "/missing.js" : "/voice.js";
     document.querySelector("meta[name=voice]").content = file;
+  },
+
+  /** Nothing that the server says to this person arrives until they aren't held any more. */
+  async holds(name, on) {
+    for (const line of lines) if (line.who === find(name).identity) line.hold(on);
   },
 
   /** Leaves while a microphone is still being opened. */

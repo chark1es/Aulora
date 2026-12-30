@@ -20,6 +20,7 @@ use aulora_client_files::{
 
 use crate::{
     Fresh, Now, Rescued, Say,
+    back::Gone,
     file::{EDITS_SLOT, PERHAPS_LOST, STILL_READING, UNREADABLE, UNSENT, recalled},
     hub::{Asked, Hub, NO_CHANCE, is_gone, later},
     keeper::Slot,
@@ -823,6 +824,22 @@ impl Docs {
         doc.fresh = Fresh::Gone(why.to_owned());
         hub.say(Say::Doc(id.clone()));
         self.sweep(id);
+    }
+
+    /// Those that are gone, and that a view still shows.
+    pub fn missed(&self) -> impl Iterator<Item = Gone> {
+        let missed = |doc: &&Doc| doc.views > 0 && doc.fresh.is_gone();
+        let all = self.open.values().filter(missed);
+        all.map(|doc| Gone::Doc(doc.id.clone()))
+    }
+
+    /// Access is back.
+    pub fn back(&mut self, hub: &mut Hub, id: &Id) {
+        if let Some(doc) = self.open.get_mut(id).filter(|doc| doc.fresh.is_gone()) {
+            (doc.fresh, doc.looking, doc.problem) = (Fresh::Loading, false, None);
+            doc.look(hub);
+            hub.say(Say::Doc(id.clone()));
+        }
     }
 
     pub fn all_gone(&mut self, hub: &mut Hub, why: &str) {

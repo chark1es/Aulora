@@ -39,6 +39,8 @@ pub(crate) struct Token {
     /// The service's ID of the account.
     pub account: String,
     service: Service,
+    /// The grant that it came from, as stored. A refusal of this token says nothing about another.
+    sealed: String,
 }
 
 /// Why there is no token or no answer.
@@ -198,6 +200,9 @@ async fn held(state: &State, whose: Whose<'_>) -> Result<Held, Trouble> {
 /// why there is none. `rejected` is one that the service has just refused, so
 /// the same one doesn't come back.
 ///
+/// It refreshes once at most. Whatever the service gives then is all that there is, and asking
+/// again would only go round.
+///
 /// It asks the network, so never call it in a transaction.
 pub(crate) async fn token(
     state: &State,
@@ -206,6 +211,7 @@ pub(crate) async fn token(
     rejected: Option<&str>,
 ) -> Result<Token, Trouble> {
     let until = tokio::time::Instant::now() + PATIENCE;
+    let mut renewed = false;
     loop {
         let now = state.now();
         let held = held(state, whose).await?;
@@ -235,14 +241,20 @@ pub(crate) async fn token(
             return Err(Trouble::Resting(until - now));
         }
         let tokens: Tokens = open(state, GRANT, held.id.as_str(), &held.sealed)?;
-        let fresh = held.expires_at.is_none_or(|at| at > now + MARGIN_MS);
+        // One that was just refreshed may be short-lived. It still works now.
+        let margin = if renewed { 0 } else { MARGIN_MS };
+        let fresh = held.expires_at.is_none_or(|at| at > now + margin);
         if fresh && rejected != Some(tokens.access.as_str()) {
             return Ok(Token {
                 value: tokens.access,
                 connection: held.id,
                 account: held.account,
                 service: held.service,
+                sealed: held.sealed,
             });
+        }
+        if renewed || tokio::time::Instant::now() >= until {
+            return Err(Trouble::Unavailable);
         }
         let Some(refresh) = tokens.refresh else {
             lose(state, &held.id, &held.sealed).await?;
@@ -255,10 +267,8 @@ pub(crate) async fn token(
             tokio::spawn(work)
                 .await
                 .map_err(|_| Error::Internal(anyhow::anyhow!("a token refresh panicked")))??;
+            renewed = true;
             continue;
-        }
-        if tokio::time::Instant::now() >= until {
-            return Err(Trouble::Unavailable);
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -338,9 +348,9 @@ async fn renew(
     Ok(())
 }
 
-/// Notes that a grant is gone, unless another one has replaced it. From then on
-/// nothing uses it, and the person is asked to connect again.
-async fn lose(state: &State, id: &Id, sealed: &str) -> Result<()> {
+/// Notes that a grant is gone, unless another one has replaced it, and says whether it did. From
+/// then on nothing uses it, and the person is asked to connect again.
+async fn lose(state: &State, id: &Id, sealed: &str) -> Result<bool> {
     let mut ctx = Ctx::begin(state, None).await?;
     let now = ctx.now;
     let row = sqlx::query_as::<_, (String, String)>(
@@ -354,13 +364,14 @@ async fn lose(state: &State, id: &Id, sealed: &str) -> Result<()> {
     .fetch_optional(ctx.db())
     .await?;
     let Some((user, service)) = row else {
-        return Ok(());
+        return Ok(false);
     };
     let (user, service) = (stored_id(user)?, provider::service(&service)?);
     forget(&mut ctx, service, id).await?;
     changed(&mut ctx, &user, service);
     seams::connection_lost(&mut ctx, &user, id).await?;
-    ctx.commit().await
+    ctx.commit().await?;
+    Ok(true)
 }
 
 /// Whether this person still has to connect again, and can. A notice about it asks
@@ -422,12 +433,14 @@ pub(crate) async fn call(
         let (reply, headers) = sent.map_err(|_| Trouble::Unanswered)?;
         if reply.status == 401 {
             if rejected.is_some() {
-                // Even a new token doesn't work.
-                let held = held(state, whose).await?;
-                if held.id == token.connection {
-                    lose(state, &held.id, &held.sealed).await?;
-                }
-                return Err(Trouble::Lost);
+                // Even a new token doesn't work. The person can have connected again since it
+                // left, and nobody has refused that grant.
+                let is_lost = lose(state, &token.connection, &token.sealed).await?;
+                return Err(if is_lost {
+                    Trouble::Lost
+                } else {
+                    Trouble::Unavailable
+                });
             }
             rejected = Some(token.value);
             continue;

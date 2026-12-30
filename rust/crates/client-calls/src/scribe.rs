@@ -158,7 +158,8 @@ pub const END: &str = r#"{"type":"end"}"#;
 /// What a new socket says first.
 #[must_use]
 pub fn hello(token: &str) -> String {
-    json!({"type": "auth", "token": token}).to_string()
+    let hello = json!({"type": "auth", "token": token});
+    serde_json::to_string(&hello).unwrap_or_default()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

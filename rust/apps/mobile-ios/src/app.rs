@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use aulora_account::{Do, Now, shelf, thread::Net};
 use aulora_api::{Id, board::MAX_FILES, chat::MAX_ATTACHMENTS, identity::Device};
+use aulora_api_client::{is_authenticator, is_link};
 use aulora_from_1x_phone::Store as OldStore;
 use aulora_media::{engine::TileKey, video::PlaneSink};
 use aulora_screens::{
@@ -154,7 +155,8 @@ impl Pause {
     }
 }
 
-/// What goes on for a while after someone has left the app, so that files get where they go.
+/// What goes on for a while after someone has left the app, so that files get where they go, and the
+/// last words onto the disk.
 struct Rest {
     /// iOS lets the app run until this ends, or until it runs out.
     task: Cell<Option<UIBackgroundTaskIdentifier>>,
@@ -265,10 +267,16 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     let folder = own_folder();
     let mark = folder.join("signed-in");
     let left = vault::left(&mark);
+    // The process for pushes reads the keychain by itself.
+    let left = match shared::here() {
+        Some(here) => left.telling(here),
+        None => left,
+    };
+    let own = left.clone();
     let net = Net::start(
         VERSION,
         format!("Aulora/{VERSION} (iOS)"),
-        move || Vault::new(Keychain, mark),
+        move || Vault::new(Keychain, mark, own),
         AppleTrust::new,
         || {
             turn::wake(news);
@@ -550,14 +558,23 @@ pub fn tell(decide: impl FnOnce(&mut Client, Now) -> Vec<Do>) {
     }
 }
 
-/// Opens a link of a message in whatever app the person uses for it.
+/// Opens a web page or a mail, and nothing else: any other scheme is the way into some app.
 pub fn open_page(address: &str, mtm: MainThreadMarker) {
     fn failed() {
         if let Some(mtm) = MainThreadMarker::new() {
             speech::say("No app on this phone opens that link", mtm);
         }
     }
-    open_in(address, failed, mtm);
+    if is_link(address) {
+        open_in(address, failed, mtm);
+    } else {
+        failed();
+    }
+}
+
+/// Opens a page of the system's settings. `address` is one of UIKit's constants.
+pub fn open_settings(address: &str, mtm: MainThreadMarker) {
+    open_in(address, || {}, mtm);
 }
 
 /// Nobody has to have such an app, so the screen itself says it too.
@@ -567,10 +584,14 @@ fn open_authenticator(address: &str, mtm: MainThreadMarker) {
             app.inform("No authenticator app is on this phone. Type the key into yours.");
         }
     }
-    open_in(address, failed, mtm);
+    if is_authenticator(address) {
+        open_in(address, failed, mtm);
+    } else {
+        failed();
+    }
 }
 
-/// Opens an address in whichever app takes it.
+/// Opens an address in whichever app takes it. Check it first.
 fn open_in(address: &str, failed: fn(), mtm: MainThreadMarker) {
     let Some(url) = NSURL::URLWithString(&NSString::from_str(address)) else {
         return failed();
@@ -1508,16 +1529,31 @@ impl App {
         for chore in chores {
             self.files.carry_out(chore);
         }
-        if !is_busy && !self.rest.is_paused.get() {
-            self.rest.end();
-        }
         for errand in errands {
             self.stores.borrow_mut().carry_out(errand);
         }
+        // What somebody wrote last can still be on its way to the disk.
+        if !is_busy && !self.stores.borrow().is_busy() && !self.rest.is_paused.get() {
+            self.rest.end();
+        }
         if let Some(mtm) = MainThreadMarker::new() {
             let mut alerts = VecDeque::from(self.client.borrow_mut().alerts());
-            while let Some(alert) = alerts.pop_front() {
+            let mut gone = Vec::<String>::new();
+            loop {
+                let Some(alert) = alerts.pop_front() else {
+                    if gone.is_empty() {
+                        break;
+                    }
+                    let mut client = self.client.borrow_mut();
+                    for id in gone.drain(..) {
+                        client.taken_back(&id, now());
+                    }
+                    alerts.extend(client.alerts());
+                    continue;
+                };
                 match &alert {
+                    // iOS takes this without an answer. `Alert::Look` finds what is left.
+                    Alert::TakeBack(id) => gone.push(id.clone()),
                     Alert::List(text) => {
                         let is_written = self.notices.list(text);
                         let mut client = self.client.borrow_mut();
@@ -1812,6 +1848,8 @@ impl App {
                 }
             }
         }
+        // It wakes the app once the last word is on the disk.
+        self.stores.borrow().watch(!shown);
         self.run(|client, now| client.shown(shown, now));
         if shown {
             self.past.look();
@@ -1831,7 +1869,7 @@ impl App {
                 self.run(|client, now| client.go_on(now));
             }
             self.tell_limits();
-        } else if self.client.borrow().is_busy()
+        } else if (self.client.borrow().is_busy() || self.stores.borrow().is_busy())
             && let Some(mtm) = MainThreadMarker::new()
         {
             self.rest.begin(mtm);

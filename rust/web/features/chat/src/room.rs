@@ -3,7 +3,7 @@
 use crate::{counts::counts, line::Line, linked, parcel::Parcels, search, shelf, when};
 use aulora_api::{
     Id,
-    access::Channel,
+    access::{Channel, Permission},
     chat::{
         Anchor, ChannelSnapshot, Locate, MAX_MESSAGES, MarkRead, Message, MessagesById, SeeThread,
         Typing, Typist, UnreadCounts, Window,
@@ -12,10 +12,10 @@ use aulora_api::{
 };
 use aulora_client_chat::{Rights, Typists};
 use aulora_web_client::{Link, StreamUpdate, Subscription};
-use aulora_web_shell::{Route, Shell};
+use aulora_web_shell::{Route, Shell, again};
 use aulora_web_workspace::{chat_stream, workspace};
 use leptos::{prelude::*, task::spawn_local};
-use std::{cell::Cell, time::Duration};
+use std::{cell::Cell, collections::BTreeSet, time::Duration};
 use web_sys::VisibilityState;
 
 /// Reading for this long counts. Scrolling past doesn't.
@@ -39,9 +39,11 @@ pub struct Room {
     pub renewed: RwSignal<u32>,
     /// A reply that a link leads to, for that view.
     pub target: StoredValue<Option<Message>>,
-    /// The message to go to once everything is here, and whether it is in view
-    /// already.
-    wanted: StoredValue<Option<(Id, bool)>>,
+    /// The message to go to once everything is here.
+    wanted: StoredValue<Option<Wanted>>,
+    /// While the messages are looked up that others quote: those that events have
+    /// brought since. They are newer.
+    told: StoredValue<Option<BTreeSet<Id>>>,
     /// Up to where this account has read. `None` until that is known: messages
     /// from this browser can be on screen before the server says it.
     read: RwSignal<Option<i64>>,
@@ -62,6 +64,16 @@ pub struct Room {
     pub parcels: Parcels,
 }
 
+/// A message that somebody wants to go to.
+#[derive(Clone)]
+struct Wanted {
+    message: Id,
+    /// Where they were then. Whoever has left that isn't taken back.
+    from: Option<Route>,
+    /// It is in view already, or on its way there. Only a snapshot changes that.
+    is_done: bool,
+}
+
 thread_local! {
     static SHOWN: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
 }
@@ -75,7 +87,7 @@ pub(crate) fn begin() {
 }
 
 /// Whether anyone can see the page at all.
-fn page_shown() -> RwSignal<bool> {
+pub(crate) fn page_shown() -> RwSignal<bool> {
     SHOWN.get().expect("begin ran first")
 }
 
@@ -92,6 +104,7 @@ impl Room {
             renewed: RwSignal::new(0),
             target: StoredValue::new(None),
             wanted: StoredValue::new(None),
+            told: StoredValue::new(None),
             read: RwSignal::new(None),
             caught_up: StoredValue::new(false),
             was_ready: StoredValue::new(false),
@@ -103,6 +116,7 @@ impl Room {
             parcels: Parcels::new(),
         };
         room.start();
+        room.watch();
         room.recall();
         room.read_along();
         on_cleanup(move || {
@@ -145,10 +159,20 @@ impl Room {
             self.fill_quotes(missing);
             cursor
         });
+        self.follow(cursor);
+    }
+
+    /// Follows the channel from this event on, or from a snapshot.
+    fn follow(&self, cursor: Option<i64>) {
         let room = *self;
+        let stream = self.id.with_value(chat_stream);
         let live = self.shell.live();
         let subscription = live.subscribe_from(&stream, cursor, move |update| room.hear(update));
         self.subscription.set_value(Some(subscription));
+    }
+
+    fn watch(&self) {
+        let room = *self;
         let link = self.shell.link();
         Effect::new(move |_| {
             // What comes after a break was missed.
@@ -156,6 +180,28 @@ impl Room {
                 room.caught_up.set_value(false);
             }
         });
+        let readable = Memo::new(move |_| {
+            let may = |own: Channel| {
+                let has = |permission| own.permissions.has(permission);
+                has(Permission::ViewChannel) && has(Permission::ReadHistory)
+            };
+            room.channel().is_some_and(may)
+        });
+        again(
+            move || room.closed.get(),
+            move || readable.get(),
+            move || room.open_again(),
+        );
+    }
+
+    /// Asks for the channel again. It stays closed until the server says otherwise.
+    fn open_again(&self) {
+        self.subscription.set_value(None);
+        self.caught_up.set_value(false);
+        self.was_ready.set_value(false);
+        self.wanted.set_value(None);
+        // Only a snapshot says it. The search can have stored something of the channel already.
+        self.follow(None);
     }
 
     /// Finds out where this account left off, if the stream doesn't say it. It
@@ -208,6 +254,7 @@ impl Room {
             return;
         }
         let room = *self;
+        self.told.set_value(Some(BTreeSet::new()));
         spawn_local(async move {
             for some in missing.chunks(MAX_MESSAGES) {
                 let question = MessagesById {
@@ -219,10 +266,15 @@ impl Room {
                 if !room.main.alive() {
                     return;
                 }
-                for message in &found {
+                // After a snapshot this is too old.
+                let Some(told) = room.told.get_value() else {
+                    return;
+                };
+                for message in found.iter().filter(|one| !told.contains(&one.id)) {
                     room.main.receive(message);
                 }
             }
+            room.told.try_set_value(None);
         });
     }
 
@@ -237,6 +289,10 @@ impl Room {
                 let Some(found) = read::<ChannelSnapshot>(data) else {
                     return;
                 };
+                if self.closed.get_untracked() {
+                    self.main.loaded.set(false);
+                    self.closed.set(false);
+                }
                 if let Some(local) = self.shell.local() {
                     shelf::snapshot(&local, &stream, *head, &found);
                 }
@@ -250,10 +306,11 @@ impl Room {
                     self.main.mark.set(Some(read));
                 }
                 self.read.set(Some(read));
+                self.told.set_value(None);
                 self.main.show(found.window);
                 self.wanted.update_value(|wanted| {
-                    if let Some((_, in_view)) = wanted {
-                        *in_view = false;
+                    if let Some(wanted) = wanted {
+                        wanted.is_done = false;
                     }
                 });
                 if self.was_ready.get_value() {
@@ -272,6 +329,11 @@ impl Room {
                 }
                 if let Some(message) = message {
                     search::index().heard(&message);
+                    self.told.update_value(|told| {
+                        if let Some(told) = told {
+                            told.insert(message.id.clone());
+                        }
+                    });
                     self.receive(&message);
                 }
                 if let ("github", Some(data)) = (kind.as_str(), data)
@@ -287,14 +349,17 @@ impl Room {
                     self.watch_typists();
                 }
             }
-            StreamUpdate::Delayed => self.behind.set(true),
+            StreamUpdate::Delayed => {
+                self.behind.set(true);
+                // The connection stays, but what comes next was missed too.
+                self.caught_up.set_value(false);
+            }
             StreamUpdate::Ready => {
                 self.caught_up.set_value(true);
                 self.was_ready.set_value(true);
                 self.behind.set(false);
-                let wanted = self.wanted.try_update_value(Option::take).flatten();
-                if let Some((message, false)) = wanted {
-                    self.seek(message);
+                if self.visible.get_untracked() {
+                    self.go_on();
                 }
             }
             StreamUpdate::Closed(_) => {
@@ -417,6 +482,7 @@ impl Room {
             let now = visible.get();
             if now && before == Some(false) {
                 room.main.mark.set(room.read.get_untracked());
+                room.go_on();
             }
             now
         });
@@ -455,33 +521,81 @@ impl Room {
     // Places.
 
     /// Shows a message with what surrounds it, or the thread that it is in.
-    /// As long as the stream hasn't caught up, a snapshot can still take the
-    /// place of what this finds.
     pub fn go_to(&self, message: Id) {
+        self.go_from(message, self.shell.route().get_untracked());
+    }
+
+    /// The same for somebody who was at `from` when they wanted it. As long as
+    /// the stream hasn't caught up, a snapshot can still take the place of what
+    /// this finds.
+    pub fn go_from(&self, message: Id, from: Option<Route>) {
         let ready = self.caught_up.get_value();
         let here = self.main.row_of(&message).is_some();
-        self.wanted
-            .set_value((!ready).then(|| (message.clone(), here)));
+        self.wanted.set_value((!ready).then(|| Wanted {
+            message: message.clone(),
+            from: from.clone(),
+            is_done: here,
+        }));
         if ready || here {
-            self.seek(message);
+            self.seek(message, from);
         }
     }
 
-    fn seek(&self, message: Id) {
+    fn is_at(&self, place: &Option<Route>) -> bool {
+        self.shell.route().with_untracked(|now| now == place)
+    }
+
+    /// Goes to what somebody wants, now that everything is here or they are back.
+    fn go_on(&self) {
+        let Some(wanted) = self.wanted.get_value() else {
+            return;
+        };
+        if wanted.is_done || !self.is_at(&wanted.from) {
+            self.wanted.set_value(None);
+        } else if self.caught_up.get_value() {
+            self.wanted.set_value(None);
+            self.seek(wanted.message, wanted.from);
+        }
+    }
+
+    fn seek(&self, message: Id, from: Option<Route>) {
         if let Some(row) = self.main.row_of(&message) {
             self.main.rows.focus(row);
             return;
         }
         let room = *self;
-        self.main.expect();
+        let ask = self.main.expect();
+        self.wanted.set_value(Some(Wanted {
+            message: message.clone(),
+            from: from.clone(),
+            is_done: true,
+        }));
         spawn_local(async move {
             let question = Locate {
                 message: message.clone(),
             };
             let found = room.shell.http().ask(&question).await;
-            if !room.main.alive() {
+            // Something newer has taken its place. After a snapshot it is still wanted.
+            if !room.main.awaits(ask) {
+                room.wanted.try_update_value(|wanted| {
+                    let is_over = |own: &Wanted| own.is_done && own.message == message;
+                    if wanted.as_ref().is_some_and(is_over) {
+                        *wanted = None;
+                    }
+                });
                 return;
             }
+            if !room.is_at(&from) {
+                // They have left. If they come back to this address, it is looked for again.
+                room.main.gave_up();
+                room.wanted.update_value(|wanted| {
+                    if let Some(wanted) = wanted {
+                        wanted.is_done = false;
+                    }
+                });
+                return;
+            }
+            room.wanted.set_value(None);
             let found = match found {
                 Ok(found) => found,
                 Err(failure) => {

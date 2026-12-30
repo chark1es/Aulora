@@ -21,6 +21,7 @@ mod left;
 mod lists;
 #[cfg(feature = "device")]
 pub mod net;
+mod once;
 #[cfg(feature = "device")]
 mod progress;
 mod refusal;
@@ -45,12 +46,13 @@ pub use self::{
     client::Accounts,
     enter::{Act, Enter, Problem, explain},
     lists::{Entry, Group, GroupKind, Lists, Need, Remembered, Standing},
+    once::{Once, is_unclear},
     refusal::Refusal,
 };
 #[cfg(feature = "device")]
 pub use self::{
     desk::{Desk, Happened, Setup, Step, Trouble, now},
-    left::Left,
+    left::{Here, Left},
 };
 
 /// One request, to a path on a server that is named apart from it.
@@ -80,6 +82,8 @@ pub enum Timer {
     Again(u64),
     /// An account's counts of unread messages.
     Counts(u64),
+    /// The next try to delete the sign-in of somebody who has left.
+    Leave,
 }
 
 /// A part of a file. It says only how long it is when it is printed.
@@ -163,13 +167,26 @@ pub enum Unopened {
     Lost,
 }
 
+/// What this device still has of a sign-in after somebody has left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Departed {
+    /// Nothing. Also if nobody has left.
+    Gone,
+    /// It couldn't be deleted. The next start knows that, tries again and signs nobody in with it.
+    Noted,
+    /// The same, and nobody could write that down either. The next start could sign them in again.
+    Unsure,
+}
+
 /// What happened.
 pub enum Event {
     Recalled(Result<Saved, Unopened>),
     Saved {
         ticket: u64,
-        /// False if it lasts only until the app ends.
+        /// False if the sign-ins of those who are here last only until the app ends.
         kept: bool,
+        /// What is still there of those who have left with this.
+        gone: Departed,
     },
     Checked {
         ticket: u64,
@@ -397,9 +414,12 @@ pub enum Told {
     /// Someone signed out here, and the server couldn't be told. The session is still
     /// there.
     Untold,
-    /// Nobody is signed in any more, and a sign-in couldn't be deleted. The next start tries again,
-    /// and signs nobody in with it.
-    Undeleted,
+    /// Somebody has signed out here, and their sign-in couldn't be deleted yet.
+    Undeleted {
+        /// The next start tries again, and signs nobody in with it. Otherwise it could: then
+        /// [`Accounts::is_leaving`] until a later try has worked, and the app shouldn't end.
+        noted: bool,
+    },
 }
 
 /// A good answer to a question of the kind `Q`. Nothing if the server is so new that this

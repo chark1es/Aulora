@@ -1,6 +1,6 @@
 //! What was said in calls, as text: which transcripts there are, a search through them, and
 //! those that someone reads. Nothing of it stays on the device, because it can be deleted for
-//! everyone at any time.
+//! everyone at any time. Only what someone is correcting does, until that is saved or discarded.
 
 use std::collections::BTreeMap;
 
@@ -21,7 +21,7 @@ use serde_json::Value;
 use crate::{
     Ctx, Part, Say, Services, Step,
     loaded::{Loaded, parse},
-    services::Then,
+    services::{Then, correction_draft},
 };
 
 /// One answer covers a part of the library, also without a hit. After so many in a row the
@@ -622,7 +622,8 @@ impl Services {
     }
 
     // The next four have an ID for [`Services::ended`], so that a form or a question stays
-    // until the server has answered.
+    // until the server has answered. The last three take [`correction_draft`] with them: it goes
+    // once the server has all of it.
 
     pub fn delete_transcript(
         &mut self,
@@ -644,12 +645,13 @@ impl Services {
         title: &str,
         now: Now,
     ) -> (Option<Id>, Step) {
+        let draft = correction_draft(&transcript);
         let command = RenameTranscript {
             transcript,
             title: title.trim().to_owned(),
             before: Some(before.to_owned()),
         };
-        self.fill_in(accounts, now, &command, Part::Transcripts, "")
+        self.fill_in(accounts, now, &command, Part::Transcripts, &draft)
     }
 
     /// `before` is the text that they corrected. The server refuses this if somebody else has
@@ -657,17 +659,19 @@ impl Services {
     pub fn correct_line(
         &mut self,
         accounts: &mut Accounts,
+        transcript: &Id,
         line: Id,
         before: &str,
         text: &str,
         now: Now,
     ) -> (Option<Id>, Step) {
+        let draft = correction_draft(transcript);
         let command = EditLine {
             line,
             text: text.trim().to_owned(),
             before: Some(before.to_owned()),
         };
-        self.fill_in(accounts, now, &command, Part::Transcripts, "")
+        self.fill_in(accounts, now, &command, Part::Transcripts, &draft)
     }
 
     /// `summary` is what [`corrected`](aulora_client_calls::transcript::corrected) returned.
@@ -679,11 +683,12 @@ impl Services {
         summary: Summary,
         now: Now,
     ) -> (Option<Id>, Step) {
+        let draft = correction_draft(&transcript);
         let command = EditSummary {
             transcript,
             summary,
             before: Some(before.clone()),
         };
-        self.fill_in(accounts, now, &command, Part::Transcripts, "")
+        self.fill_in(accounts, now, &command, Part::Transcripts, &draft)
     }
 }

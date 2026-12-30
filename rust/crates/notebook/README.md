@@ -70,12 +70,16 @@ let (act, step) = runner.with(accounts, now, |book, now| book.file(&note, Some(f
 - **Nothing that was typed is lost.** It is a draft on this device within about a second, until the server has it.
   After a restart `unsaved` lists every note with one, open or not, and it is saved with the next connection. If the
   device can't keep it, `Saving::Unkept` says so.
+- **What somebody took back isn't saved.** Its draft is deleted. If the device can't do that, it tries again,
+  `Saving::Undeleted` says so, and `has_undeleted` is a reason to ask before the app ends.
 - **One save at a time for each note.** If somebody was faster, their change to another part is taken in. If it was
   the same part, nothing is sent until the person has decided.
 - **Everything but writing needs a connection**, and says so without one. A new note does too.
 - **Old content says how old it is.** `age` is `Now` only while the server has said that nothing is missing.
 - **When access ends, everything goes at once**, from the views and from the device. `Say::Rescue` hands back the
   lines that this person wrote, once, and nothing of anyone else's.
+- **When access is back, so are the notes on screen**, with their history. The library is asked for when the rights or
+  the workspace say so, and by itself with longer and longer pauses, because its end can come after that.
 - **A deleted note keeps what someone was writing in it** until they copy it, make a new note of it, or discard it.
 
 ## What the server doesn't have

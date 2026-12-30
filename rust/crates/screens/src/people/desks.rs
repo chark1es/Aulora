@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aulora_account::{Account, Accounts, Now, Told};
+use aulora_account::{Account, Accounts, Now, Once, Told};
 use aulora_api::{Id, access::MemberChange};
 use aulora_api_client::News;
 use aulora_people::{Choosing, Of, People, Say, Step};
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Act, Pane, Text, action};
 use crate::{
-    channels::Making,
+    channels::{Creating, Making, Stage, TOO_OLD},
     chat::Room,
     input::Held,
     keeping::{Keeper, What},
@@ -20,6 +20,8 @@ use crate::{
 };
 
 pub(crate) const SLOT: &str = "people";
+const FIRST: &str =
+    "What you made before had no answer yet, so it goes first. Press again after that.";
 const OTHERS: &str = "You changed this note on another device since you began. Choose which one to \
     keep.";
 
@@ -33,6 +35,8 @@ struct Kept {
     reasons: BTreeMap<Id, String>,
     /// A channel that isn't made yet.
     making: Making,
+    /// One that may be.
+    creating: Option<Creating>,
 }
 
 /// What the screens of one account need now.
@@ -49,8 +53,8 @@ pub(crate) struct Desk {
     pub choosing: Choosing,
     pub reasons: BTreeMap<Id, String>,
     pub making: Making,
-    /// The command that makes a channel or a category now.
-    pub creating: Option<&'static str>,
+    /// What makes a channel or a category now, or may have made it.
+    pub creating: Option<Creating>,
     wanted: Wanted,
     wake: Option<u64>,
     held: BTreeMap<(Text, usize), Held>,
@@ -83,12 +87,62 @@ impl Desk {
             notes: self.people.keep(),
             reasons: self.reasons.clone(),
             making: self.making.clone(),
+            creating: self.creating.clone(),
         };
-        let has_none = kept.notes.is_none() && kept.reasons.is_empty();
+        let has_none = kept.notes.is_none() && kept.reasons.is_empty() && kept.creating.is_none();
         if has_none && kept.making == Making::default() {
             return String::new();
         }
         serde_json::to_string(&kept).unwrap_or_default()
+    }
+
+    /// Makes a channel or a category, once the store has it. If nobody knows what became of the
+    /// last one, that goes again instead. Nothing while one is on its way.
+    pub fn create(&mut self, once: Once) -> Outcome {
+        let mut out = Outcome::default();
+        if let Some(creating) = &mut self.creating {
+            let is_like = creating.once.is_like(&once);
+            if !is_like {
+                out.tells.push(FIRST.to_owned());
+            }
+            if creating.stage == Stage::Unclear {
+                (creating.stage, creating.opens) = (Stage::Ready, is_like);
+            }
+            return out;
+        }
+        self.creating = Some(Creating {
+            once,
+            making: self.making.clone(),
+            stage: Stage::Waits,
+            given: None,
+            opens: true,
+        });
+        self.write_down()
+    }
+
+    /// Gives the store what isn't there yet, without waiting for a pause.
+    fn write_down(&mut self) -> Outcome {
+        let words = self.words();
+        let errands: Vec<_> = self.keeper.write_down(words).into_iter().collect();
+        if let Some(creating) = &mut self.creating
+            && creating.stage == Stage::Waits
+            && creating.given.is_none()
+        {
+            creating.given = self.keeper.given();
+        }
+        Outcome {
+            errands,
+            ..Outcome::default()
+        }
+    }
+
+    /// Sends what had no clear answer again, by itself.
+    fn go_again(&mut self) {
+        if let Some(creating) = &mut self.creating
+            && creating.stage == Stage::Unclear
+        {
+            (creating.stage, creating.opens) = (Stage::Ready, false);
+        }
     }
 
     pub fn remember(&mut self, now: Now) {
@@ -238,10 +292,11 @@ impl Desks {
     }
 
     /// Whether something is written on these screens and not saved, such as a note about
-    /// someone. It goes with the account.
-    pub fn has_words(&self, account: u64) -> bool {
-        self.of(account)
-            .is_some_and(|desk| !desk.words().is_empty())
+    /// someone. It goes with the account. Nothing until the store has said what an earlier run left.
+    pub fn has_words(&self, account: u64) -> Option<bool> {
+        let desk = self.of(account)?;
+        let has = !desk.words().is_empty();
+        (has || desk.keeper.is_open()).then_some(has)
     }
 
     pub fn accounts(&self) -> Vec<u64> {
@@ -316,6 +371,7 @@ impl Desks {
         let Some(desk) = self.0.get_mut(&account) else {
             return Outcome::default();
         };
+        let mut written = Outcome::default();
         match what {
             What::Opened(words) => {
                 // What another version wrote, and this one can't read, counts as nothing.
@@ -331,15 +387,41 @@ impl Desks {
                     desk.making = kept.making;
                 }
                 desk.keeper.opened(&words);
+                if let Some(older) = kept.creating {
+                    // What had no answer goes first. But if the store took so long that the new
+                    // one has left without it, an answer would count for the wrong one.
+                    let new = desk.creating.as_ref();
+                    if new.is_none_or(|new| new.stage == Stage::Waits) {
+                        desk.creating = Some(older);
+                        desk.go_again();
+                    } else {
+                        written.tells.push(TOO_OLD.to_owned());
+                    }
+                } else if desk.creating.is_some() {
+                    written = desk.write_down();
+                }
             }
             other => {
+                // If the store can't take it, sending it is still better than nothing.
+                if let Some(creating) = &mut desk.creating
+                    && creating.stage == Stage::Waits
+                    && match &other {
+                        // An answer about what it was given before says nothing of this.
+                        What::Kept(words) | What::Unkept(words) => creating.given == Some(*words),
+                        What::Unopened => true,
+                        What::Opened(_) | What::Rested => false,
+                    }
+                {
+                    creating.stage = Stage::Ready;
+                }
                 return Outcome {
                     tells: desk.keeper.hear(other, now).into_iter().collect(),
                     ..Outcome::default()
                 };
             }
         }
-        self.call(accounts, account, now, People::tick)
+        written.join(self.call(accounts, account, now, People::tick));
+        written
     }
 }
 
@@ -389,12 +471,21 @@ impl Part for Desks {
                     desk.reasons.remove(&user);
                     desk.choosing.keep(|other| *other != user);
                 }
+                if let Told::News {
+                    news: News::Welcome { .. },
+                    ..
+                } = told
+                    && let Some(desk) = self.0.get_mut(number)
+                {
+                    desk.go_again();
+                }
                 // The call writes down what is left. A note goes to its author first.
                 if is_outside(accounts, *number)
                     && let Some(desk) = self.0.get_mut(number)
                 {
                     desk.reasons.clear();
                     desk.making = Making::default();
+                    desk.creating = None;
                     desk.choosing = Choosing::default();
                 }
                 self.call(accounts, *number, now, |people, accounts, now| {

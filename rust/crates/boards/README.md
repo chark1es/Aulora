@@ -89,12 +89,21 @@ photo, a film or a voice before `attach`, and say with `asks` if that couldn't b
 **Opening a file.** `Sheet::file` has its name and size. Its bytes come from `Talks::load`, which takes the ID of
 any attachment.
 
+**What didn't get in.** `strays` of an open board has the words that have no place there any more or that the server
+refused: a new card whose column is gone, drafts of a removed line or a deleted card or comment, and refused comments.
+Show them on the board for as long as there are some, with `put_stray` (a card into another column), `send_again` where
+there is a number, copying, and `drop_stray`. None of them leaves the device before that. If access to the board ends,
+`Say::Rescue` has them.
+
 ## What it holds to
 
 Each of these has a test:
 
 - Only `News::Closed` ends access. Then everything of a board goes at once, on screen, in searches and in the store,
   and `Say::Rescue` hands over the words that nobody received. Offer them for copying, once.
+- An open board and an open card are there again once access is back, or the workspace has boards again: when the list
+  has the board, when the board has the card, and by itself with longer and longer pauses. Until the server has sent
+  them, they stay gone.
 - A stream that is late, or no connection, costs nobody anything. What is shown says how old it is.
 - A change says what someone wants, and goes over whatever the card has become. Only the same thing changed by two
   people has to be decided, and nothing is written over unseen.
@@ -102,16 +111,17 @@ Each of these has a test:
 - One change of a card is on its way at a time. It goes on if its view closes.
 - Words count as kept only once the store has said so. Until then they are here, also if their view closes.
 - What was typed is there after a restart, and what was typed while the last text was on its way isn't lost.
-- Words come back whatever ended the access: also those on cards that nobody has open, and those in the outbox. So
-  does a new card that the server refused and whose column is gone.
+- Words come back whatever ended the access: also those on cards that nobody has open, and those in the outbox.
+- A new card or a comment is in the store until the outbox has it, and in the outbox until the server has it or the
+  person throws it away.
 - An event that comes twice counts once, and the answer to an earlier search doesn't show.
 
 ## In the store
 
 The stream `boards` has the list, and `board:<id>` everything of a board, also whole cards that were open (the last
 40) and what someone wrote there. Collection 17 has boards, summaries and columns, 18 whole cards, and 19 the time
-at which a stream was last current. Drafts are in the slots `texts` and `<card>/texts`, and `places` of the stream
-`boards` says where there are some.
+at which a stream was last current. Drafts are in the slots `texts` and `<card>/texts`, what the outbox doesn't have yet
+in `mail`, and `places` of the stream `boards` says where there are some.
 
 ## Not in here
 

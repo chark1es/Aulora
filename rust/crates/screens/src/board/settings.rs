@@ -135,6 +135,7 @@ impl Seen<'_> {
 
     pub(super) fn menu(&self, list: &mut List<'_>, open: &Open, board: &Board) {
         let id = &board.id;
+        self.to_strays(list, id);
         let archived = open.live().map_or(0, |live| live.archived().len());
         if archived > 0 {
             let words = many(archived, "archived card", "archived cards");

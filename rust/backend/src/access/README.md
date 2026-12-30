@@ -26,7 +26,7 @@ Who may do what in the workspace. The rules are those of 1.x
 
 `require` returns a `Member`. Ask `member.has(..)` for a second permission in the same place and
 `member.may_grant(..)` before handing permissions out. `member.outranks(..)` says whether one member may
-moderate another.
+moderate another. The same rule holds for exceptions that name a person in a category or channel.
 
 - What someone can't see is `not_found`. What they see and may not do is `denied`.
 - A timeout refuses everything except reading. An archived channel refuses new content.
@@ -85,6 +85,9 @@ passed on as stored, so send only IDs.
   in [`mail`](../mail/mod.rs) reports each change through `invite_mailed`. `sent` means that the relay
   took it. A relay that sends it back later can't tell the server. A revoked, used or deleted invite is no
   longer mailed.
+- **What somebody made to come in from outside ends with their membership:** links and codes for invites, except
+  those for an address, links for guests, tokens of bots and addresses of webhooks. A feature with something like
+  that ends it in `Cleanup::left`.
 - **Kicked people keep their conversations.** They can't read them until they return. In 1.x they
   got the same conversation back without being in it.
 - **Before anybody signs in,** `GET /v2/setup` says the workspace's name, its description and the text behind

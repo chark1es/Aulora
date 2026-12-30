@@ -6,7 +6,7 @@ use super::{
     grid::{self, Given, Grid},
 };
 use crate::{
-    Refusal,
+    Mark, Refusal,
     parts::Parts,
     xml::{Ns, Xml},
 };
@@ -144,15 +144,28 @@ pub(super) fn sheets(parts: &Parts, main: &str, xml: &Xml) -> Result<Vec<Source>
     Ok(found)
 }
 
-/// The number that each sheet has in the workbook's list. It stays with the sheet, whatever its
-/// name becomes.
-pub(crate) fn ids(parts: &Parts, main: usize) -> Result<Vec<String>, Refusal> {
+/// What Excel wrote into a sheet when it was made: an attribute of its first element.
+fn uid(text: &str) -> Option<String> {
+    let start = text.find("worksheet")?;
+    let open = &text[start..];
+    let open = &open[..open.find('>')?];
+    let (_, rest) = open.split_once(":uid=\"")?;
+    Some(rest.split('"').next()?.to_owned())
+}
+
+/// What each sheet is known by, whatever its name becomes: its number in the workbook's list, and
+/// what Excel wrote into it.
+pub(crate) fn ids(parts: &Parts, main: usize) -> Result<Vec<Mark>, Refusal> {
     let name = parts.name(main);
     let source = parts.text(main)?;
     let xml = Xml::parse(&source, parts)?;
     whole(&xml, "sheets", "sheet")?;
     let sheets = sheets(parts, &name, &xml)?.into_iter();
-    Ok(sheets.map(|sheet| sheet.id).collect())
+    let marks = sheets.map(|sheet| Mark {
+        made: sheet.part.as_ref().and_then(|(_, text)| uid(text)),
+        number: sheet.id,
+    });
+    Ok(marks.collect())
 }
 
 fn names(xml: &Xml) -> Vec<Name> {

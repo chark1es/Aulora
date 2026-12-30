@@ -22,7 +22,7 @@ use crate::{
     look::{Line, Spot, line_change, lines, place, tables},
     region,
     told::did,
-    typed::{Around, numbered, said},
+    typed::{Around, numbered, said, usual},
 };
 
 /// A paragraph with at least so many of a thousand words in common is taken for the same one.
@@ -43,13 +43,32 @@ struct Cell {
     content: CellContent,
     /// The format that its number needs. Without that a day would be a number of five digits.
     number: Option<String>,
+    /// Without one of its own, the format that the cell has to have for it.
+    under: Option<String>,
+    /// Others have given the cell another format since then.
+    is_moved: bool,
+    /// Both formats as they were when it was typed.
+    typed: (Option<String>, Option<String>),
 }
 
 impl Cell {
+    fn name(&self) -> (&str, &str) {
+        (&self.sheet, &self.cell)
+    }
+
     /// The same words for the same cell.
     fn is(&self, other: &Self) -> bool {
-        let same = self.sheet == other.sheet && self.cell == other.cell;
-        same && self.content == other.content && self.number == other.number
+        self.name() == other.name() && self.content == other.content && self.typed == other.typed
+    }
+
+    /// Whether a choice for this one is one for the other, too. The words alone don't say that: `1`
+    /// can be a number or a text.
+    fn still(&self, other: &Self) -> bool {
+        let under = match (&self.under, &other.under) {
+            (Some(own), Some(other)) => own == other,
+            _ => true,
+        };
+        under && self.is(other) && self.seen == other.seen && self.number == other.number
     }
 
     fn format(&self) -> Option<SheetEdit> {
@@ -107,30 +126,10 @@ struct OwnCell {
     was: CellContent,
     is_base: bool,
     mine: CellContent,
+    /// The format that was given to it afterwards.
     number: Option<String>,
-}
-
-/// A cell from the words that the server has for it, which aren't those that somebody types: only
-/// what a number, a formula and the like say of themselves is one, and `25%` is a text.
-fn meant(text: &str) -> CellContent {
-    let number = || {
-        let digits = text.strip_prefix('-').unwrap_or(text);
-        let is_plain = digits
-            .bytes()
-            .all(|own| own.is_ascii_digit() || own == b'.');
-        let number = text.parse::<f64>().ok().filter(|_| is_plain)?;
-        // `007` stays a text.
-        (number.to_string() == text).then_some(number)
-    };
-    match text {
-        "" => CellContent::Empty,
-        "TRUE" => CellContent::Bool(true),
-        "FALSE" => CellContent::Bool(false),
-        _ => match text.strip_prefix('=') {
-            Some(formula) if !formula.is_empty() => CellContent::Formula(formula.to_owned()),
-            _ => number().map_or_else(|| CellContent::Text(text.to_owned()), CellContent::Number),
-        },
-    }
+    /// The format by which its number was read.
+    under: Option<String>,
 }
 
 fn around(format: Option<&str>, region: region::Region) -> Around<'_> {
@@ -416,13 +415,19 @@ impl Meanwhile {
                     paragraph: *paragraph,
                 },
                 Some(files::Place::Cell { sheet, cell }) => {
+                    // From the words nobody can tell what was typed: `=1+1` can be a text.
+                    let Some(holds) = &review.cell else {
+                        made.lose(&review.yours);
+                        continue;
+                    };
                     own_cells.push(OwnCell {
                         sheet: sheet.clone(),
                         cell: cell.clone(),
-                        was: meant(review.now.as_deref().unwrap_or_default()),
+                        was: holds.now.clone().unwrap_or(CellContent::Empty),
                         is_base: false,
-                        mine: meant(&review.yours),
+                        mine: holds.yours.clone(),
                         number: None,
+                        under: None,
                     });
                     continue;
                 }
@@ -541,7 +546,14 @@ impl Meanwhile {
             });
             let there = cell.as_ref().and_then(|cell| cell.format.as_ref());
             let there = there.and_then(|format| format.number.as_deref());
-            let mine = said(&own.mine, around(own.number.as_deref().or(there), region));
+            let typed = (own.number.clone(), own.under.clone());
+            let shows = own.number.as_deref().or(own.under.as_deref()).or(there);
+            let mine = said(&own.mine, around(shows, region));
+            // `20` typed as dollars is no `20` in a cell that shows euros by now.
+            let is_plain = own.number.is_none() && matches!(own.mine, CellContent::Number(_));
+            let moved = own.under.clone();
+            let moved = moved.filter(|own| is_plain && !is_away && own.as_str() != usual(there));
+            let is_moved = moved.is_some();
             if cell.as_ref().is_some_and(|cell| cell.locked) {
                 self.lose(&mine);
                 continue;
@@ -553,18 +565,25 @@ impl Meanwhile {
                 holds.unwrap_or(CellContent::Empty)
             };
             let now = said(&seen, around(there, region));
-            let is_old = own.is_base && own.was == seen;
+            let is_old = own.is_base && own.was == seen && !is_moved;
             if seen == own.mine && own.number.as_deref().is_some_and(|own| Some(own) != there) {
                 self.rest.extend(format().into_iter().flatten());
             }
+            let under = match is_away {
+                true => own.under,
+                false => Some(usual(there).to_owned()),
+            };
             let to = Cell {
                 sheet: own.sheet,
                 cell: own.cell,
                 seen,
                 content: own.mine,
-                number: own.number,
+                number: own.number.or(moved),
+                under: under.filter(|_| is_plain && !is_moved),
+                is_moved,
+                typed,
             };
-            if to.seen == to.content {
+            if to.seen == to.content && !is_moved {
                 let words = format!("{name} already reads {}.", quoted(&mine));
                 self.there.push((words, Some(to)));
                 continue;
@@ -638,6 +657,21 @@ impl Meanwhile {
         Some((place, &place.parts[*part]))
     }
 
+    /// Which cell a change is in, if it isn't in a paragraph.
+    fn cell(&self, change: usize) -> Option<&Cell> {
+        match &self.at(change)?.0.to {
+            To::Cell(cell) => Some(cell),
+            To::Line(_) => None,
+        }
+    }
+
+    /// By what a change of a paragraph is known again.
+    fn key(&self, change: usize) -> [&str; 3] {
+        let words = |side| self.words(change, side);
+        let mine = self.text(change, Side::Other);
+        [mine, words(Side::Current), words(Side::Other)]
+    }
+
     /// Never [`By::Current`]: what only others have changed is no choice.
     pub fn by(&self, change: usize) -> By {
         self.at(change).map_or(By::Unknown, |(_, part)| part.by)
@@ -685,6 +719,9 @@ impl Meanwhile {
         if self.at(change).is_some_and(|(place, _)| place.is_away) {
             return "This isn’t on screen. Yours only goes there if it still reads as you last saw it.";
         }
+        if self.cell(change).is_some_and(|cell| cell.is_moved) {
+            return "Others have changed how this cell shows numbers. Yours comes with the format that it was typed in. Choose one.";
+        }
         match self.by(change) {
             By::Current | By::Other => "Only you have changed this.",
             By::Both => "Others have changed this too. Choose one.",
@@ -731,24 +768,40 @@ impl Meanwhile {
     /// The choices for a newer look at the same document. A choice stays where it still is between
     /// the same words, and the rest begins anew.
     pub fn carry(&self, picks: &[Option<Side>], new: &Self) -> Vec<Option<Side>> {
-        // A paragraph can have gone elsewhere, and a cell is always the same one.
-        fn key(of: &Meanwhile, change: usize) -> [&str; 4] {
-            let cell = match of.at(change) {
-                Some((place, _)) if matches!(place.to, To::Cell(_)) => place.name.as_str(),
-                _ => "",
-            };
-            let words = |side| of.words(change, side);
-            let mine = of.text(change, Side::Other);
-            [cell, mine, words(Side::Current), words(Side::Other)]
+        /// The changes of paragraphs by their words. A paragraph can have gone elsewhere.
+        fn by_words(of: &Meanwhile) -> HashMap<[&str; 3], Vec<usize>> {
+            let mut all: HashMap<_, Vec<usize>> = HashMap::new();
+            for at in 0..of.len() {
+                if of.cell(at).is_none() {
+                    all.entry(of.key(at)).or_default().push(at);
+                }
+            }
+            all
         }
-        let mut made: HashMap<_, Vec<Option<Side>>> = HashMap::new();
-        for (at, pick) in picks.iter().enumerate().take(self.len()).rev() {
-            made.entry(key(self, at)).or_default().push(*pick);
-        }
+        let (then, now) = (by_words(self), by_words(new));
+        let cells: HashMap<_, usize> = (0..self.len())
+            .filter_map(|at| Some((self.cell(at)?.name(), at)))
+            .collect();
+        let found = |at: usize| {
+            if let Some(cell) = new.cell(at) {
+                let old = *cells.get(&cell.name())?;
+                return self.cell(old)?.still(cell).then_some(old);
+            }
+            // With one more or less of the same words, nobody can say which of them it was.
+            let key = new.key(at);
+            let (old, own) = (then.get(&key)?, now.get(&key)?);
+            let nth = own.iter().position(|one| *one == at)?;
+            (old.len() == own.len()).then(|| old[nth])
+        };
+        let before = self.first_picks();
         let first = new.first_picks().into_iter().enumerate();
         let pick = |(at, first): (usize, Option<Side>)| {
-            let known = made.get_mut(&key(new, at)).and_then(Vec::pop).flatten();
-            known.or(first)
+            let kept = found(at).and_then(|old| {
+                let pick = picks.get(old).copied().flatten()?;
+                // What was chosen by itself isn't once somebody has to say.
+                (first.is_some() || before[old] != Some(pick)).then_some(pick)
+            });
+            kept.or(first)
         };
         first.map(pick).collect()
     }
@@ -789,6 +842,7 @@ impl Meanwhile {
                         cell: own.cell.clone(),
                         seen: own.seen.clone(),
                         content: own.content.clone(),
+                        number: own.under.clone(),
                     });
                     cells.extend(own.format());
                 }
@@ -879,6 +933,7 @@ fn collect(edits: &Edits, lines: &mut Vec<OwnLine>, cells: &mut Vec<OwnCell>) ->
                     cell,
                     seen,
                     content,
+                    number,
                 } = step
                 else {
                     rest.extend(did(&Edits::Workbook(vec![step.clone()])));
@@ -897,7 +952,7 @@ fn collect(edits: &Edits, lines: &mut Vec<OwnLine>, cells: &mut Vec<OwnCell>) ->
                     .iter_mut()
                     .find(|own| own.sheet == *sheet && own.cell == *cell);
                 match known {
-                    Some(own) => own.mine = content.clone(),
+                    Some(own) => (own.mine, own.under) = (content.clone(), number.clone()),
                     None => cells.push(OwnCell {
                         sheet: sheet.clone(),
                         cell: cell.clone(),
@@ -905,6 +960,7 @@ fn collect(edits: &Edits, lines: &mut Vec<OwnLine>, cells: &mut Vec<OwnCell>) ->
                         is_base: true,
                         mine: content.clone(),
                         number: None,
+                        under: number.clone(),
                     }),
                 }
             }
@@ -921,6 +977,7 @@ mod tests {
         Block, Cell as Filled, Cells, Deck, Locked, Paragraph, Shape, ShapeKind, Sheet, Slide,
         SlideParagraph, TextFormat, Word, Workbook,
     };
+    use aulora_api::files::ReviewedCell;
 
     const MINE: Option<Side> = Some(Side::Other);
     const THEIRS: Option<Side> = Some(Side::Current);
@@ -1129,6 +1186,7 @@ mod tests {
             yours: "blue tiles".into(),
             at: Some(files::Place::Paragraph { index: 0 }),
             now: Some("red tiles".into()),
+            cell: None,
         };
         // It went on by one paragraph since then.
         let now = ["New", "red tiles"];
@@ -1176,7 +1234,106 @@ mod tests {
             cell: cell.into(),
             seen,
             content: new,
+            number: None,
         }
+    }
+
+    /// The same step for a number that was read by this format.
+    fn under(mut step: SheetEdit, format: &str) -> SheetEdit {
+        if let SheetEdit::Set { number, .. } = &mut step {
+            *number = Some(format.into());
+        }
+        step
+    }
+
+    /// Gives the first cell this format.
+    fn showing(mut content: Content, format: &str) -> Content {
+        if let Content::Workbook(book) = &mut content {
+            let own = CellFormat {
+                number: Some(format.into()),
+                ..CellFormat::default()
+            };
+            book.formats = vec![CellFormat::default(), own];
+            book.cells[0].cells[0].format = 1;
+        }
+        content
+    }
+
+    #[test]
+    fn a_number_goes_along_with_the_format_that_it_was_typed_in() {
+        const DOLLARS: &str = "\"$\"0";
+        const EUROS: &str = "\"€\"0";
+        let number = CellContent::Number;
+        let step = |seen: f64| set("A1", number(seen), number(20.));
+        let edits = Edits::Workbook(vec![under(step(1.), DOLLARS)]);
+        let area = Area::new(0..200, 0..26);
+        let own = |now: f64, format| {
+            let now = showing(costs(&[("A1", number(now))]), format);
+            Meanwhile::new(Some(&edits), &[], &now, Some(("Costs", &area))).unwrap()
+        };
+        let same = own(1., DOLLARS);
+        assert_eq!((same.by(0), same.first_picks()), (By::Other, vec![MINE]));
+        let wanted = Edits::Workbook(vec![under(step(1.), DOLLARS)]);
+        assert_eq!(same.steps(&[MINE]), Ok(Some(wanted)));
+        // Somebody has made euros of it.
+        let other = own(1., EUROS);
+        assert_eq!((other.by(0), other.first_picks()), (By::Both, vec![None]));
+        assert!(other.who(0).contains("the format that it was typed in"));
+        let wanted = vec![step(1.), numbered("Costs", "A1", Some(DOLLARS))];
+        assert_eq!(other.steps(&[MINE]), Ok(Some(Edits::Workbook(wanted))));
+        // A choice for dollars is none for them.
+        assert_eq!(same.carry(&[THEIRS], &other), [None]);
+        // 20 euros aren't the 20 dollars either.
+        let there = own(20., EUROS);
+        assert_eq!((there.len(), there.there().count()), (1, 0));
+        assert_eq!(own(20., DOLLARS).len(), 0);
+    }
+
+    #[test]
+    fn a_text_that_others_wrote_over_does_not_become_a_formula() {
+        let text = |text: &str| CellContent::Text(text.into());
+        let review = |yours: CellContent| Review {
+            yours: "=1+1".into(),
+            at: Some(files::Place::Cell {
+                sheet: "Costs".into(),
+                cell: "A1".into(),
+            }),
+            now: Some("25%".into()),
+            cell: Some(ReviewedCell {
+                yours,
+                now: Some(text("25%")),
+            }),
+        };
+        let now = costs(&[("A1", text("25%"))]);
+        let area = Area::new(0..200, 0..26);
+        let own = |review| Meanwhile::new(None, &[review], &now, Some(("Costs", &area)));
+        for (yours, reads) in [
+            (text("=1+1"), "'=1+1"),
+            (CellContent::Formula("1+1".into()), "=1+1"),
+        ] {
+            let own = own(review(yours.clone())).unwrap();
+            assert_eq!(own.text(0, Side::Other), reads);
+            let wanted = vec![set("A1", text("25%"), yours)];
+            assert_eq!(own.steps(&[MINE]), Ok(Some(Edits::Workbook(wanted))));
+        }
+        // The words alone don't say which of the two it was, so nothing is made of them.
+        let mut alone = vec![review(text("=1+1")), review(text("=1+1"))];
+        alone[0].cell = None;
+        let own = Meanwhile::new(None, &alone, &now, Some(("Costs", &area))).unwrap();
+        let lost = "No place was found any more for “=1+1”.";
+        assert_eq!((own.len(), own.rest()), (1, &[lost.to_owned()][..]));
+    }
+
+    #[test]
+    fn a_choice_never_goes_to_another_paragraph_that_reads_the_same() {
+        let mut steps = typed(0, &["red", "blue"]);
+        steps.extend(typed(1, &["red", "blue"]));
+        let old = beside(steps.clone(), &["red", "red"]).unwrap();
+        assert_eq!(old.len(), 2);
+        // Somebody has written the first one, so only the second one is left.
+        let new = beside(steps, &["blue", "red"]).unwrap();
+        assert_eq!((new.len(), new.place(0)), (1, "Paragraph 2"));
+        assert_eq!(old.carry(&[THEIRS, MINE], &new), [MINE]);
     }
 
     #[test]
@@ -1198,7 +1355,7 @@ mod tests {
         let there: Vec<&str> = own.there().collect();
         assert_eq!(there, ["Costs, C1 already reads “6”."]);
         let wanted = vec![
-            set("A1", number(1.), number(3.)),
+            under(set("A1", number(1.), number(3.)), "General"),
             set("B2", number(9.), CellContent::Text("late".into())),
         ];
         assert_eq!(own.steps(&[MINE, MINE]), Ok(Some(Edits::Workbook(wanted))));
@@ -1252,24 +1409,6 @@ mod tests {
     }
 
     #[test]
-    fn the_words_of_the_server_are_no_typed_ones() {
-        let text = |text: &str| CellContent::Text(text.into());
-        for (words, wanted) in [
-            ("", CellContent::Empty),
-            ("-0.1", CellContent::Number(-0.1)),
-            ("46384", CellContent::Number(46_384.)),
-            ("=SUM(A1:A2)", CellContent::Formula("SUM(A1:A2)".into())),
-            ("TRUE", CellContent::Bool(true)),
-            ("25%", text("25%")),
-            ("007", text("007")),
-            ("2026-12-28", text("2026-12-28")),
-            ("=", text("=")),
-        ] {
-            assert_eq!(meant(words), wanted, "{words}");
-        }
-    }
-
-    #[test]
     fn a_choice_for_a_cell_stays_when_somebody_scrolls_away() {
         let number = CellContent::Number;
         let edits = Edits::Workbook(vec![
@@ -1295,7 +1434,7 @@ mod tests {
         assert_eq!((end.len(), &kept[..]), (3, &picks[..]));
         // The third one was there already, and is no choice down here either.
         assert_eq!(end.there().count(), 1);
-        let steps = vec![set("A2", number(9.), number(6.))];
+        let steps = vec![under(set("A2", number(9.), number(6.)), "General")];
         assert_eq!(end.steps(&kept), Ok(Some(Edits::Workbook(steps))));
         // Without that nobody would know here what the second one holds.
         assert_eq!(compare(&costs(&[]), 800..1_000).len(), 4);

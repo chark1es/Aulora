@@ -186,7 +186,7 @@ impl Devices {
 
     #[must_use]
     pub fn text(&self) -> String {
-        Value::Object(self.0.clone()).to_string()
+        serde_json::to_string(&self.0).unwrap_or_default()
     }
 
     /// `None` is the choice of the system.

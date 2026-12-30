@@ -103,6 +103,14 @@ pub struct Posting {
     pub args: Value,
     /// The slot and the revision of the draft that it came from.
     pub draft: Option<(String, u64)>,
+    /// The same with the words instead of the revision, for whoever can't wait until the draft is
+    /// stored: it is by the time that this is, because the store does everything in its order. What
+    /// was written there since then stays.
+    pub words: Option<(String, String)>,
+    /// The stream that keeps it once the server has it, because somebody else can still refuse it.
+    /// The text is JSON with `op`, `name`, `args` and `output`, in the slot of the operation's ID.
+    /// If there is no room in the outbox, the words are there too, without an `output`.
+    pub keeps: Option<String>,
 }
 
 /// An operation that has to leave now.
@@ -122,9 +130,17 @@ pub enum Answer<'a> {
 }
 
 /// What the store holds of an operation, as JSON: `{"name", "args"}`, and `"copy"` with an ID if
-/// a reply goes to the channel too.
-fn write(name: &str, args: &impl Serialize, copy: Option<&Id>) -> Option<Vec<u8>> {
+/// a reply goes to the channel too, and `"keeps"` with a stream: see [`Posting::keeps`].
+fn write(
+    name: &str,
+    args: &impl Serialize,
+    copy: Option<&Id>,
+    keeps: Option<&str>,
+) -> Option<Vec<u8>> {
     let mut saved = json!({"name": name, "args": args});
+    if let Some(stream) = keeps {
+        saved["keeps"] = stream.into();
+    }
     if let Some(copy) = copy {
         saved["copy"] = copy.as_str().into();
     }
@@ -165,7 +181,7 @@ pub fn save(
 ) -> Result<()> {
     let copy = copy.filter(|_| message.thread.is_some());
     let payload =
-        write(SendMessage::NAME, message, copy).ok_or(Error::Invalid("operation payload"))?;
+        write(SendMessage::NAME, message, copy, None).ok_or(Error::Invalid("operation payload"))?;
     let submission = Submission {
         id: id.as_str(),
         stream: &format!("chat:{}", message.channel),
@@ -178,11 +194,20 @@ pub fn save(
 }
 
 /// Stores any other command, with the draft that it came from, as [`save`] does. An error
-/// means that nothing was saved.
+/// means that it won't leave. Then its words are still in the draft, or where [`Posting::keeps`]
+/// says, but never in neither: somebody can have typed the next ones already.
 pub fn post(store: &mut Store, posting: &Posting) -> Result<()> {
-    let payload = write(&posting.name, &posting.args, None);
+    let payload = write(&posting.name, &posting.args, None, posting.keeps.as_deref());
     let payload = payload.ok_or(Error::Invalid("operation payload"))?;
-    let draft = posting.draft.as_ref();
+    let source = match &posting.words {
+        None => posting.draft.clone(),
+        Some((slot, words)) => {
+            let there = store.draft(&posting.stream, slot)?;
+            let is_same = !words.is_empty() && there.text == *words;
+            is_same.then(|| (slot.clone(), there.revision))
+        }
+    };
+    let draft = source.as_ref();
     let submission = Submission {
         id: posting.id.as_str(),
         stream: &posting.stream,
@@ -190,8 +215,24 @@ pub fn post(store: &mut Store, posting: &Posting) -> Result<()> {
         replaces: None,
         draft: draft.map(|(slot, revision)| (slot.as_str(), *revision)),
     };
-    store.enqueue(&submission)?;
-    Ok(())
+    let Err(error) = store.enqueue(&submission) else {
+        return Ok(());
+    };
+    if let (Some(stream), Some((slot, revision))) = (&posting.keeps, draft) {
+        let text = kept(&posting.id, &posting.name, &posting.args, None);
+        let from = (posting.stream.as_str(), slot.as_str(), *revision);
+        // If this doesn't work either, the draft still has them.
+        let _ = store.set_aside(from, (stream.as_str(), posting.id.as_str()), &text);
+    }
+    Err(error)
+}
+
+/// What [`Posting::keeps`] keeps. Without an `output` the server has never had it.
+fn kept(op: &Id, name: &str, args: &Value, output: Option<&Value>) -> String {
+    let kept = json!({"op": op, "name": name, "args": args, "output": output});
+    // `Value::to_string` can indent too. That is 1.3 kB of a web page's first download, which
+    // `write` doesn't need.
+    serde_json::to_string(&kept).unwrap_or_default()
 }
 
 /// Tries a failed message or command again, as a new one at the end.
@@ -224,15 +265,26 @@ pub fn send(due: Vec<Next>, mut leave: impl FnMut(Next) -> bool, mut left: impl 
     }
 }
 
-/// The server has this operation. The copy of a reply takes its place.
-fn acknowledge(store: &mut Store, op: &Id, sequence: i64) -> bool {
+/// The server has this operation. The copy of a reply takes its place, and what somebody else can
+/// still refuse goes to where it is kept.
+fn acknowledge(store: &mut Store, op: &Id, sequence: i64, output: &Value) -> bool {
     let operations = store.operations().unwrap_or_default();
     let own = operations.iter().find(|own| own.id == op.as_str());
+    let keeps = own.and_then(|own| {
+        let saved: Value = serde_json::from_slice(&own.payload).ok()?;
+        let stream = saved.get("keeps")?.as_str()?.to_owned();
+        let (name, args) = read(own)?;
+        Some((stream, kept(op, &name, &args, Some(output))))
+    });
+    if let Some((stream, text)) = keeps {
+        let place = (stream.as_str(), op.as_str());
+        return store.settle(op.as_str(), sequence, place, &text).is_some();
+    }
     let copy = own.and_then(|own| {
         let id = copied(own)?;
         let (_, args) = read(own)?;
         let message = copy_of(&aulora_api::read(&args)?);
-        let payload = write(SendMessage::NAME, &message, None)?;
+        let payload = write(SendMessage::NAME, &message, None, None)?;
         Some((id, own.stream.clone(), payload))
     });
     let Some((id, stream, payload)) = copy else {
@@ -399,7 +451,13 @@ impl Outbox {
             },
         };
         let changed = match reply {
-            Reply::Acknowledged(sequence) => acknowledge(store, op, sequence),
+            Reply::Acknowledged(sequence) => {
+                let output = match answer {
+                    Answer::Done(output) => output,
+                    Answer::Failed(_) | Answer::Absent => &Value::Null,
+                };
+                acknowledge(store, op, sequence, output)
+            }
             Reply::Conflict => {
                 let reason = match answer {
                     Answer::Failed(failure) => reason_of(failure.code),
@@ -741,6 +799,67 @@ mod tests {
         assert_eq!((next.call.op, next.call.args), (id("a2"), args));
         client.done("a2");
         assert_eq!(client.pump(1, 8), ["a3"]);
+    }
+
+    #[test]
+    fn a_command_takes_its_words_and_leaves_them_where_they_are_kept() {
+        let mut client = Client::with(&[]);
+        let posting = |op: &str, words: &str| Posting {
+            id: id(op),
+            stream: "user:mira".into(),
+            name: "github.comment".into(),
+            args: json!({"body": words}),
+            draft: None,
+            words: Some(("comment".into(), words.into())),
+            keeps: Some("letters".into()),
+        };
+        let draft = |client: &Client| client.store.draft("user:mira", "comment").unwrap();
+        let _ = client.store.save_draft("user:mira", "comment", 0, "Fine.");
+        post(&mut client.store, &posting("a1", "Fine.")).unwrap();
+        assert_eq!(draft(&client).text, "");
+        // Somebody has typed on since these left.
+        let there = draft(&client).revision;
+        let _ = client
+            .store
+            .save_draft("user:mira", "comment", there, "And more.");
+        post(&mut client.store, &posting("a2", "And")).unwrap();
+        assert_eq!(draft(&client).text, "And more.");
+
+        assert!(client.answer("a1", Answer::Done(&json!("m1"))));
+        assert_eq!(client.outbox.posted(&client.store).unwrap().len(), 1);
+        let kept = client.store.draft("letters", "a1").unwrap().text;
+        let kept: Value = serde_json::from_str(&kept).unwrap();
+        let args = json!({"body": "Fine."});
+        let wanted = json!({"op": "a1", "name": "github.comment", "args": args, "output": "m1"});
+        assert_eq!(kept, wanted);
+        // A refused one stays in the outbox, and only there.
+        let refused = failure(Code::Denied, None);
+        assert!(client.answer("a2", Answer::Failed(&refused)));
+        assert_eq!(client.store.drafts("letters").unwrap().texts.len(), 1);
+    }
+
+    #[test]
+    fn words_without_room_are_set_aside_before_the_next_ones() {
+        let names: Vec<_> = (0..32).map(|number| format!("a{number}")).collect();
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let mut client = Client::with(&names);
+        let _ = client.store.save_draft("user:mira", "comment", 0, "Fine.");
+        let posting = Posting {
+            id: id("b1"),
+            stream: "user:mira".into(),
+            name: "github.comment".into(),
+            args: json!({"body": "Fine."}),
+            draft: None,
+            words: Some(("comment".into(), "Fine.".into())),
+            keeps: Some("letters".into()),
+        };
+        assert_eq!(post(&mut client.store, &posting), Err(Error::Full));
+        let draft = client.store.draft("user:mira", "comment").unwrap();
+        assert_eq!(draft.text, "");
+        let kept = client.store.draft("letters", "b1").unwrap().text;
+        let kept: Value = serde_json::from_str(&kept).unwrap();
+        assert_eq!(kept["args"]["body"], "Fine.");
+        assert!(kept["output"].is_null());
     }
 
     #[test]

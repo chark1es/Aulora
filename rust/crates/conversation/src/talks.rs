@@ -38,6 +38,10 @@ const KEPT_AGAIN: &str = "What you write is saved on this device again.";
 const KEEP_AGAIN: u64 = 5_000;
 /// How often to look whether the last page of a long list of channels is here. Nobody says so.
 const LOOK: u64 = 1_000;
+/// How long to wait before a conversation that is closed is asked for again. Each time it is
+/// twice as long, up to a bit more than five minutes.
+const ASK_AGAIN: u64 = 5_000;
+const LONGEST: u32 = 6;
 
 /// What an app has to do after a call, all of it before the next one. Afterwards take
 /// [`Accounts::told`] too, as after every use of the accounts, and pass it on.
@@ -138,6 +142,9 @@ struct Talk {
     reader: Option<Reader>,
     /// When to call its `tick`.
     wake: Option<u64>,
+    /// When to ask for it again if it is closed, and how often that was already.
+    ask_at: Option<u64>,
+    asked: u32,
 }
 
 /// Whose answer it is.
@@ -166,9 +173,6 @@ pub struct Talks {
     /// Text of conversations that nobody has open any more. It goes below a draft that the
     /// store still looks for.
     late: BTreeMap<Id, BTreeMap<Slot, String>>,
-    /// What is written in closed conversations, if the store goes with the app. See
-    /// [`Self::remember`].
-    closed: BTreeMap<Id, Vec<String>>,
     /// Messages that nobody has confirmed yet, each with its channel and what someone wrote.
     /// Its conversation can be closed before that.
     sending: BTreeMap<Id, (Id, Rescued)>,
@@ -243,7 +247,6 @@ impl Talks {
             me,
             talks: BTreeMap::new(),
             late: BTreeMap::new(),
-            closed: BTreeMap::new(),
             sending: BTreeMap::new(),
             unkept: BTreeMap::new(),
             trouble: None,
@@ -299,9 +302,8 @@ impl Talks {
         let late = self.late.values().flat_map(BTreeMap::values);
         let late = late.map(String::as_str);
         let open = self.talks.values().flat_map(|talk| talk.talk.written());
-        let closed = self.closed.values().flatten().map(String::as_str);
         let late = late.filter(|text| !text.trim().is_empty());
-        open.chain(late).chain(self.unkept()).chain(closed)
+        open.chain(late).chain(self.unkept())
     }
 
     pub fn search(&self) -> &Search {
@@ -334,28 +336,17 @@ impl Talks {
                 talk,
                 reader: None,
                 wake: None,
+                ask_at: None,
+                asked: 0,
             };
-            self.closed.remove(channel);
             self.talks.insert(channel.clone(), talk);
             self.apply(accounts, channel, first, now, &mut step);
         }
         self.finish(step, now)
     }
 
-    /// Call it before [`Self::close`] if this account's store is only in memory. Then
-    /// [`Self::written`] still has what somebody wrote there.
-    pub fn remember(&mut self, channel: &Id) {
-        let Some(talk) = self.talks.get(channel) else {
-            return;
-        };
-        let texts: Vec<String> = talk.talk.written().map(str::to_owned).collect();
-        if !texts.is_empty() {
-            self.closed.insert(channel.clone(), texts);
-        }
-    }
-
-    /// What nobody has but the memory, because the disk refused it. It goes with the app.
-    pub fn unkept(&self) -> impl Iterator<Item = &str> {
+    /// What nobody has but the memory, because the disk refused it.
+    fn unkept(&self) -> impl Iterator<Item = &str> {
         let texts = self.unkept.values().filter_map(|keep| match keep {
             Keep::Draft { text, .. } => Some(text.as_str()),
             _ => None,
@@ -493,6 +484,14 @@ impl Talks {
                 continue;
             };
             let out = talk.talk.hear(news, clock);
+            if !talk.talk.is_closed() {
+                (talk.ask_at, talk.asked) = (None, 0);
+            } else if matches!(news, News::Closed { stream, .. } if *stream == talk.talk.stream()) {
+                // Mostly the list of channels says next that it is gone. But this can also come
+                // after the channel is there again.
+                talk.ask_at = Some(now.ticks + (ASK_AGAIN << talk.asked));
+                talk.asked = (talk.asked + 1).min(LONGEST);
+            }
             self.apply(accounts, &channel, out, now, step);
         }
         if matches!(news, News::Closed { .. }) {
@@ -582,6 +581,22 @@ impl Talks {
         stays.extend(self.talks.keys().cloned());
         step.jobs.push(Job(Work::Retain(stays)));
         self.readable = Some(readable);
+        for channel in self.talks.keys().cloned().collect::<Vec<_>>() {
+            self.ask_again(accounts, &channel, now, step);
+        }
+    }
+
+    /// A conversation that is still on screen is there again once its channel is. The server
+    /// has ended its stream for good, and says nothing of it.
+    fn ask_again(&mut self, accounts: &mut Accounts, channel: &Id, now: Clock, step: &mut Step) {
+        let readable = self.readable.as_ref();
+        let is_back = readable.is_some_and(|readable| readable.contains(channel));
+        let talk = self.talks.get_mut(channel).filter(|_| is_back);
+        if let Some(talk) = talk.filter(|talk| talk.talk.is_closed()) {
+            talk.ask_at = None;
+            let out = talk.talk.ask_again();
+            self.apply(accounts, channel, out, now, step);
+        }
     }
 
     /// Every channel that the memory still has something of, although nobody has it open.
@@ -618,7 +633,6 @@ impl Talks {
     }
 
     fn forget_unkept(&mut self, channel: &Id) -> Vec<Keep> {
-        self.closed.remove(channel);
         let all = std::mem::take(&mut self.unkept).into_iter();
         let (gone, kept): (BTreeMap<_, _>, BTreeMap<_, _>) =
             all.partition(|((of, _), _)| of == channel);
@@ -946,6 +960,7 @@ impl Talks {
             }
             Came::Answered => self.pump(now, step),
             Came::Cursor(channel, from) => self.index_follows(accounts, channel, from, now, step),
+            Came::Cursors(kept) => self.index.known(kept),
             Came::Next(next, progress) => {
                 let before = self.index.progress();
                 let (fills, wake) = self.index.next(next, progress, clock);
@@ -1010,6 +1025,13 @@ impl Talks {
                 let out = talk.talk.tick(clock);
                 self.apply(accounts, &channel, out, now, &mut step);
             }
+        }
+        let due = self.talks.iter().filter(|(_, talk)| over(talk.ask_at));
+        for channel in due.map(|(id, _)| id.clone()).collect::<Vec<_>>() {
+            if let Some(talk) = self.talks.get_mut(&channel) {
+                talk.ask_at = None;
+            }
+            self.ask_again(accounts, &channel, now, &mut step);
         }
         if over(self.again) {
             self.again = None;
@@ -1662,6 +1684,10 @@ impl Talks {
             let clock = self.clock(accounts, now);
             let open: BTreeSet<Id> = self.talks.keys().cloned().collect();
             self.index.set_slow(slow, clock);
+            if !slow {
+                let all = channels.iter().map(|(id, _)| id.clone()).collect();
+                step.jobs.push(Job(Work::Cursors(all)));
+            }
             let (fills, wake) = self.index.run(channels, open, clock);
             self.fill(accounts, fills, wake, now, &mut step);
         }
@@ -1710,7 +1736,13 @@ impl Talks {
                     }
                     None => step.jobs.push(Job(Work::Fill(None))),
                 },
-                Fill::Save(page) => step.jobs.push(Job(Work::Fill(page))),
+                Fill::Save(page) => {
+                    let messages = page.iter().flat_map(|page| &page.messages);
+                    if self.receive_results(messages) {
+                        step.says.push(Say::Found);
+                    }
+                    step.jobs.push(Job(Work::Fill(page)));
+                }
             }
         }
     }
@@ -1792,8 +1824,10 @@ impl Talks {
         }
     }
 
-    /// Whatever is followed for a conversation or for the index can also be among the results.
+    /// Whatever is followed for a conversation or for the index can also be among the results, or
+    /// belong to them now.
     fn refresh_results(&mut self, news: &News) -> bool {
+        // Most of the time nobody searches, and then nothing is read twice.
         if !self.search.is_shown() {
             return false;
         }
@@ -1807,19 +1841,27 @@ impl Talks {
             }
             News::Snapshot { stream, data, .. } if stream.starts_with("chat:") => {
                 let found = ChannelSnapshot::deserialize(data);
-                let messages = found.map(|found| found.window.messages);
-                let mut changed = false;
-                for message in messages.unwrap_or_default() {
-                    changed |= self.search.receive(&message);
-                }
-                changed
+                found.is_ok_and(|found| self.receive_results(&found.window.messages))
             }
             _ => false,
         }
     }
 
+    /// True if the results are others now.
+    fn receive_results<'a>(&mut self, messages: impl IntoIterator<Item = &'a Message>) -> bool {
+        if !self.search.is_shown() {
+            return false;
+        }
+        let mut changed = false;
+        for message in messages {
+            changed |= self.search.receive(message);
+        }
+        changed
+    }
+
     fn finish(&self, mut step: Step, now: Clock) -> Step {
-        let talks = self.talks.values().filter_map(|talk| talk.wake);
+        let talks = self.talks.values();
+        let talks = talks.flat_map(|talk| [talk.wake, talk.ask_at]).flatten();
         let all = talks.chain(self.again).chain(self.index_wake);
         let all = all.chain(self.keep_at).chain(self.look_at);
         let all = all.chain(self.files.wake());

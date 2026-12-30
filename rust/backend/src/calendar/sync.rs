@@ -604,6 +604,7 @@ async fn store(ctx: &mut Ctx, calendar: &str, entry: Entry, kept: Option<Window>
             id,
             series,
             original_at,
+            version,
         } => {
             sqlx::query(SAVE)
                 .bind(calendar)
@@ -614,7 +615,7 @@ async fn store(ctx: &mut Ctx, calendar: &str, entry: Entry, kept: Option<Window>
                 .bind(None::<i64>)
                 .bind(false)
                 .bind(true)
-                .bind("")
+                .bind(version)
                 .bind("")
                 .execute(ctx.db())
                 .await?;

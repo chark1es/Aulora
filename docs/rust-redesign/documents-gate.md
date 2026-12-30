@@ -50,9 +50,15 @@ shows what was typed and offers to save it beside the other version. How a place
 in `server`, unless it says `engines`. `a_change_that_would_mean_something_else_now_is_not_saved` ◦ goes from the request to
 the history, for a formula, a cell in Word, a link, a column, a mark and a slide.
 
+**The rule:** everything that an edit reads, replaces or takes away is compared. For what isn't, the edit is only made to
+the very version that the person saw. Three tests try that with changes at random and names for rows, columns and paragraphs
+that no file has: `whatever_happens_to_a_sheet_an_old_edit_gets_into_its_own_cell_or_nowhere` ◦,
+`whatever_happens_to_a_table_an_old_edit_gets_into_its_own_row_or_nowhere` ◦ and
+`whatever_somebody_does_no_paragraph_is_taken_for_another` ◦. `AULORA_ORACLE_ROUNDS` lets the first two run longer, by hand.
+
 | Kind of change | What is compared, next to the place | Test |
 | --- | --- | --- |
-| Word: typing, splitting | The paragraph's text | `an_old_edit_follows_its_paragraph_or_is_moved`, `an_old_edit_stays_out_of_a_paragraph_that_only_looks_the_same` ◦ |
+| Word: typing, splitting | The paragraph's text. Of letters that are typed over, also the look and the links: `letters_that_somebody_linked_are_not_typed_over` ◦ | `an_old_edit_follows_its_paragraph_or_is_moved`, `an_old_edit_stays_out_of_a_paragraph_that_only_looks_the_same` ◦ |
 | Word: a new table | The text of the paragraph before it | The same |
 | Word: the look of a text | The text, and those things about its look that the edit sets | `an_old_edit_overwrites_no_link_and_no_look_of_somebody_else` ◦ |
 | Word: a link | The links that it touches, with their ends and addresses, and the colour and the line that it changes | The same |
@@ -60,33 +66,41 @@ the history, for a formula, a cell in Word, a link, a column, a mark and a slide
 | Word: joining two paragraphs | Both texts, and the style, side and list of the second, which go | The same |
 | Word: removing a paragraph, a row, a column | All that goes, down to the pictures | `an_old_edit_removes_nothing_that_was_changed_since` |
 | Word: a new row or column | The texts of the whole table | The same |
-| Slides: typing, splitting | The paragraph's text | `an_old_edit_follows_its_slide`, `an_old_edit_knows_two_slides_that_look_the_same_apart` ◦ |
+| Slides: typing, splitting | The paragraph's text, and the look of letters that are typed over | `an_old_edit_follows_its_slide`, `an_old_edit_knows_two_slides_that_look_the_same_apart` ◦, `an_old_edit_knows_a_slide_that_was_removed_from_the_next_one` ◦ |
 | Slides: the look of a text or a paragraph, joining | As in Word | `an_old_look_of_a_text_on_a_slide_overwrites_none_of_somebody_else` ◦ |
 | Slides: a new one, a copy | The slide that it goes in front of, or that is copied; for a new one all layouts | `an_old_edit_knows_two_slides_that_look_the_same_apart` ◦ |
 | Slides: moving one | The order of all slides | The same |
 | Slides: removing one | All of it, with its notes and pictures | `an_old_edit_removes_nothing_that_was_changed_since` for the comparison, `a_slide_goes_with_what_its_speaker_reads` in `engines` |
 | Slides: placing a shape | Where it was | `an_old_edit_overwrites_no_shape_of_somebody_else` ◦ |
 | Slides: filling and lining a shape | Its fill, and the colour and width of its line, as far as the edit sets them | The same |
-| Excel: a cell | What it held | `an_old_edit_of_a_cell_stays_out_of_a_sheet_that_shifted`, `rows_stand_only_if_nothing_else_could_have_happened` ◦ |
-| Excel: a formula | Also the cells that it reads, through names and tables, and that nothing shifted on their sheets. If that can't be told, as with `INDIRECT`, all sheets and names | `an_old_formula_is_only_written_if_it_reads_the_same_cells` ◦ |
+| Excel: a cell | What it held, and for a number how the cell shows numbers | `an_old_edit_of_a_cell_stays_out_of_a_sheet_that_shifted`, `rows_stand_only_if_nothing_else_could_have_happened` ◦, `a_line_stands_only_if_it_could_not_have_moved` ◦, `a_typed_number_goes_only_into_a_cell_that_shows_it_as_it_was_read` ◦ |
+| Excel: a formula | Also the cells that it reads, through names and tables, and that nothing shifted on their sheets. If that can't be told, as with `INDIRECT`, all sheets and names | `an_old_formula_is_only_written_if_it_reads_the_same_cells` ◦, `an_old_formula_stays_out_of_rows_that_look_alike` ◦ |
 | Excel: the look of cells | Those things about their look that the edit sets | `an_old_edit_overwrites_no_look_of_somebody_else_in_a_sheet` ◦ |
 | Excel: widths and heights | The widths or heights that it sets | The same |
 | Excel: showing cells as one, or apart again | The cells there that are shown as one | The same |
 | Excel: new rows and columns | Nothing: none is replaced | `an_old_change_of_sheets_or_rows_needs_them_where_they_were` ◦ |
 | Excel: removing rows, columns, a sheet | All that goes | `an_old_edit_removes_nothing_that_was_changed_since` |
-| Excel: a new sheet, moving one | The names, numbers and order of all sheets | The same |
-| Excel: another name for a sheet | Its name and its number | The same |
+| Excel: a new sheet, moving one | The names, numbers and order of all sheets | `an_old_change_of_sheets_or_rows_needs_them_where_they_were` ◦, `a_sheet_that_an_old_edit_adds_is_known_to_its_next_steps` ◦ |
+| Excel: another name for a sheet | Its name, its number, and that anything of it is still there | `an_old_change_of_sheets_or_rows_needs_them_where_they_were` ◦ |
 | PDF: a highlight, a drawing, a comment | What the page shows but for its marks | `an_old_mark_goes_only_onto_the_page_that_it_was_made_for` ◦, `a_page_shows_the_same_until_something_but_a_mark_changes_it` ◦ |
 | PDF: taking a mark off | Its name and its text | `a_mark_is_taken_off_again_unless_somebody_was_faster` |
 | A picture: turning, cutting | Nothing: with another version there it is always `Moved` | `an_old_change_of_a_picture_is_never_made_to_another` ◦ |
-| Text | The lines that it touches | `text_and_tables_keep_what_others_wrote`, `an_old_change_of_columns_fits_only_the_same_rows` ◦ |
-| CSV: a field, removing a row | The whole row | `text_and_tables_keep_what_others_wrote` |
-| CSV: a new row | The first row, and how many columns there are | `an_old_change_of_columns_fits_only_the_same_rows` ◦ |
+| Text | The lines that it touches, and one beside whatever is put in | `what_is_put_at_an_edge_needs_a_line_that_stayed` ◦, `text_and_tables_keep_what_others_wrote`, `an_old_change_of_columns_fits_only_the_same_rows` ◦ |
+| CSV: a field, removing a row | The whole row, also one on several lines | `text_and_tables_keep_what_others_wrote`, `two_who_fill_the_same_empty_field_do_not_write_it_together` ◦ |
+| CSV: a new row | The first row, how many columns there are, and the row that it goes in front of | `an_old_change_of_columns_fits_only_the_same_rows` ◦ |
 | CSV: a new column, removing one | The whole file | The same |
-| Google Docs, Sheets and Slides | The same questions, by what Google says of a document. For a new look or a link in a doc, all that Google says of the paragraph. Typing and new paragraphs, tables, rows and columns in a doc are put together by Google itself, as long as it still knows the revision | `a_stale_edit_of_a_google_doc_needs_the_same_place_and_the_same_look` ◦, `what_others_wrote_in_a_sheet_is_never_overwritten_unseen`, `a_slide_goes_only_if_all_of_it_is_what_the_person_saw` |
+| Google Docs: typing, new paragraphs, tables, rows and columns | Nothing: Google puts them together with what others write, as long as it still knows the revision. After that as in Word | `others_who_write_at_the_same_time_lose_nothing` |
+| Google Docs: typing over, a look, a link, joining | All that Google says of the paragraph, and only for the very revision | `a_stale_edit_of_a_google_doc_needs_the_same_place_and_the_same_look` ◦, `letters_that_are_typed_over_go_and_new_ones_take_nothing` ◦ |
+| Google Docs: removing a paragraph, a row, a column | The same, with the colours, borders and sizes of cells | `nothing_that_somebody_has_just_written_is_removed_unseen`, `a_row_goes_with_the_look_of_its_cells` ◦ |
+| Google Sheets: a cell | What it held, its row, the first cell of its column, how many rows and columns the sheet has, and for a number how the cell shows numbers | `what_others_wrote_in_a_sheet_is_never_overwritten_unseen`, `a_row_that_comes_at_the_edge_of_what_somebody_sees_gets_nothing_of_theirs` ◦ |
+| Google Sheets: the look of cells, widths and heights | Those things that the edit sets, and the rows or columns | `whatever_an_edit_of_a_sheet_reads_or_replaces_is_as_the_person_saw_it` ◦ |
+| Google Sheets: a formula, and everything else | Nothing, so nobody may have changed the spreadsheet since | The same, `nothing_that_somebody_has_just_written_is_deleted_unseen` |
+| Google Slides | As in PowerPoint. A slide, a shape and a layout have names there that stay | `a_slide_goes_only_if_all_of_it_is_what_the_person_saw`; the looks by code |
+| One version made of two, in Excel | Every formula that comes along or that reads what is changed has to read the same cells in both, and the sheets that are changed have the same rows and columns | `a_solution_of_both_versions_takes_no_formula_that_reads_other_cells` ◦, `a_decision_between_two_versions_brings_no_formula_that_reads_other_cells` ◦ |
 
-What nothing can tell: a row of a workbook that was taken out while another one was put in between the same two rows. A
-file has no name for a row.
+What nothing can tell: a row of a workbook that was taken out while another one was put in between the same two rows, and
+rows behind the last one that holds something. A file has no name for a row. A review in Google Sheets says what both sides
+hold, and not only their words: `a_review_of_a_cell_says_what_both_sides_hold` ◦.
 
 ## Google Docs, Sheets and Slides
 

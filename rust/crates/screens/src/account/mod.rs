@@ -19,7 +19,7 @@ use aulora_api::{
     notifications::RevokeDevice,
     people::{GetProfile, RemoveAvatar},
 };
-use aulora_api_client::Secret;
+use aulora_api_client::{Secret, is_authenticator};
 use aulora_settings::{Field, Page, Picture, Seen as Answer, Settings};
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +38,8 @@ use crate::{
     with_switch,
 };
 
+const ODD_CODE: &str =
+    "The server named no address of an authenticator app. Type the key into yours.";
 pub(crate) const HIDING: &str = "Hide Aulora in the app switcher";
 
 /// What can be open on top of the first screen of the account.
@@ -567,8 +569,11 @@ impl Client {
         // What somebody wrote where they can't be any more waits for them to copy it, and is
         // nowhere else.
         let mut rescued = self.rescued.iter();
-        let has_others = !settings.changed_pages().is_empty()
-            || self.sections.people.has_words(account)
+        // The store in the memory has nothing, but signing out takes the one that didn't open too.
+        let has_others = self.rooms.unopened.contains(&account)
+            || !settings.changed_pages().is_empty()
+            || !self.sections.setting.is_read(account)
+            || self.sections.people.has_words(account) != Some(false)
             || self.sections.services.has_words(account) != Some(false)
             || comments
             || rescued.any(|(number, _)| *number == account);
@@ -646,6 +651,12 @@ impl Client {
             Act::OpenAuthenticator | Act::CopyKey => {
                 let settings = self.sections.setting.of(account);
                 let own = settings.and_then(Settings::enrolling);
+                // The server says it, so it can lead anywhere.
+                let is_odd = own.is_some_and(|own| !is_authenticator(own.address.expose()));
+                if *act == Act::OpenAuthenticator && is_odd {
+                    self.tell(ODD_CODE);
+                    return vec![];
+                }
                 self.hints.extend(own.map(|own| match act {
                     Act::CopyKey => Hint::CopySecret(own.key.clone()),
                     _ => Hint::Authenticator(own.address.clone()),

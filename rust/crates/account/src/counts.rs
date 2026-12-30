@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_api::{Id, chat::Unread};
 use aulora_api_client::Reader;
-use aulora_client_chat::unread::is_late;
+use aulora_client_chat::unread::Turns;
 
 /// The server allows 256 streams on one connection, and open channels need some too.
 /// Channels beyond this many are asked for now and then.
@@ -21,6 +21,7 @@ pub(crate) struct Counts {
     channels: BTreeSet<Id>,
     unread: BTreeMap<Id, Unread>,
     following: BTreeMap<Id, Reader>,
+    turns: Turns,
     /// Those that a question is on its way for.
     asked: BTreeSet<Id>,
     /// All of them are to be asked for again.
@@ -72,9 +73,10 @@ impl Counts {
         (new.cloned().collect(), gone)
     }
 
-    /// The question for these is on its way.
-    pub fn asking(&mut self, channels: &[Id]) {
+    /// The question for these is on its way. Its answer needs the number.
+    pub fn asking(&mut self, channels: &[Id]) -> u64 {
         self.asked.extend(channels.iter().cloned());
+        self.turns.ask()
     }
 
     /// Nobody will answer for these.
@@ -85,13 +87,13 @@ impl Counts {
     }
 
     /// The answer. Returns the channels to follow, each from its own event on.
-    pub fn answered(&mut self, wanted: &[Id], found: Vec<Unread>) -> Vec<(Id, i64)> {
+    pub fn answered(&mut self, wanted: &[Id], turn: u64, found: Vec<Unread>) -> Vec<(Id, i64)> {
         self.unanswered(wanted);
         let mut free = FOLLOWED.saturating_sub(self.following.len());
         let mut follow = vec![];
         for one in found {
             let (id, cursor) = (one.channel.clone(), one.cursor);
-            if self.take(one) && !self.following.contains_key(&id) && free > 0 {
+            if self.take(one, turn) && !self.following.contains_key(&id) && free > 0 {
                 free -= 1;
                 follow.push((id, cursor));
             }
@@ -104,12 +106,12 @@ impl Counts {
     }
 
     /// What the server counted. False if the channel doesn't count any more.
-    pub fn take(&mut self, one: Unread) -> bool {
+    pub fn take(&mut self, one: Unread, turn: u64) -> bool {
         if !self.channels.contains(&one.channel) {
             return false;
         }
         let known = self.unread.get(&one.channel);
-        if known.is_none_or(|known| !is_late(&one, known)) {
+        if self.turns.takes(&one, turn, known) {
             self.unread.insert(one.channel.clone(), one);
         }
         true
@@ -123,12 +125,11 @@ impl Counts {
 
     /// The channels to ask for now: all, or those without a stream of their own.
     pub fn due(&mut self) -> Vec<Id> {
+        // Also those with a question on its way: that was asked before.
         let all = std::mem::take(&mut self.stale);
-        let waits = |id: &&Id| !self.asked.contains(*id);
-        let due = self.channels.iter().filter(waits);
-        due.filter(|id| all || !self.following.contains_key(*id))
-            .cloned()
-            .collect()
+        let waits = |id: &&Id| !self.asked.contains(*id) && !self.following.contains_key(*id);
+        let due = self.channels.iter().filter(|id| all || waits(id));
+        due.cloned().collect()
     }
 
     /// Whether some have no stream of their own.

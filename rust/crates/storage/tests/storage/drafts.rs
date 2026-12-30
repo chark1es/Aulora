@@ -54,24 +54,78 @@ fn a_cleared_draft_cannot_be_restored_by_an_old_view() -> Result<()> {
 #[test]
 fn a_store_knows_which_words_only_the_memory_has() -> Result<()> {
     let mut store = Device::new().open()?;
-    let refused = |store: &Store| {
-        let all = store.refused().map(|(of, slot)| format!("{of}/{slot}"));
+    let risks = |store: &Store| {
+        let all = store.risks().into_iter().map(|risk| {
+            assert_eq!(risk.why, Why::Refused);
+            format!("{}/{}", risk.stream, risk.place)
+        });
         all.collect::<Vec<_>>()
     };
     let long = "a".repeat(MAX_DRAFT + 1);
     assert!(store.save_draft("design", "main", 0, &long).is_err());
     assert!(store.save_draft("design", "thread", 0, &long).is_err());
     assert!(store.save_draft("random", "main", 0, &long).is_err());
-    assert_eq!(
-        refused(&store),
-        ["design/main", "design/thread", "random/main"]
-    );
+    let all = ["design/main", "design/thread", "random/main"];
+    assert_eq!(risks(&store), all);
+    // Other words in the same place are another thing to lose, and the same ones aren't.
+    let before = store.risks();
+    assert!(store.save_draft("design", "main", 0, &long).is_err());
+    assert_eq!(store.risks(), before);
+    let other = "b".repeat(MAX_DRAFT + 1);
+    assert!(store.save_draft("design", "main", 0, &other).is_err());
+    assert_eq!(risks(&store), all);
+    let changed = store
+        .risks()
+        .into_iter()
+        .filter(|risk| !before.contains(risk));
+    assert_eq!(changed.count(), 1);
     // It worked in the end, or nobody may read the stream any more.
     let _ = store.save_draft("design", "main", 0, "short")?;
     let _ = store.purge(&["random"]);
-    assert_eq!(refused(&store), ["design/thread"]);
+    assert_eq!(risks(&store), ["design/thread"]);
     let _ = store.save_draft("design", "thread", 0, "")?;
-    assert!(refused(&store).is_empty());
+    assert!(risks(&store).is_empty());
+    Ok(())
+}
+
+/// Everything in it goes with the app, until the server has it.
+#[test]
+fn a_store_in_memory_lists_all_that_is_in_it() -> Result<()> {
+    let device = Device::new();
+    let keys = VaultKeys(device.vault.clone());
+    let mut store = Store::open(
+        MemoryBackend::default(),
+        keys,
+        account("mira"),
+        Options::default(),
+    )?;
+    assert_ne!(*store.persistence(), Persistence::Durable);
+    let _ = store.save_draft("design", "main", 0, "one")?;
+    let _ = store.save_draft("design", "thread", 0, "two")?;
+    let whys = |store: &Store| {
+        let all = store.risks().into_iter();
+        let all = all.map(|risk| (risk.why, risk.place));
+        all.collect::<Vec<_>>()
+    };
+    let draft = |slot: &str| (Why::InMemory, slot.to_owned());
+    assert_eq!(whys(&store), [draft("main"), draft("thread")]);
+    // The operation takes its words along.
+    store.enqueue(&submit("op-1", 1))?;
+    let sent = (Why::Unsent, "op-1".to_owned());
+    assert_eq!(whys(&store), [draft("thread"), sent.clone()]);
+    let _ = store.save_draft("design", "thread", 1, "")?;
+    assert_eq!(whys(&store), [sent]);
+
+    // Words that go elsewhere in the store are still there, in one place and not in two.
+    let answer = store.settle("op-1", 1, ("letters", "op-1"), "one");
+    assert!(answer.is_some());
+    assert_eq!(whys(&store), [draft("op-1")]);
+    let _ = store.save_draft("design", "thread", 2, "three")?;
+    store.set_aside(("design", "thread", 3), ("letters", "op-2"), "three")?;
+    assert_eq!(whys(&store), [draft("op-1"), draft("op-2")]);
+    store.forget_draft("letters", "op-1")?;
+    store.forget_draft("letters", "op-2")?;
+    assert!(whys(&store).is_empty());
     Ok(())
 }
 
@@ -176,6 +230,49 @@ fn all_drafts_of_a_stream_are_found() -> Result<()> {
     assert_eq!((found.texts.len(), found.damaged), (299, false));
     assert!(!found.texts.contains(&"job 7".to_owned()));
     assert!(found.texts.contains(&"job 299".to_owned()));
+    Ok(())
+}
+
+/// It is written in parts, and none of them may be seen without the others.
+#[test]
+fn a_long_draft_is_whole_or_still_the_one_before() -> Result<()> {
+    let device = Device::new();
+    let mut store = device.open()?;
+    let read = |store: &Store| store.long_draft("user:mira", "lists");
+    assert_eq!(read(&store)?, "");
+    // It doesn't break inside of a letter.
+    let long = "aä".repeat(MAX_DRAFT);
+    store.save_long_draft("user:mira", "lists", &long)?;
+    assert!(read(&store)? == long);
+    let other = format!("{long}, and more");
+    device.fail(&["commit"]);
+    assert!(store.save_long_draft("user:mira", "lists", &other).is_err());
+    assert_eq!(store.risks().len(), 1);
+    device.fail(&[]);
+    drop(store);
+    let mut store = device.open()?;
+    assert!(read(&store)? == long, "half of the new one is there");
+    store.save_long_draft("user:mira", "lists", &other)?;
+    assert!(read(&store)? == other);
+
+    // Nothing of a long one stays behind.
+    store.save_long_draft("user:mira", "lists", "short")?;
+    assert_eq!(read(&store)?, "short");
+    assert_eq!(store.drafts("user:mira")?.texts, ["short"]);
+    let odd = "\u{1}2";
+    store.save_long_draft("user:mira", "lists", odd)?;
+    assert_eq!(
+        read(&store)?,
+        odd,
+        "a text that looks like a number of parts"
+    );
+    let endless = "a".repeat(65 * MAX_DRAFT);
+    assert!(
+        store
+            .save_long_draft("user:mira", "lists", &endless)
+            .is_err()
+    );
+    assert_eq!(read(&store)?, odd);
     Ok(())
 }
 

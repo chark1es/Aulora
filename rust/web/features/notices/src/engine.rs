@@ -15,6 +15,7 @@ use aulora_client_notices::{
 };
 use aulora_web_client::News;
 use aulora_web_shell::{Place, Route, Shared, Shell};
+use aulora_web_ui::once_drawn;
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::json;
@@ -188,6 +189,14 @@ fn begin(shell: Shell) {
         let own = engine.clone();
         let _ = window_event_listener_untyped(event, move |_| own.look_around());
     }
+    // Another tab can be the one that decides, so it has to hear of this before anything comes.
+    for event in ["resize", "click", "popstate"] {
+        let own = engine.clone();
+        let _ = window_event_listener_untyped(event, move |_| {
+            let own = own.clone();
+            once_drawn(move || own.look_again());
+        });
+    }
     let own = engine.clone();
     let _ = window_event_listener_untyped("pagehide", move |_| own.stage.leave());
 
@@ -328,6 +337,7 @@ impl Engine {
 
     /// `number` is nothing if the rules are at work, which then have an account.
     fn hear(&self, number: Option<u64>, news: News) {
+        self.look_again();
         self.push(Box::new(move |rules, page, now| {
             match number.or(page.number()) {
                 Some(number) => rules.told(page, &[Told::News { number, news }], now),
@@ -337,13 +347,27 @@ impl Engine {
     }
 
     fn look(&self) {
+        self.look_again();
         self.push(Box::new(|rules, page, now| rules.told(page, &[], now)));
+    }
+
+    /// The page can show something else without another address: a list beside the messages, or
+    /// less room. So this looks before the rules decide about anything.
+    fn look_again(&self) {
+        let route = self.shell.route().get_untracked();
+        if self.stage.is_front(route.as_ref()) {
+            self.tell_front();
+        }
     }
 
     /// Something else is in front of someone, here or in another tab.
     pub fn look_around(&self) {
         let route = self.shell.route().get_untracked();
         self.stage.is_front(route.as_ref());
+        self.tell_front();
+    }
+
+    fn tell_front(&self) {
         let front = self.stage.front();
         self.push(Box::new(move |rules, page, now| {
             let account = page.number().unwrap_or_default();

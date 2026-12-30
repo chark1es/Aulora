@@ -22,7 +22,7 @@ types are in [`chat.rs`](../../../crates/api/src/chat.rs). Who may do what comes
 | Stream | Content |
 | --- | --- |
 | `chat:<channel>` | A snapshot with the last 100 messages, then `message` with each new or changed one, threads included. Also carries the signal `typing` |
-| `activity:<channel>` | What is unread, and nothing else. For the channels in a list. `chat.unread` returns the counts of up to 200 channels, each with the cursor to go on from |
+| `activity:<channel>` | What is unread, and nothing else. For the channels in a list. It also moves on when a message with replies is edited, for lists of threads. `chat.unread` returns the counts of up to 200 channels, each with the cursor to go on from |
 | `user:<id>` | `read` and `threads`, when the same account has read something on any device |
 
 Both streams of a channel are authorized before each batch. A burst of events about one message is read

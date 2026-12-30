@@ -34,11 +34,9 @@ pub enum Step {
 struct Move {
     card: Id,
     to: Slot,
-    /// The server has carried it out.
-    done: bool,
-    /// An order of its column has come since. One comes with each move, but this one can be of
-    /// somebody else's.
-    heard: bool,
+    /// The server has carried it out, after this event of the board. Every order of its column
+    /// with a later number has it.
+    done: Option<i64>,
 }
 
 #[derive(Clone, Debug)]
@@ -50,15 +48,22 @@ pub struct Live {
     /// Those that aren't in that order yet, as they were made. Each goes over what the ones
     /// before it left, as on the server. A card can be in it more than once.
     moves: Vec<Move>,
+    /// The event that the last snapshot has everything up to.
+    head: i64,
+    /// The event with the last order of a column, if one came since.
+    heads: BTreeMap<String, i64>,
 }
 
 impl Live {
-    pub fn new(snapshot: BoardSnapshot) -> Self {
+    /// The snapshot has everything up to the event `head`.
+    pub fn new(snapshot: BoardSnapshot, head: i64) -> Self {
         let mut live = Self {
             board: snapshot.board,
             cards: BTreeMap::new(),
             order: BTreeMap::new(),
             moves: vec![],
+            head,
+            heads: BTreeMap::new(),
         };
         live.fill(snapshot.cards);
         live
@@ -77,10 +82,12 @@ impl Live {
     }
 
     /// After a reconnect. Moves without an answer stay.
-    pub fn replace(&mut self, snapshot: BoardSnapshot) {
+    pub fn replace(&mut self, snapshot: BoardSnapshot, head: i64) {
         self.board = snapshot.board;
         self.fill(snapshot.cards);
-        self.moves.retain(|own| !own.done);
+        self.head = head;
+        self.heads.clear();
+        self.forget_heard();
         self.forget_gone();
     }
 
@@ -128,20 +135,37 @@ impl Live {
         self.forget_gone();
     }
 
-    pub fn column_changed(&mut self, order: ColumnOrder) {
-        // The server carries out one after the other, so this can only be about the first.
-        let first = self.moves.iter();
-        let first = first
-            .enumerate()
-            .find(|(_, own)| own.to.column == order.column);
-        if let Some((at, own)) = first {
-            if own.done || self.has(&order, own) {
-                self.moves.remove(at);
-            } else {
-                self.moves[at].heard = true;
-            }
+    /// The order of a column as of the event `seq`, or later: the server leaves out an order if
+    /// another one of the same column follows at once.
+    pub fn column_changed(&mut self, order: ColumnOrder, seq: i64) {
+        // An order can be here before the answers to the moves that made it. It shows the last of
+        // them, and what came before that is in it too.
+        if let Some(last) = self.moves.iter().position(|own| self.has(&order, own)) {
+            let card = self.moves[last].card.clone();
+            let mut at = 0;
+            self.moves.retain(|own| {
+                at += 1;
+                at > last + 1 || (own.to.column != order.column && own.card != card)
+            });
         }
+        self.heads.insert(order.column.clone(), seq);
         self.order.insert(order.column, order.cards);
+        self.forget_heard();
+    }
+
+    /// Whether the order of this column has everything up to the event after `head`.
+    fn has_heard(&self, column: &str, head: i64) -> bool {
+        self.heads.get(column).copied().unwrap_or(self.head) > head
+    }
+
+    /// What the server has carried out and told of is in its order.
+    fn forget_heard(&mut self) {
+        let mut moves = std::mem::take(&mut self.moves);
+        moves.retain(|own| {
+            own.done
+                .is_none_or(|head| !self.has_heard(&own.to.column, head))
+        });
+        self.moves = moves;
     }
 
     /// Whether this order is the one that the move made.
@@ -263,8 +287,7 @@ impl Live {
         self.moves.push(Move {
             card: card.clone(),
             to: to.clone(),
-            done: false,
-            heard: false,
+            done: None,
         });
         Some(MoveCard {
             card: card.clone(),
@@ -273,19 +296,20 @@ impl Live {
         })
     }
 
-    /// The server's answer to this move. A refused one goes back.
-    pub fn answered(&mut self, sent: &MoveCard, done: bool) {
+    /// The server's answer to this move: the number that [`MoveCard`] gives. Without one it was
+    /// refused, and goes back.
+    pub fn answered(&mut self, sent: &MoveCard, done: Option<i64>) {
         let at = self.moves.iter().position(|own| {
             let to = (&own.to.column, &own.to.before);
-            !own.done && own.card == sent.card && to == (&sent.column, &sent.before)
+            own.done.is_none() && own.card == sent.card && to == (&sent.column, &sent.before)
         });
         // Nothing if the order that came with it was here first.
         let Some(at) = at else { return };
-        if done && !self.moves[at].heard {
-            self.moves[at].done = true;
-        } else {
+        self.moves[at].done = done;
+        if done.is_none() {
             self.moves.remove(at);
         }
+        self.forget_heard();
     }
 }
 
@@ -362,12 +386,10 @@ pub(crate) mod tests {
     }
 
     fn live() -> Live {
-        Live::new(snapshot(&[
-            ("a", "todo"),
-            ("b", "todo"),
-            ("c", "todo"),
-            ("d", "doing"),
-        ]))
+        Live::new(
+            snapshot(&[("a", "todo"), ("b", "todo"), ("c", "todo"), ("d", "doing")]),
+            1,
+        )
     }
 
     fn on(live: &Live, column: &str) -> String {
@@ -389,14 +411,14 @@ pub(crate) mod tests {
         }
     }
 
-    /// What the server tells everyone about a move, one event after the other.
+    /// What the server tells everyone about a move, one event after the other, from 2 on.
     fn told(live: &mut Live, card: &str, to: (&str, &[&str]), from: (&str, &[&str])) {
         live.card_changed(CardChange {
             id: id(card),
             card: Some(summary(card, to.0)),
         });
-        live.column_changed(order(to.0, to.1));
-        live.column_changed(order(from.0, from.1));
+        live.column_changed(order(to.0, to.1), 3);
+        live.column_changed(order(from.0, from.1), 4);
     }
 
     #[test]
@@ -416,7 +438,7 @@ pub(crate) mod tests {
             };
             there(&live);
             if answer_first {
-                live.answered(&sent, true);
+                live.answered(&sent, Some(1));
                 there(&live);
             }
             told(
@@ -427,11 +449,11 @@ pub(crate) mod tests {
             );
             there(&live);
             if !answer_first {
-                live.answered(&sent, true);
+                live.answered(&sent, Some(1));
                 there(&live);
             }
             // From here on only the server's order counts.
-            live.column_changed(order("doing", &["d", "a"]));
+            live.column_changed(order("doing", &["d", "a"]), 5);
             assert_eq!(on(&live, "doing"), "da");
         }
     }
@@ -441,7 +463,7 @@ pub(crate) mod tests {
         let mut live = live();
         let sent = live.go(&id("c"), slot("todo", Some("a"))).unwrap();
         assert_eq!(on(&live, "todo"), "cab");
-        live.answered(&sent, false);
+        live.answered(&sent, None);
         assert_eq!(on(&live, "todo"), "abc");
     }
 
@@ -456,7 +478,7 @@ pub(crate) mod tests {
             (on(&live, "todo"), on(&live, "done")),
             ("ba".into(), "c".into())
         );
-        live.answered(&sent, false);
+        live.answered(&sent, None);
         assert_eq!(on(&live, "todo"), "ab");
         // Or moves the same card, and then deletes it.
         live.go(&id("a"), slot("done", None)).unwrap();
@@ -475,7 +497,7 @@ pub(crate) mod tests {
         let mut live = live();
         let first = live.go(&id("a"), slot("doing", None)).unwrap();
         let second = live.go(&id("a"), slot("done", None)).unwrap();
-        live.answered(&first, true);
+        live.answered(&first, Some(1));
         told(
             &mut live,
             "a",
@@ -486,7 +508,7 @@ pub(crate) mod tests {
             (on(&live, "doing"), on(&live, "done")),
             ("d".into(), "a".into())
         );
-        live.answered(&second, false);
+        live.answered(&second, None);
         assert_eq!(
             (on(&live, "doing"), on(&live, "done")),
             ("da".into(), String::new())
@@ -497,33 +519,31 @@ pub(crate) mod tests {
     fn moves_that_wait_go_one_over_the_other() {
         // For each: whether the answer is there before the order.
         for answers in [[true, true], [true, false], [false, true], [false, false]] {
-            let mut live = Live::new(snapshot(&[
-                ("a", "todo"),
-                ("b", "todo"),
-                ("c", "todo"),
-                ("e", "todo"),
-            ]));
+            let mut live = Live::new(
+                snapshot(&[("a", "todo"), ("b", "todo"), ("c", "todo"), ("e", "todo")]),
+                1,
+            );
             let first = live.go(&id("a"), slot("todo", Some("c"))).unwrap();
             assert_eq!(on(&live, "todo"), "bace");
             let second = live.go(&id("c"), slot("todo", Some("b"))).unwrap();
             assert_eq!(on(&live, "todo"), "cbae");
-            for (sent, order_after, answer_first) in [
-                (first, ["b", "a", "c", "e"], answers[0]),
-                (second, ["c", "b", "a", "e"], answers[1]),
+            for (sent, order_after, answer_first, seq) in [
+                (first, ["b", "a", "c", "e"], answers[0], 2),
+                (second, ["c", "b", "a", "e"], answers[1], 3),
             ] {
                 if answer_first {
-                    live.answered(&sent, true);
+                    live.answered(&sent, Some(seq - 1));
                     assert_eq!(on(&live, "todo"), "cbae", "{answers:?}");
                 }
-                live.column_changed(order("todo", &order_after));
+                live.column_changed(order("todo", &order_after), seq);
                 assert_eq!(on(&live, "todo"), "cbae", "{answers:?}");
                 if !answer_first {
-                    live.answered(&sent, true);
+                    live.answered(&sent, Some(seq - 1));
                     assert_eq!(on(&live, "todo"), "cbae", "{answers:?}");
                 }
             }
             // Nothing is left over the server's order.
-            live.column_changed(order("todo", &["a", "b", "c", "e"]));
+            live.column_changed(order("todo", &["a", "b", "c", "e"]), 4);
             assert_eq!(on(&live, "todo"), "abce", "{answers:?}");
         }
     }
@@ -538,16 +558,20 @@ pub(crate) mod tests {
             let there = |live: &Live| assert_eq!(on(live, "todo"), "acb", "{answers_first}");
             there(&live);
             let answers = |live: &mut Live| {
-                for sent in [&first, &second, &third] {
-                    live.answered(sent, true);
+                for (sent, head) in [(&first, 1), (&second, 2), (&third, 3)] {
+                    live.answered(sent, Some(head));
                     there(live);
                 }
             };
             if answers_first {
                 answers(&mut live);
             }
-            for now in [["b", "c", "a"], ["c", "b", "a"], ["a", "c", "b"]] {
-                live.column_changed(order("todo", &now));
+            for (now, seq) in [
+                (["b", "c", "a"], 2),
+                (["c", "b", "a"], 3),
+                (["a", "c", "b"], 4),
+            ] {
+                live.column_changed(order("todo", &now), seq);
                 there(&live);
             }
             if !answers_first {
@@ -556,8 +580,51 @@ pub(crate) mod tests {
             // The first of them is refused, and the others go over the rest.
             let first = live.go(&id("b"), slot("done", None)).unwrap();
             live.go(&id("c"), slot("todo", Some("a"))).unwrap();
-            live.answered(&first, false);
+            live.answered(&first, None);
             assert_eq!(on(&live, "todo"), "cab");
+        }
+    }
+
+    /// The server tells only the last order if several follow each other at once.
+    #[test]
+    fn one_order_can_be_that_of_several_moves() {
+        // The last one alone, or with a card that somebody else has put there too.
+        for now in [&["a", "c", "b"][..], &["a", "x", "c", "b"]] {
+            for answers_first in [true, false] {
+                let mut live = live();
+                live.card_changed(CardChange {
+                    id: id("x"),
+                    card: Some(summary("x", "done")),
+                });
+                let moves = [("a", None), ("b", Some("a")), ("a", Some("c"))];
+                let sent =
+                    moves.map(|(card, before)| live.go(&id(card), slot("todo", before)).unwrap());
+                let answers = |live: &mut Live| {
+                    for (sent, head) in sent.iter().zip([1, 3, 5]) {
+                        live.answered(sent, Some(head));
+                    }
+                };
+                if answers_first {
+                    answers(&mut live);
+                }
+                if now.len() > 3 {
+                    live.card_changed(CardChange {
+                        id: id("x"),
+                        card: Some(summary("x", "todo")),
+                    });
+                }
+                live.column_changed(order("todo", now), 8);
+                if !answers_first {
+                    answers(&mut live);
+                }
+                assert_eq!(on(&live, "todo"), now.concat(), "{answers_first}");
+                // And one more goes over that, until its own order is here.
+                let last = live.go(&id("b"), slot("todo", Some("a"))).unwrap();
+                live.answered(&last, Some(8));
+                assert!(on(&live, "todo").starts_with("ba"));
+                live.column_changed(order("todo", &["b", "a", "c"]), 10);
+                assert!(on(&live, "todo").starts_with("bac"));
+            }
         }
     }
 
@@ -638,14 +705,12 @@ pub(crate) mod tests {
     fn a_new_snapshot_keeps_what_has_no_answer() {
         let mut live = live();
         let done = live.go(&id("a"), slot("done", None)).unwrap();
-        live.answered(&done, true);
+        live.answered(&done, Some(1));
         live.go(&id("b"), slot("done", None)).unwrap();
-        live.replace(snapshot(&[
-            ("b", "todo"),
-            ("c", "todo"),
-            ("d", "doing"),
-            ("a", "done"),
-        ]));
+        live.replace(
+            snapshot(&[("b", "todo"), ("c", "todo"), ("d", "doing"), ("a", "done")]),
+            5,
+        );
         assert_eq!(
             (on(&live, "todo"), on(&live, "done")),
             ("c".into(), "ab".into())
@@ -654,10 +719,13 @@ pub(crate) mod tests {
 
     #[test]
     fn two_changes_of_the_settings_follow_each_other() {
-        let mut live = Live::new(BoardSnapshot {
-            board: board(),
-            cards: vec![],
-        });
+        let mut live = Live::new(
+            BoardSnapshot {
+                board: board(),
+                cards: vec![],
+            },
+            1,
+        );
         let before = live.board().clone();
         let mut change = UpdateBoard {
             board: before.id.clone(),

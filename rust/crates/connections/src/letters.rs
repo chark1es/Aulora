@@ -4,7 +4,7 @@
 //! The outbox has a letter until the server takes it. After that it is kept here, because GitHub
 //! or Google can still refuse it, and nobody else has the words then.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use aulora_api::{
     Code, Command, Failure, Id,
@@ -25,22 +25,18 @@ use serde_json::Value;
 
 use crate::{
     Ctx, Order, Part,
-    cabinet::{Came, Job},
+    cabinet::{Came, Job, LETTERS},
     loaded::parse,
 };
 
-/// The numbers of those that the server has taken, or that are only here. Each has a slot of its
-/// own on the device, so that many of them don't become too much for one.
-pub(crate) const KEPT: &str = "connections.letters";
-const ONE: &str = "connections.letter.";
 const UNKEPT: &str = "This couldn’t be saved on this device. Copy what you wrote before you quit.";
-/// How many places to look at if the list of them is damaged.
-const PLACES: u32 = 64;
 /// How long until somebody asks again what came of one. Longer each time.
 const SOON_MS: i64 = 3_000;
 const LATEST_MS: i64 = 10 * 60 * 1000;
 const UNSURE_EVENT: &str = "Nobody knows any more whether this change arrived. Look in Google \
     Calendar before you send it again.";
+/// The app ended before anybody heard why, and the outbox only refuses for want of room or a disk.
+const NO_ROOM: &str = "This wasn’t sent, because too many changes were waiting.";
 const NOT_NOW: &str = "This device can’t do that right now. Try again.";
 
 /// What someone wants to change.
@@ -61,6 +57,9 @@ pub enum Wish {
         calendar: Id,
         event: String,
         version: String,
+        /// Of the series, for one of its times that was changed on its own.
+        #[serde(default)]
+        series_version: Option<String>,
         draft: Draft,
         /// Let Google mail the guests.
         notify: bool,
@@ -75,6 +74,8 @@ pub enum Wish {
         calendar: Id,
         event: String,
         version: String,
+        #[serde(default)]
+        series_version: Option<String>,
         /// For the words, because the event is gone then.
         title: String,
         notify: bool,
@@ -88,6 +89,8 @@ pub enum Wish {
         calendar: Id,
         event: String,
         version: String,
+        #[serde(default)]
+        series_version: Option<String>,
         /// For the words.
         title: String,
         reach: Reach,
@@ -126,6 +129,7 @@ impl Wish {
                     calendar: one.calendar,
                     event: one.event,
                     version: one.version,
+                    series_version: one.series_version,
                     draft: one.draft,
                     notify: one.notify,
                     reach: one.reach,
@@ -138,6 +142,7 @@ impl Wish {
                     calendar: one.calendar,
                     event: one.event,
                     version: one.version,
+                    series_version: one.series_version,
                     title: String::new(),
                     notify: one.notify,
                     reach: one.reach,
@@ -150,6 +155,7 @@ impl Wish {
                     calendar: one.calendar,
                     event: one.event,
                     version: one.version,
+                    series_version: one.series_version,
                     title: String::new(),
                     reach: one.reach,
                     at: one.at,
@@ -186,6 +192,7 @@ impl Wish {
                 calendar,
                 event,
                 version,
+                series_version,
                 draft,
                 notify,
                 reach,
@@ -195,6 +202,7 @@ impl Wish {
                     calendar,
                     event,
                     version,
+                    series_version,
                     draft,
                     notify,
                     reach,
@@ -206,6 +214,7 @@ impl Wish {
                 calendar,
                 event,
                 version,
+                series_version,
                 notify,
                 reach,
                 at,
@@ -215,6 +224,7 @@ impl Wish {
                     calendar,
                     event,
                     version,
+                    series_version,
                     notify,
                     reach,
                     at,
@@ -225,6 +235,7 @@ impl Wish {
                 calendar,
                 event,
                 version,
+                series_version,
                 reach,
                 at,
                 answer,
@@ -236,6 +247,7 @@ impl Wish {
                     calendar,
                     event,
                     version,
+                    series_version,
                     reach,
                     at,
                     answer,
@@ -339,8 +351,6 @@ pub struct Letter {
     /// When to ask again, and how often somebody has.
     again_at: Option<i64>,
     tries: u32,
-    /// Its number on the device.
-    number: Option<u32>,
 }
 
 impl Letter {
@@ -354,7 +364,6 @@ impl Letter {
             asking: None,
             again_at: None,
             tries: 0,
-            number: None,
         }
     }
 
@@ -387,31 +396,54 @@ struct Kept {
     refused: Option<String>,
 }
 
-/// Whether something that the device has under [`KEPT`] was refused.
-pub(crate) fn has_refused(store: &Store, stream: &str) -> aulora_storage::Result<bool> {
-    let text = store.draft(stream, KEPT)?.text;
-    if text.is_empty() {
-        return Ok(false);
-    }
-    // What can't be read can have some.
-    let Ok(numbers) = serde_json::from_str::<BTreeSet<u32>>(&text) else {
-        return Ok(true);
-    };
-    for number in numbers {
-        let text = store.draft(stream, &slot_of(number))?.text;
-        let one = serde_json::from_str::<Kept>(&text);
-        if !text.is_empty() && one.is_ok_and(|one| one.refused.is_none()) {
-            continue;
-        }
-        if !text.is_empty() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+/// The same as the outbox has written it, in the step in which it let go of it or had no room for
+/// it: see [`Posting::keeps`]. It is all that is left if the app ends right after that.
+#[derive(Deserialize)]
+struct Taken {
+    op: Id,
+    name: String,
+    args: Value,
+    /// Nothing if it never left this device.
+    output: Option<Value>,
 }
 
-fn slot_of(number: u32) -> String {
-    format!("{ONE}{number}")
+impl Kept {
+    fn read(text: &str) -> Option<Self> {
+        if let Ok(kept) = serde_json::from_str(text) {
+            return Some(kept);
+        }
+        let taken: Taken = serde_json::from_str(text).ok()?;
+        let wish = Wish::read(&taken.name, &taken.args)?;
+        let sent = match &taken.output {
+            Some(output) => Some(taken_as(&wish, output)?),
+            None => None,
+        };
+        Some(Self {
+            op: taken.op,
+            wish,
+            refused: sent.is_none().then(|| NO_ROOM.to_owned()),
+            sent,
+        })
+    }
+}
+
+/// The server's name for something that it has taken.
+fn taken_as(wish: &Wish, output: &Value) -> Option<Id> {
+    let output = output.clone();
+    match wish.is_comment() {
+        true => serde_json::from_value(output).ok(),
+        false => serde_json::from_value::<Write>(output)
+            .ok()
+            .map(|write| write.id),
+    }
+}
+
+/// Whether something among the letters of this device was refused.
+pub(crate) fn has_refused(store: &Store) -> aulora_storage::Result<bool> {
+    let all = store.drafts(LETTERS)?;
+    // What can't be read can have been.
+    let refused = |text: &String| Kept::read(text).is_none_or(|one| one.refused.is_some());
+    Ok(all.damaged || all.texts.iter().any(refused))
 }
 
 /// What became of a letter that is over.
@@ -431,12 +463,10 @@ pub(crate) struct Letters {
     again: Vec<(Id, Letter)>,
     /// Whether the device has said what it has. Nothing is written over that before.
     known: bool,
-    /// Those whose text it hasn't said yet. Nothing until it has said which there are.
-    missing: Option<BTreeSet<u32>>,
-    /// What it has of each, by its number.
-    kept: BTreeMap<u32, String>,
-    /// Those that this version of the app can't read. They stay.
-    foreign: BTreeSet<u32>,
+    /// What it has of each.
+    kept: BTreeMap<Id, String>,
+    /// It has others that nobody can read, so nobody can say that they weren't refused.
+    damaged: bool,
     /// It was said once that something can't be saved.
     said: bool,
     /// Goes up whenever others are refused.
@@ -449,12 +479,13 @@ impl Letters {
     }
 
     pub fn begin(&self, ctx: &mut Ctx<'_>) {
-        ctx.step.jobs.push(Job::read(KEPT));
+        ctx.step.jobs.push(Job::letters());
     }
 
     /// Whether some are only on this device. Nothing until it has said it.
     pub fn is_any_refused(&self) -> Option<bool> {
         let any = !self.again.is_empty() || self.all.iter().any(Letter::is_only_here);
+        let any = any || self.damaged;
         (any || self.known).then_some(any)
     }
 
@@ -462,21 +493,14 @@ impl Letters {
         self.changes
     }
 
-    /// Whether a slot in the store is one of these.
-    pub fn is_own(slot: &str) -> bool {
-        slot == KEPT || slot.starts_with(ONE)
-    }
-
-    /// Gives the device what is different. One is written before the list names it, and the list
-    /// forgets it before it goes.
+    /// Gives the device what is different.
     fn keep(&mut self, ctx: &mut Ctx<'_>) {
         if !self.known {
             return;
         }
-        let before: BTreeSet<u32> = self.kept.keys().copied().collect();
-        let mut numbers = self.foreign.clone();
-        let again = self.again.iter_mut().map(|(_, one)| one);
-        for one in self.all.iter_mut().chain(again).filter(|one| one.is_out()) {
+        let mut gone = std::mem::take(&mut self.kept);
+        let again = self.again.iter().map(|(_, one)| one);
+        for one in self.all.iter().chain(again).filter(|one| one.is_out()) {
             let text = serde_json::to_string(&Kept {
                 op: one.op.clone(),
                 wish: one.wish.clone(),
@@ -487,115 +511,55 @@ impl Letters {
                 },
             });
             let Ok(text) = text else { continue };
-            let number = *one.number.get_or_insert_with(|| {
-                let is_free = |number: &u32| {
-                    !self.kept.contains_key(number) && !self.foreign.contains(number)
-                };
-                (0..=u32::MAX).find(is_free).unwrap_or_default()
-            });
-            numbers.insert(number);
-            if self.kept.get(&number) != Some(&text) {
-                ctx.step
-                    .jobs
-                    .push(Job::write(slot_of(number), text.clone()));
-                self.kept.insert(number, text);
+            if gone.remove(&one.op).as_ref() != Some(&text) {
+                ctx.step.jobs.push(Job::letter(&one.op, text.clone()));
             }
+            self.kept.insert(one.op.clone(), text);
         }
-        let gone: Vec<u32> = before.difference(&numbers).copied().collect();
-        if !gone.is_empty() || numbers.iter().any(|number| !before.contains(number)) {
-            let text = if numbers.is_empty() {
-                String::new()
-            } else {
-                serde_json::to_string(&numbers).unwrap_or_default()
-            };
-            ctx.step.jobs.push(Job::write(KEPT, text));
-        }
-        for number in gone {
-            self.kept.remove(&number);
-            ctx.step
-                .jobs
-                .push(Job::write(slot_of(number), String::new()));
+        for op in gone.keys() {
+            ctx.step.jobs.push(Job::letter(op, String::new()));
         }
     }
 
     /// What the device had at the start, and whether it can keep what there is now.
-    pub fn came(&mut self, ctx: &mut Ctx<'_>, slot: &str, came: &Came) {
-        let number = slot.strip_prefix(ONE).and_then(|text| text.parse().ok());
+    pub fn came(&mut self, ctx: &mut Ctx<'_>, slot: &str, came: Came) {
         match came {
-            Came::Found(text) if slot == KEPT => {
-                if self.missing.is_some() {
-                    return;
+            // One that nobody can read stays where it is.
+            Came::All(texts, damaged) if !self.known => {
+                self.damaged = damaged;
+                for text in texts {
+                    self.recall(ctx, text);
                 }
-                let numbers = serde_json::from_str::<BTreeSet<u32>>(text).unwrap_or_default();
-                self.seek(ctx, numbers);
-            }
-            Came::Unread { damaged: true } if slot == KEPT && self.missing.is_none() => {
-                // Only the list is lost.
-                ctx.step.jobs.push(Job::give_up(KEPT));
-                self.seek(ctx, (0..PLACES).collect());
-            }
-            Came::Unread { damaged: true } => {
-                let missing = self.missing.as_mut();
-                let Some(number) = number.filter(|own| missing.is_some_and(|all| all.remove(own)))
-                else {
-                    return;
-                };
-                // Nobody can read it, and it doesn't keep the others from being read.
-                self.foreign.insert(number);
-            }
-            Came::Found(text) => {
-                let missing = self.missing.as_mut();
-                let Some(number) = number.filter(|own| missing.is_some_and(|all| all.remove(own)))
-                else {
-                    return;
-                };
-                self.recall(ctx, number, text);
+                self.known = true;
+                self.changes += 1;
+                self.keep(ctx);
             }
             Came::Lost => {
                 // The next change tries it again.
-                if let Some(text) = number.and_then(|number| self.kept.get_mut(&number)) {
+                if let Some(op) = Id::new(slot)
+                    && let Some(text) = self.kept.get_mut(&op)
+                {
                     text.clear();
                 }
                 if !std::mem::replace(&mut self.said, true) {
                     ctx.tell(UNKEPT);
                 }
-                return;
             }
-            Came::Kept | Came::Unread { .. } | Came::Other(_) => return,
-        }
-        let is_all = self.missing.as_ref().is_some_and(BTreeSet::is_empty);
-        if is_all && !self.known {
-            self.known = true;
-            self.changes += 1;
-            self.keep(ctx);
+            _ => {}
         }
     }
 
-    fn seek(&mut self, ctx: &mut Ctx<'_>, numbers: BTreeSet<u32>) {
-        for number in &numbers {
-            ctx.step.jobs.push(Job::read(slot_of(*number)));
-        }
-        self.missing = Some(numbers);
-    }
-
-    fn recall(&mut self, ctx: &mut Ctx<'_>, number: u32, text: &str) {
-        if text.is_empty() {
-            // It went, and the list was written before that.
-            self.kept.insert(number, String::new());
-            return;
-        }
-        let Ok(one) = serde_json::from_str::<Kept>(text) else {
-            self.foreign.insert(number);
+    fn recall(&mut self, ctx: &mut Ctx<'_>, text: String) {
+        let Some(one) = Kept::read(&text) else {
             return;
         };
-        self.kept.insert(number, text.to_owned());
+        self.kept.insert(one.op.clone(), text);
         // The outbox can still have it, if the app ended at that very moment.
         self.all.retain(|own| own.op != one.op);
         let standing = one.refused.map_or(Standing::Sending, Standing::Refused);
         let mut letter = Letter {
             local: one.sent.is_none(),
             sent: one.sent,
-            number: Some(number),
             ..Letter::new(one.op, one.wish, standing)
         };
         if letter.standing == Standing::Sending {
@@ -607,9 +571,10 @@ impl Letters {
 
     /// None of them is anybody's any more, whether it was refused or is on its way.
     pub fn forget(&mut self, ctx: &mut Ctx<'_>) {
-        if self.all.is_empty() && self.again.is_empty() {
+        if self.all.is_empty() && self.again.is_empty() && !self.damaged {
             return;
         }
+        self.damaged = false;
         for one in std::mem::take(&mut self.all) {
             ctx.changed(one.wish.part());
         }
@@ -619,12 +584,12 @@ impl Letters {
         self.keep(ctx);
     }
 
-    /// `draft` is the slot and the revision that the outbox takes with it.
+    /// `words` are the slot of a draft and what is in it. The outbox takes them out of there.
     pub fn post(
         &mut self,
         ctx: &mut Ctx<'_>,
         wish: Wish,
-        draft: Option<(String, u64)>,
+        words: Option<(String, String)>,
     ) -> Option<Id> {
         let op = ctx.accounts.new_id()?;
         let (name, args) = wish.command()?;
@@ -633,7 +598,9 @@ impl Letters {
             stream: ctx.own(),
             name: name.into(),
             args,
-            draft,
+            draft: None,
+            words,
+            keeps: Some(LETTERS.to_owned()),
         }));
         ctx.changed(wish.part());
         self.all.push(Letter::new(op.clone(), wish, Standing::New));
@@ -673,6 +640,8 @@ impl Letters {
                 let has_words = !matches!(self.all[at].wish, Wish::Delete { .. });
                 if is_back || again.is_some() || !has_words {
                     self.all.remove(at);
+                    // The outbox can have set the words aside, and they are elsewhere again.
+                    ctx.step.jobs.push(Job::letter(op, String::new()));
                 } else {
                     let one = &mut self.all[at];
                     one.standing = Standing::Refused(why.clone());
@@ -726,13 +695,7 @@ impl Letters {
         let Some(one) = self.all.iter_mut().find(|one| one.op == *op) else {
             return;
         };
-        let output = output.clone();
-        one.sent = match one.wish.is_comment() {
-            true => serde_json::from_value::<Id>(output).ok(),
-            false => serde_json::from_value::<Write>(output)
-                .ok()
-                .map(|write| write.id),
-        };
+        one.sent = taken_as(&one.wish, output);
         one.standing = Standing::Sending;
         ask(ctx, one);
         ctx.changed(one.wish.part());
@@ -840,16 +803,16 @@ impl Letters {
         Some(end)
     }
 
-    /// `account` is the GitHub account that is connected now. Whoever sends a comment again does it
-    /// with that one.
+    /// The same words once more. A comment keeps the GitHub account that it was written with, unless
+    /// somebody has chosen `account` for it.
     pub fn try_again(&mut self, ctx: &mut Ctx<'_>, op: &Id, account: Option<&str>) {
         let refused = |one: &Letter| one.op == *op && matches!(one.standing, Standing::Refused(_));
         let Some(at) = self.all.iter().position(refused) else {
             return;
         };
         let mut wish = self.all[at].wish.clone();
-        if let (Wish::Comment { account: own, .. }, Some(now)) = (&mut wish, account) {
-            now.clone_into(own);
+        if let (Wish::Comment { account: own, .. }, Some(chosen)) = (&mut wish, account) {
+            chosen.clone_into(own);
         }
         if self.all[at].is_out() || wish != self.all[at].wish {
             // This is a new one. The old one stays on the device until the outbox has that.

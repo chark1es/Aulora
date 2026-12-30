@@ -52,8 +52,22 @@ pub struct Index {
     asked: StoredValue<Vec<Id>>,
     /// Those of them that a stream has told of since.
     changed: RwSignal<ById<Message>>,
-    /// Channels that are searched in full, and all of them.
+    /// Channels that are searched in full, and all of them. While someone searches in one
+    /// channel, only that one counts.
     progress: RwSignal<(usize, usize)>,
+    /// The search that was opened last.
+    hunt: StoredValue<Option<Hunt>>,
+    /// It shows as many messages as it can.
+    full: StoredValue<bool>,
+}
+
+/// What came of looking for a page of the past.
+enum Step {
+    Read,
+    /// Nothing just now, such as after a failure. Others can have their turn.
+    Rests,
+    /// Everything is here.
+    Done,
 }
 
 thread_local! {
@@ -75,6 +89,8 @@ pub(crate) fn begin(shell: Shell) {
         asked: StoredValue::new(vec![]),
         changed: RwSignal::new(ById::new()),
         progress: RwSignal::new((0, 0)),
+        hunt: StoredValue::new(None),
+        full: StoredValue::new(false),
     };
     INDEX.set(Some(index));
     let (account, link) = (shell.account(), shell.link());
@@ -88,7 +104,27 @@ pub(crate) fn begin(shell: Shell) {
 }
 
 impl Index {
-    /// Every channel that can be read now, the busiest first.
+    /// The search that is open now.
+    fn hunt(&self) -> Option<Hunt> {
+        let is_open = |hunt: &Hunt| hunt.open.try_get_untracked() == Some(true);
+        self.hunt.get_value().filter(is_open)
+    }
+
+    /// The channel that someone searches in, if it is only one.
+    fn only(&self) -> Option<Id> {
+        self.hunt()?.channel.try_get_value().flatten()
+    }
+
+    /// The channel on screen.
+    fn shown(&self) -> Option<Id> {
+        let route = self.workspace.shell().route().get_untracked()?;
+        match route.view() {
+            Route::Channel(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Every channel that can be read now: the one on screen, and then the busiest first.
     fn channels(&self) -> Vec<Id> {
         let last = |id: &Id| {
             counts()
@@ -102,7 +138,8 @@ impl Index {
                 .map(|c| c.id.clone())
                 .collect()
         });
-        channels.sort_by_key(|id| std::cmp::Reverse(last(id)));
+        let shown = self.shown();
+        channels.sort_by_key(|id| (shown.as_ref() != Some(id), std::cmp::Reverse(last(id))));
         channels
     }
 
@@ -158,12 +195,13 @@ impl Index {
         true
     }
 
-    /// Says how far it is, before anything new is read.
+    /// Says how far it is.
     fn look(&self) {
         let Some(local) = self.workspace.shell().local() else {
             return;
         };
-        let streams: Vec<String> = self.channels().iter().map(chat_stream).collect();
+        let channels = self.only().map_or_else(|| self.channels(), |id| vec![id]);
+        let streams: Vec<String> = channels.iter().map(chat_stream).collect();
         let names: Vec<&str> = streams.iter().map(String::as_str).collect();
         if let Ok(progress) = local.with(|store| store.search_progress(&names)) {
             self.progress.set((progress.complete, progress.streams));
@@ -187,13 +225,17 @@ impl Index {
             while index.goes_on(&user) {
                 if index.again.try_update_value(std::mem::take) == Some(true) {
                     index.visit_all(&user).await;
-                } else if index.archive().await {
+                } else if !matches!(index.archive(index.channels()).await, Step::Done) {
                     pause(PAGE).await;
                 } else {
                     break;
                 }
             }
             index.running.set_value(false);
+            // It hasn't heard of the pages since then.
+            if index.full.get_value() {
+                index.tell();
+            }
         });
     }
 
@@ -203,6 +245,22 @@ impl Index {
         let cursor = local.and_then(|local| shelf::cursor(&local, &chat_stream(channel)));
         let head = self.heads.with_value(|heads| heads.get(channel).copied());
         cursor.is_some() && head > cursor
+    }
+
+    /// Reads the past of the channel that someone searches in before anything else, or of the one
+    /// on screen while nobody searches. Whoever searches everywhere waits for what is new.
+    async fn hurry(&self, user: &Option<Id>) {
+        while self.goes_on(user) {
+            let first = match self.hunt() {
+                Some(_) => self.only(),
+                None => self.shown(),
+            };
+            let Some(first) = first else { return };
+            if !matches!(self.archive(vec![first]).await, Step::Read) {
+                return;
+            }
+            pause(PAGE).await;
+        }
     }
 
     /// Takes in what is new in every channel. That takes a while if there are many, so it ends
@@ -220,13 +278,17 @@ impl Index {
         }
         let mut channels = self.channels();
         // Someone may look for what was changed or answered just now.
-        channels.sort_by_cached_key(|channel| !self.is_behind(channel));
+        let only = self.only();
+        channels.sort_by_cached_key(|id| (only.as_ref() != Some(id), !self.is_behind(id)));
         let (mut new, mut told) = (0, 0);
         for channel in channels {
+            self.hurry(user).await;
             if !self.goes_on(user) || self.again.get_value() {
                 break;
             }
-            new += usize::from(self.visit(channel).await);
+            // Other channels are nothing to a search in one.
+            let is_sought = self.only().is_none_or(|only| only == channel);
+            new += usize::from(self.visit(channel).await && is_sought);
             // At once for the first one, and then ever less often, because each search asks the
             // server too.
             if new > 2 * told {
@@ -313,30 +375,33 @@ impl Index {
         new
     }
 
-    /// Fetches one page of the past. False when every channel is complete.
-    async fn archive(&self) -> bool {
+    /// Fetches one page of the past of these channels, of the first one that isn't complete.
+    async fn archive(&self, channels: Vec<Id>) -> Step {
         let shell = self.workspace.shell();
         let Some(local) = shell.local() else {
-            return false;
+            return Step::Done;
         };
-        let channels = self.channels();
         let streams: Vec<String> = channels.iter().map(chat_stream).collect();
         let names: Vec<&str> = streams.iter().map(String::as_str).collect();
         let (progress, task) = local.with(|store| {
             let progress = store.search_progress(&names).unwrap_or_default();
             (progress, store.next_archive(&names))
         });
-        self.progress.set((progress.complete, progress.streams));
-        let Ok(task) = task else { return false };
+        let Ok(task) = task else { return Step::Done };
         let Some(task) = task else {
             // Some channel may have no snapshot to begin with.
             let begun = |name: &&str| local.with(|s| s.cursor(name)).ok().flatten().is_some();
-            return progress.complete < names.iter().copied().filter(|n| begun(n)).count();
+            let begun = names.iter().copied().filter(|n| begun(n)).count();
+            return if progress.complete < begun {
+                Step::Rests
+            } else {
+                Step::Done
+            };
         };
         let channel = task.stream.strip_prefix("chat:").and_then(Id::new);
         let (Some(channel), Some(as_of)) = (channel, shelf::cursor(&local, &task.stream)) else {
             local.with(|store| store.archive_failed(&task));
-            return true;
+            return Step::Rests;
         };
         let before = task
             .cursor
@@ -356,11 +421,28 @@ impl Index {
                     total: None,
                 };
                 // If something newer replaced the channel, it starts over.
-                let _ = local.with(|store| store.save_archive(&task, page));
+                if local.with(|store| store.save_archive(&task, page)).is_err() {
+                    return Step::Rests;
+                }
+                self.look();
+                self.tell_of(&found.messages);
+                Step::Read
             }
-            Err(_) => local.with(|store| store.archive_failed(&task)),
+            Err(_) => {
+                local.with(|store| store.archive_failed(&task));
+                Step::Rests
+            }
         }
-        true
+    }
+
+    /// The open search looks again if one of these is for it. Without room for more it waits.
+    fn tell_of(&self, messages: &[Message]) {
+        let words = self.hunt().and_then(|hunt| hunt.text.try_get_untracked());
+        let words = words.filter(|words| !words.trim().is_empty() && !self.full.get_value());
+        let letters = BrowserUnicode::default();
+        if words.is_some_and(|words| messages.iter().any(|one| shows(&letters, one, &words))) {
+            self.tell();
+        }
     }
 
     /// Finds messages, newest first, in one channel or in all. Each is read
@@ -426,7 +508,7 @@ struct Found {
     cut_short: bool,
 }
 
-/// What the dialog and its results have in common.
+/// What the dialog and its results have in common, and the index knows of them.
 #[derive(Clone, Copy)]
 pub(crate) struct Hunt {
     open: RwSignal<bool>,
@@ -459,6 +541,8 @@ pub fn Search(
     };
     Effect::new(move |_| {
         if open.get() {
+            // Before it goes on, so that it begins with this channel.
+            index().hunt.set_value(Some(hunt));
             index().run();
         }
     });
@@ -512,14 +596,19 @@ pub(crate) fn Hits(hunt: Hunt) -> impl IntoView {
         index().news.track();
         round.update_value(|r| *r += 1);
         let own = round.get_value();
+        index().full.set_value(false);
         spawn_local(async move {
             let Some(channel) = hunt.channel.try_get_value() else {
                 return;
             };
             let result = index().find(&text, channel).await;
+            if round.try_get_value() != Some(own) {
+                return;
+            }
+            let is_full = result.as_ref().is_ok_and(|found| found.more);
+            index().full.set_value(is_full);
             // The same results aren't drawn again, or whoever is on one of them loses their place.
-            let is_new = || found.with_untracked(|known| known.as_ref() != Some(&result));
-            if round.try_get_value() == Some(own) && is_new() {
+            if found.with_untracked(|known| known.as_ref() != Some(&result)) {
                 found.set(Some(result));
             }
         });
@@ -538,6 +627,11 @@ pub(crate) fn Hits(hunt: Hunt) -> impl IntoView {
             shell.go(&route);
         }
     });
+    let is_one = hunt.channel.with_value(Option::is_some);
+    let is_partly = move || {
+        let (done, all) = index().progress.get();
+        done < all
+    };
     let results = move || {
         let mut found = found.get()?;
         if let Ok(found) = &mut found {
@@ -549,7 +643,16 @@ pub(crate) fn Hits(hunt: Hunt) -> impl IntoView {
             Ok(found) if found.messages.is_empty() && found.more => {
                 view! { <p>"Search again to find older messages."</p> }.into_any()
             }
-            Ok(found) if found.messages.is_empty() => view! { <p>"Nothing found."</p> }.into_any(),
+            Ok(found) if found.messages.is_empty() => {
+                // A search everywhere says above how many channels it knows.
+                let is_open = is_one && is_partly();
+                let words = if is_open {
+                    "Nothing found so far."
+                } else {
+                    "Nothing found."
+                };
+                view! { <p>{words}</p> }.into_any()
+            }
             Ok(found) => {
                 let count = found.messages.len();
                 let count = if found.more {
@@ -581,9 +684,13 @@ pub(crate) fn Hits(hunt: Hunt) -> impl IntoView {
     view! {
         <p class="hint">
             {move || {
-                let (done, all) = index().progress.get();
-                (done < all)
+                is_partly()
                     .then(|| {
+                        if is_one {
+                            return "This browser hasn't read all of this channel yet. Older messages may be missing."
+                                .to_owned();
+                        }
+                        let (done, all) = index().progress.get();
                         format!(
                             "This browser has read {done} of {all} channels in full. Older messages of the others may be missing.",
                         )

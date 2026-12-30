@@ -32,6 +32,8 @@ const KEPT_CARDS: usize = 40;
 
 /// The draft in the stream of the list that says where texts are.
 const PLACES: &str = "places";
+/// Where this crate keeps something of its own among the drafts. Nobody has written that.
+pub const OWN_SLOTS: [&str; 1] = [PLACES];
 
 const fn custom(number: u8) -> Collection {
     match Collection::custom(number) {
@@ -132,6 +134,8 @@ pub(crate) struct Kept<T> {
 pub(crate) enum Words {
     Board,
     Card(Id),
+    /// New cards and comments that were sent and that the outbox doesn't have yet.
+    Mail,
 }
 
 impl Words {
@@ -139,6 +143,7 @@ impl Words {
         match self {
             Self::Board => "texts".to_owned(),
             Self::Card(card) => format!("{card}/texts"),
+            Self::Mail => "mail".to_owned(),
         }
     }
 }

@@ -4,7 +4,7 @@ use super::{
     archive::{self, Archive, Manifest},
     backup::{self, Reference, archive_of, references},
     database::{Accounts, database_exists, quoted, quoted_in},
-    replaced::{BEFORE, COPY, FAILED, set_aside},
+    replaced::{BEFORE, COPY, FAILED, beside, set_aside},
     store::Store,
 };
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
     installation, keys, migrations_of, modules, stopping,
 };
 use anyhow::{Context, anyhow, bail, ensure};
-use aulora_crypto::{FileHead, KeyState, Keyring};
+use aulora_crypto::{FileHead, KeyState, Keyring, Status};
 use aulora_files::Loss;
 use serde::Serialize;
 use sqlx::{AssertSqlSafe, Connection as _, PgConnection, PgPool};
@@ -106,10 +106,10 @@ pub(super) async fn sealed_versions(pool: &PgPool) -> anyhow::Result<BTreeSet<St
                     regexp_matches({column}::text, 'aulora-sse-v1\.([^."]+)\.', 'g') m"#
             )
         } else {
-            // The proof of a key that was removed on purpose stays there, and nobody has to
-            // open it.
+            // The registry has a proof of every key, also of those that nothing needs any more.
+            // Only new data is sealed with the active one, whatever is there by now.
             let still = if table == "encryption_keys" {
-                "AND removed_at IS NULL"
+                "AND status = 'active'"
             } else {
                 ""
             };
@@ -161,6 +161,19 @@ fn check_keys(used: &BTreeSet<String>, ring: &Keyring, report: &mut Report) {
             },
         }
     }
+    // A backup from after the last use of a key, and from before somebody removed it.
+    let idle = ready.iter().filter(|key| {
+        !used.contains(&key.version)
+            && key.status == Status::Retired
+            && matches!(key.state, KeyState::Blocked(_))
+    });
+    for key in idle {
+        report.notes.push(format!(
+            "nothing in it needs key version {0}, whose key isn't here. After the restore, \
+             `docker compose exec server /aulora remove-key {0}` forgets it once more",
+            key.version
+        ));
+    }
 }
 
 /// Names no content: only IDs, which an operator can look up.
@@ -179,6 +192,41 @@ fn lost(loss: &Loss) -> String {
         "{versions} of the file {}{current}: {} is {how}",
         loss.file, loss.key
     )
+}
+
+/// Ends the run that made this backup. The dump is from the middle of it, so the restored history
+/// has it as running. What became of it is in the manifest: it is as old as that says, and lacks
+/// what that says. `is_whole` is what a restore has just seen of all its files.
+pub(super) async fn end_own_run(
+    pool: &PgPool,
+    manifest: &Manifest,
+    is_whole: Option<bool>,
+) -> anyhow::Result<()> {
+    let lost = manifest.lost().len();
+    let files = (lost > 0).then(|| format!("{lost} stored files were already missing or altered."));
+    let vault = manifest.without_vault.then(|| {
+        "Vault's storage isn't in this backup, so nobody can read it once this machine is lost."
+            .to_owned()
+    });
+    let said: Vec<String> = files.into_iter().chain(vault).collect();
+    sqlx::query(
+        "UPDATE backup_runs SET state = CASE WHEN $3 > 0 THEN 'incomplete' ELSE 'succeeded' END,
+            finished_at = $1, name = $2, lost_files = $3, without_vault = $4, bytes = $5,
+            message = $6, check_passed = $7::boolean,
+            checked_at = CASE WHEN $7::boolean IS NOT NULL THEN $8::bigint END
+         WHERE state = 'running'",
+    )
+    .bind(manifest.created_at)
+    .bind(&manifest.name)
+    .bind(lost as i64)
+    .bind(manifest.without_vault)
+    .bind(i64::try_from(manifest.bytes()).unwrap_or(i64::MAX))
+    .bind((!said.is_empty()).then(|| said.join(" ")))
+    .bind(is_whole)
+    .bind(Clock::System.now())
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// Makes a copy that can do no harm: it is held, nothing that was waiting runs
@@ -379,16 +427,49 @@ impl<'a> Restore<'a> {
         let live = &self.accounts.server.database;
         let mut at = Clock::System.now();
         loop {
-            let name = format!("{live}{COPY}{}", archive::name(at).to_lowercase());
+            let name = beside(live, COPY) + &archive::name(at).to_lowercase();
             if let Some(copy) = self.claim(name).await? {
                 if !database_exists(&self.admin, &copy.name).await? {
                     self.accounts.create(&self.admin, &copy.name).await?;
+                    self.comment(&copy.name, Some(&self.mark())).await?;
                     return Ok(copy);
                 }
                 let _ = copy.lock.close().await;
             }
             at += 1000;
         }
+    }
+
+    /// What stands on a copy for as long as it is one. A name says nothing about who made a
+    /// database, and somebody may keep one of their own under such a name.
+    fn mark(&self) -> String {
+        let live = &self.accounts.server.database;
+        format!("Aulora restores a backup of {live} in here, and removes it afterwards.")
+    }
+
+    async fn comment(&self, database: &str, text: Option<&str>) -> anyhow::Result<()> {
+        // Without a text `%L` becomes NULL, which takes the comment away.
+        let sql: String =
+            sqlx::query_scalar("SELECT format('COMMENT ON DATABASE %I IS %L', $1::text, $2::text)")
+                .bind(database)
+                .bind(text)
+                .fetch_one(&self.admin)
+                .await?;
+        // Postgres quoted both.
+        sqlx::raw_sql(AssertSqlSafe(sql))
+            .execute(&self.admin)
+            .await?;
+        Ok(())
+    }
+
+    async fn is_marked(&self, database: &str) -> anyhow::Result<bool> {
+        let text: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = $1",
+        )
+        .bind(database)
+        .fetch_optional(&self.admin)
+        .await?;
+        Ok(text.flatten().is_some_and(|text| text == self.mark()))
     }
 
     /// `None` if another restore works on it now.
@@ -412,13 +493,23 @@ impl<'a> Restore<'a> {
         removed
     }
 
-    /// Removes the copies of restores that were interrupted, and none that is in use.
+    /// Removes the copies of restores that were interrupted, and none that is in use. What only
+    /// has such a name is named, and stays.
     async fn abandoned(&self) -> anyhow::Result<Vec<String>> {
         let mut gone = Vec::new();
         for name in self.kept(COPY).await? {
-            if let Some(copy) = self.claim(name.clone()).await? {
+            let Some(copy) = self.claim(name.clone()).await? else {
+                continue;
+            };
+            if self.is_marked(&name).await? {
                 self.discard(copy).await?;
                 gone.push(name);
+            } else {
+                let _ = copy.lock.close().await;
+                eprintln!(
+                    "the database {name} has a name like a copy of a restore, and nothing says \
+                     that it is one. So it stays. If nobody needs it, remove it by hand"
+                );
             }
         }
         Ok(gone)
@@ -478,6 +569,7 @@ impl<'a> Restore<'a> {
             }
         }
         // Another server's can have the same name, because that is only a time.
+        let mut foreign = 0;
         if mode == Mode::Replace
             && let Some(theirs) = &manifest.workspace
             && let Some(ours) = self.lives_here().await
@@ -488,6 +580,7 @@ impl<'a> Restore<'a> {
                  yours",
                 manifest.origin
             ));
+            foreign = 1;
         }
         for (keys, what) in [
             (&manifest.missing, "missing"),
@@ -514,6 +607,8 @@ impl<'a> Restore<'a> {
         if mode == Mode::Trial {
             return Ok(report);
         }
+        // Whose it is says nothing about its files. A way back looks at none of them.
+        let is_whole = (mode == Mode::Replace).then_some(report.problems.len() == foreign);
         if !report.passed() && !force {
             return Ok(report);
         }
@@ -522,16 +617,7 @@ impl<'a> Restore<'a> {
             _ => self.objects(manifest, &mut report).await?,
         };
         let pool = self.accounts.owner.with_database(copy).pool().await?;
-        // The dump was made while this run was still going.
-        sqlx::query(
-            "UPDATE backup_runs SET state = CASE WHEN $3 > 0 THEN 'incomplete' ELSE 'succeeded' END,
-                finished_at = $1, name = $2, lost_files = $3 WHERE state = 'running'",
-        )
-        .bind(Clock::System.now())
-        .bind(&manifest.name)
-        .bind(manifest.lost().len() as i64)
-        .execute(&pool)
-        .await?;
+        end_own_run(&pool, manifest, is_whole).await?;
         // Nobody wrote since the backup before a failed update, so that needs none
         // of this.
         if mode == Mode::Replace && !self.settle(&pool, force, &read, &mut report).await? {
@@ -805,7 +891,9 @@ impl<'a> Restore<'a> {
         let stamp = archive::name(Clock::System.now()).to_lowercase();
         // Nobody wrote into the database of a failed update.
         let prefix = if mode == Mode::Rewind { FAILED } else { BEFORE };
-        let kept = format!("{live}{prefix}{stamp}");
+        let kept = beside(live, prefix) + &stamp;
+        // From now on nobody may take it for a copy, whatever name it gets one day.
+        self.comment(copy, None).await?;
         exchange(&self.admin, live, copy, &kept).await?;
         Ok(kept)
     }
@@ -853,7 +941,7 @@ impl<'a> Restore<'a> {
 
     /// The databases with this between the live one's name and a time, the oldest first.
     async fn kept(&self, what: &str) -> anyhow::Result<Vec<String>> {
-        let prefix = format!("{}{what}", self.accounts.server.database);
+        let prefix = beside(&self.accounts.server.database, what);
         let owner = Some(self.accounts.owner.user.as_str());
         Ok(set_aside(&self.admin, &prefix, owner).await?)
     }

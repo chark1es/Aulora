@@ -437,6 +437,81 @@ async fn an_outage_is_not_a_lost_grant() {
     world.server.close().await;
 }
 
+/// The answer to an old request can be the last to arrive.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_refusal_spares_a_new_grant() {
+    let Some((world, mira)) = world().await else {
+        return;
+    };
+    world
+        .connect(&mira, Service::Github, Access::Write, MIRA)
+        .await;
+    world.drain().await;
+    let place = "/repos/octo/app/issues";
+    for _ in 0..2 {
+        let refused = Reply::new(401, json!({"message": "Bad credentials"}));
+        world.net.fail(place, Fault::Instead(refused));
+    }
+    // The first refusal brings a new token, and the second would end the grant.
+    let held = world.net.hold(place, 1);
+    let issues = issues();
+    let (late, ()) = tokio::join!(world.fetch(&mira, &issues), async {
+        held.has_left().await;
+        world
+            .connect(&mira, Service::Github, Access::Write, MIRA)
+            .await;
+        held.arrives();
+    });
+    late.refused("unavailable");
+    assert_eq!(state(&world, &mira, Service::Github).await, State::Active);
+    world.fetch(&mira, &issues).await.ok();
+    world.server.close().await;
+}
+
+/// Whatever the service gives, one request refreshes once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_never_goes_round() {
+    let Some((world, mira)) = world().await else {
+        return;
+    };
+    world
+        .connect(&mira, Service::Github, Access::Write, MIRA)
+        .await;
+    world.drain().await;
+    let issues = issues();
+    let one = || async {
+        let before = world.net.count("/login/oauth/access_token");
+        let answer = tokio::time::timeout(Duration::from_secs(10), world.fetch(&mira, &issues));
+        let answer = answer.await.expect("it goes round");
+        let count = world.net.count("/login/oauth/access_token") - before;
+        (answer, count)
+    };
+    // It ends sooner than anybody likes, and works until then.
+    world.net.octo.lock().unwrap().lifetime = Some(60);
+    world.advance(8 * HOUR);
+    let (answer, count) = one().await;
+    answer.ok();
+    assert_eq!(count, 1);
+    // It has ended before it is here.
+    world.net.octo.lock().unwrap().lifetime = Some(0);
+    let (answer, count) = one().await;
+    answer.refused("unavailable");
+    assert_eq!(count, 1);
+    world.net.octo.lock().unwrap().lifetime = None;
+    one().await.0.ok();
+    // The one that was refused comes back.
+    world.net.octo.lock().unwrap().stuck = true;
+    let refused = Reply::new(401, json!({"message": "Bad credentials"}));
+    world
+        .net
+        .fail("/repos/octo/app/issues", Fault::Instead(refused));
+    let (answer, count) = one().await;
+    answer.refused("unavailable");
+    assert_eq!(count, 1);
+    assert_eq!(state(&world, &mira, Service::Github).await, State::Active);
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_revoked_grant_takes_what_it_brought_with_it() {
     let Some((world, mira)) = world().await else {

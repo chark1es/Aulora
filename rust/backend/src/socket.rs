@@ -70,7 +70,6 @@ const MAX_REPLAY: i64 = 5_000;
 /// So many answers of revoking commands may wait. With more, the socket reads
 /// nothing until one has left. Everything else goes on.
 const MAX_HELD: usize = 16;
-const SIGNALS_PER_SECOND: u32 = 20;
 /// What a socket reads at once. The library holds this memory for as long as the socket is open,
 /// and by itself it would take 128 KiB. Nearly every frame of a client is shorter.
 const READ: usize = 8 * 1024;
@@ -119,7 +118,6 @@ struct Peer {
     /// The oldest first, which is also the first that is due.
     held: VecDeque<Held>,
     heard: Instant,
-    signals: (Instant, u32),
     connection: Connection,
 }
 
@@ -174,7 +172,6 @@ impl Peer {
             place,
             held: VecDeque::new(),
             heard: now,
-            signals: (now, 0),
         }
     }
 
@@ -534,7 +531,11 @@ impl Peer {
     }
 
     async fn signal(&mut self, stream: String, kind: String, data: Value) -> anyhow::Result<()> {
-        if !self.subscriptions.contains_key(&stream) || !self.may_signal() {
+        if !self.subscriptions.contains_key(&stream) {
+            return Ok(());
+        }
+        // With all sockets of the account. A signal too many is lost, and the next one says more.
+        if self.state.usage().signal(&self.caller.user).is_err() {
             return Ok(());
         }
         let Err(e) = self.publish(stream.clone(), kind, data).await else {
@@ -545,14 +546,6 @@ impl Peer {
             // A signal has no answer, and the next one is on its way.
             _ => self.unless_signed_out(e).await.map(drop),
         }
-    }
-
-    fn may_signal(&mut self) -> bool {
-        if self.signals.0.elapsed() >= Duration::from_secs(1) {
-            self.signals = (Instant::now(), 0);
-        }
-        self.signals.1 += 1;
-        self.signals.1 <= SIGNALS_PER_SECOND
     }
 
     async fn publish(&mut self, stream: String, kind: String, data: Value) -> Result<()> {

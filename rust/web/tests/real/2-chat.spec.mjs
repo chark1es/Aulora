@@ -589,8 +589,9 @@ test("a channel, a person and a message are found by keys alone", async ({
   await expect(search.getByRole("textbox", { name: "Words" })).toHaveValue("larch");
 });
 
-test("the keys for going somewhere work as soon as their button is there", async ({ owner }) => {
-  // From the first state of a stream on, everything waits: what somebody may do comes with it.
+// From the first state of a stream on, everything waits: what somebody may do comes with it, and
+// so do the channels. Returns the page with "Go to" open, and what lets everything through.
+async function goingEarly(owner) {
   const held = [];
   let isOpen = false;
   await owner.context.routeWebSocket(/\/v2\/sync$/, (page) => {
@@ -609,12 +610,56 @@ test("the keys for going somewhere work as soon as their button is there", async
   await page.keyboard.press(keys);
   const dialog = page.getByRole("dialog", { name: "Go to" });
   await expect(dialog.getByRole("combobox")).toBeFocused();
+  const letThrough = () => {
+    isOpen = true;
+    for (const send of held) send();
+  };
+  return { page, dialog, letThrough };
+}
+
+test("the keys for going somewhere work as soon as their button is there", async ({ owner }) => {
+  const { page, dialog, letThrough } = await goingEarly(owner);
   await page.keyboard.type("Settings");
-  isOpen = true;
-  for (const send of held) send();
+  letThrough();
   await expect(dialog.getByRole("option", { selected: true })).toContainText("Settings");
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\/settings$/);
+});
+
+test.describe("before the page knows its channels", () => {
+  // The browser may keep what goes through a service worker from the test.
+  test.use({ serviceWorkers: "block" });
+
+  test("Enter goes to the channel, not to the search in messages", async ({
+    owner,
+    newChannel,
+  }) => {
+    const id = await newChannel("gazebo");
+    const { page, dialog, letThrough } = await goingEarly(owner);
+    const people = page.waitForResponse(
+      (one) =>
+        one.url().endsWith("/v2/query/people.directory") &&
+        one.request().postData()?.includes("gazebo"),
+    );
+    await page.keyboard.type("gazebo");
+    // The search is all that the page can offer yet, also once the server knows nobody.
+    await people;
+    await expect(dialog.getByRole("option")).toHaveText([/^Search messages for “gazebo”/]);
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeVisible();
+    letThrough();
+    await expect(page).toHaveURL(new RegExp(`/chat/${id}$`));
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+});
+
+test("Enter doesn't wait forever for channels that never come", async ({ owner }) => {
+  const { page, dialog } = await goingEarly(owner);
+  await page.keyboard.type("pergola");
+  await expect(dialog.getByRole("option")).toHaveText([/^Search messages for “pergola”/]);
+  await page.keyboard.press("Enter");
+  const search = page.getByRole("dialog", { name: "Search messages" });
+  await expect(search.getByRole("textbox", { name: "Words" })).toHaveValue("pergola");
 });
 
 test.describe("a slow answer about people", () => {
@@ -1119,6 +1164,228 @@ test("a thread that couldn't be loaded can be asked for again", async ({
   expect(twice).toEqual([]);
 });
 
+test("going to the newest message twice loses none that comes meanwhile", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("twice");
+  const sent = [];
+  // A channel comes with its newest 100, and the page before them can come before the link's
+  // message is found. With entry 5 in either, all would be here, and nothing offers to go on.
+  for (let n = 1; n <= 230; n++) sent.push(await owner.say(id, `entry ${n}.`));
+  // Both answers are read before the next message, and come after it.
+  const held = [];
+  await theo.context.route("**/v2/query/chat.history", async (route) => {
+    const { from, limit } = route.request().postDataJSON();
+    // The notices ask too, for a few.
+    if (limit) return route.continue();
+    if (from.type === "newest") {
+      const response = await route.fetch();
+      held.push(() => route.fulfill({ response }));
+    } else if (from.type === "after") {
+      // Or the end would be here without going to it.
+      await route.abort();
+    } else {
+      await route.continue();
+    }
+  });
+  const page = await theo.open(`/chat/${id}/message/${sent[4].id}`);
+  await expect(row(page, "entry 5.")).toBeFocused();
+  const newest = view(page).getByRole("button", { name: "Go to the newest message" });
+  await newest.click();
+  await newest.click();
+  await expect.poll(() => held.length).toBe(2);
+  await owner.say(id, "meanwhile");
+  // Nothing on the page says that it has heard this.
+  await page.waitForTimeout(1_000);
+  await held[0]();
+  await held[1]();
+  await expect(newest).toHaveCount(0);
+  await owner.say(id, "after that");
+  await expect(row(page, "after that")).toBeVisible();
+  await expect(row(page, "entry 230.")).toHaveCount(1);
+  await expect(row(page, "meanwhile")).toHaveCount(1);
+});
+
+test("the list of pins follows what happens to them", async ({ owner, member, newChannel }) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("pins");
+  const pin = async (text, pinned = true) => {
+    const { id: message } = typeof text === "string" ? await owner.say(id, text) : text;
+    await owner.run("chat.pin", { message, pinned });
+    return { id: message };
+  };
+  const old = await pin("Which map do we print?");
+  await pin("Meet at the hut");
+  const page = await theo.open(`/chat/${id}`);
+  // The rows are behind the dialog, where nobody finds them by their role.
+  const lines = view(page).locator(".timeline").getByText("pinned a message");
+  await expect(lines).toHaveCount(2);
+  const [asked, gate] = [Promise.withResolvers(), Promise.withResolvers()];
+  await theo.context.route("**/v2/query/chat.pins", async (route) => {
+    const response = await route.fetch();
+    asked.resolve();
+    await gate.promise;
+    await route.fulfill({ response });
+  });
+  await menu(page, "Pinned messages");
+  await asked.promise;
+  await pin(old, false);
+  const latest = await pin("The boat leaves at nine");
+  await expect(lines).toHaveCount(3);
+  gate.resolve();
+  const dialog = page.getByRole("dialog", { name: "Pinned messages" });
+  await expect(dialog.getByRole("article")).toHaveCount(2);
+  await expect(dialog.getByRole("article").first()).toContainText("The boat leaves at nine");
+  await expect(dialog).not.toContainText("Which map");
+  // It goes on doing so once it is here.
+  await owner.run("chat.edit", { message: latest.id, body: "The boat leaves at ten" });
+  await expect(dialog.getByRole("article").first()).toContainText("at ten");
+  await owner.run("chat.delete", { message: latest.id });
+  await expect(dialog.getByRole("article")).toHaveCount(1);
+  await expect(dialog).toContainText("Meet at the hut");
+});
+
+test("what comes late after a refused stream isn't read out", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("refused");
+  await owner.say(id, "seen before");
+  const page = await theo.open(`/chat/${id}`);
+  await expect(row(page, "seen before")).toBeVisible();
+  await owner.say(id, "heard live");
+  await expect(page.getByText("Mira Solen: heard live")).toHaveCount(1);
+  // The connection stays. The page asks for this stream again after a while.
+  const refused = refusal(`chat:${id}`, "unavailable");
+  refused.error.retryAfterMs = 4_000;
+  await stage(owner.context, "say", refused);
+  const behind = view(page).getByText(/^Newer messages may be missing/);
+  await expect(behind).toBeVisible();
+  await owner.say(id, "missed");
+  await expect(behind).toHaveCount(0);
+  await expect(row(page, "missed")).toBeVisible();
+  // Long enough for a name to be found and said.
+  await page.waitForTimeout(500);
+  await expect(page.getByText("Mira Solen: missed")).toHaveCount(0);
+  await owner.say(id, "good morning");
+  await expect(page.getByText("Mira Solen: good morning")).toHaveCount(1);
+});
+
+test("a message that is found late takes nobody back", async ({ owner, member, newChannel }) => {
+  test.skip(phone(), "The list of channels isn't beside another view there.");
+  const theo = await member("Theo Park");
+  const [id, other] = [await newChannel("left"), await newChannel("right")];
+  const { id: thread } = await owner.say(id, "Which map do we print?");
+  const { id: reply } = await owner.say(id, "The one with contour lines", { thread });
+  const page = await theo.open(`/chat/${id}`);
+  await expect(row(page, "Which map")).toBeVisible();
+  const [asked, gate] = [Promise.withResolvers(), Promise.withResolvers()];
+  await theo.context.route("**/v2/query/chat.locate", async (route) => {
+    asked.resolve();
+    await gate.promise;
+    await route.continue();
+  });
+  // As a link in a message does, without a new page.
+  await page.evaluate((path) => {
+    const link = document.createElement("a");
+    link.href = path;
+    document.querySelector("[data-view]:not([inert])").append(link);
+    link.click();
+    link.remove();
+  }, `/chat/${id}/message/${reply}`);
+  await asked.promise;
+  await page.locator(`a[href="/chat/${other}"]:visible`).click();
+  await expect(page).toHaveURL(new RegExp(`/chat/${other}$`));
+  const found = page.waitForResponse("**/v2/query/chat.locate");
+  gate.resolve();
+  await found;
+  await page.waitForTimeout(500);
+  await expect(page).toHaveURL(new RegExp(`/chat/${other}$`));
+  // Whoever goes back still wants it.
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`/chat/${id}/thread/${thread}$`));
+  await expect(view(page).getByRole("region", { name: "Thread" })).toContainText("contour lines");
+});
+
+test("the list of threads follows what happens in them", async ({ owner, member, newChannel }) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("busy-threads", [theo]);
+  const { id: thread } = await owner.say(id, "Which map do we print?");
+  await theo.say(id, "The one with contour lines", { thread });
+  const page = await theo.open("/chat");
+  const threads = view(page).getByRole("region", { name: "Your threads" });
+  await expect(threads.getByRole("article")).toContainText("Which map do we print?");
+  await expect(threads.getByRole("article")).toContainText("1 in the thread");
+  await owner.say(id, "Both, please", { thread });
+  await expect(threads.getByRole("article")).toContainText("2 in the thread");
+  await owner.run("chat.edit", { message: thread, body: "Which map goes to the printer?" });
+  await expect(threads.getByRole("article")).toContainText("goes to the printer");
+  await owner.run("chat.delete", { message: thread });
+  await expect(threads.getByRole("article")).toContainText("Message deleted");
+  await owner.run("access.remove_channel_member", { channel: id, user: theo.user });
+  await expect(threads.getByRole("article")).toHaveCount(0);
+});
+
+test("a thread that was read elsewhere stays read, however late an answer comes", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  test.skip(phone(), "The list of channels isn't beside another view there.");
+  const theo = await member("Theo Park");
+  const [id, other] = [await newChannel("called"), await newChannel("open")];
+  const { id: thread, seq } = await owner.say(id, "Which map do we print?");
+  const mentions = { users: [theo.user] };
+  const reply = await owner.say(id, "@Theo Park this one?", { thread, mentions });
+  const page = await theo.open(`/chat/${other}`);
+  const link = page.locator(`a[href="/chat/${id}"]:visible`);
+  await expect(link).toHaveAccessibleName(/thread mentions you/);
+  const [asked, gate] = [Promise.withResolvers(), Promise.withResolvers()];
+  let isFirst = true;
+  await theo.context.route("**/v2/query/chat.unread", async (route) => {
+    if (!isFirst) return route.continue();
+    isFirst = false;
+    const response = await route.fetch();
+    asked.resolve();
+    await gate.promise;
+    await route.fulfill({ response });
+  });
+  // The page asks because of this, and again because of the thread.
+  await theo.run("chat.mark_read", { channel: id, seq });
+  await asked.promise;
+  await theo.run("chat.see_thread", { thread, seq: reply.seq });
+  await expect(link).not.toHaveAccessibleName(/thread mentions you/);
+  gate.resolve();
+  await page.waitForTimeout(1_000);
+  await expect(link).not.toHaveAccessibleName(/thread mentions you/);
+});
+
+test("a channel that somebody gets back is there again without a new page", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("returned", [theo]);
+  await owner.say(id, "The hut is behind the ridge");
+  const page = await theo.open(`/chat/${id}`);
+  await expect(row(page, "The hut is behind the ridge")).toBeVisible();
+  await owner.run("access.remove_channel_member", { channel: id, user: theo.user });
+  await expect(heading(page)).toHaveText("Not available");
+  await owner.run("access.add_channel_member", { channel: id, user: theo.user });
+  await expect(heading(page)).toHaveText(/^returned-/);
+  await expect(row(page, "The hut is behind the ridge")).toBeVisible();
+  await owner.say(id, "Welcome back");
+  await expect(row(page, "Welcome back")).toBeVisible();
+  await write(page, "Thank you");
+  await expect(row(page, "Thank you")).toBeVisible();
+});
+
 test("a draft survives a reload, and an unsent message survives an outage", async ({
   owner,
   newChannel,
@@ -1529,16 +1796,26 @@ test("search finds words here, and forgets what was deleted", async ({ owner, ne
   const id = await newChannel("archive");
   const old = await owner.say(id, "The heliotrope compass points north");
   for (let n = 0; n < 120; n++) await owner.say(id, `filler ${n}`);
+  const [read, gate] = [[], Promise.withResolvers()];
+  await owner.context.route("**/v2/query/chat.archive", async (route) => {
+    read.push(route.request().postDataJSON().channel);
+    await gate.promise;
+    await route.continue();
+  });
   const page = await owner.open(`/chat/${id}`);
   await expect(row(page, "filler 119")).toBeVisible();
   await menu(page, "Search in this channel");
   const dialog = page.getByRole("dialog");
-  // The past arrives a page at a time.
-  await expect(async () => {
-    await dialog.getByRole("textbox", { name: "Words" }).fill("helio");
-    await dialog.getByRole("button", { name: "Search" }).click();
-    await expect(dialog.getByText("1 message")).toBeVisible({ timeout: 1_000 });
-  }).toPass({ timeout: 30_000 });
+  await dialog.getByRole("textbox", { name: "Words" }).fill("helio");
+  await dialog.getByRole("button", { name: "Search" }).click();
+  // The past of this channel comes before the others, of which the other tests leave so many
+  // that a look into each takes more than 20 seconds.
+  await expect.poll(() => read, { timeout: 10_000 }).toEqual([id]);
+  await expect(dialog.getByText("Nothing found so far.")).toBeVisible();
+  gate.resolve();
+  // It is on the second page. Nobody has to search again.
+  await expect(dialog.getByText("1 message")).toBeVisible({ timeout: 10_000 });
+  expect(read.slice(0, 2)).toEqual([id, id]);
   // What becomes of a message on screen is there at once.
   await owner.run("chat.edit", { message: old.id, body: "The heliotrope compass points south" });
   await expect(dialog.getByText("points south")).toBeVisible();
@@ -1638,6 +1915,26 @@ test("without the right to write there is no composer", async ({ owner, member, 
   await expect(composer(page)).toBeVisible();
   await owner.run("access.archive_channel", { channel: id, archived: true });
   await expect(view(page).getByText("This channel is archived.")).toBeVisible();
+});
+
+test("a new role counts in a conversation that is open already", async ({ owner, member }) => {
+  const theo = await member("Theo Vale");
+  const id = await owner.run("access.open_direct", { users: [theo.user] });
+  await owner.say(id, "Bring the lamp");
+  const page = await theo.open(`/chat/${id}`);
+  const own = row(page, "Bring the lamp");
+  const actions = page.getByRole("dialog");
+  // Somebody else's message goes only with bit 19, `ManageMessages`.
+  const remove = actions.getByRole("button", { name: "Delete", exact: true });
+  await own.getByRole("button", { name: /^Actions for/ }).click();
+  await expect(actions.getByRole("button", { name: "Reply", exact: true })).toBeVisible();
+  await expect(remove).toHaveCount(0);
+  const permissions = String(1 << 19);
+  const role = await owner.run("access.create_role", { name: "tidier", permissions });
+  await owner.run("access.assign_role", { user: theo.user, role });
+  await expect(remove).toBeVisible();
+  await owner.run("access.unassign_role", { user: theo.user, role });
+  await expect(remove).toHaveCount(0);
 });
 
 test("looks right with real messages", async ({ owner, member, newChannel }) => {

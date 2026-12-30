@@ -4,11 +4,12 @@ use crate::{
     tools::{Tool, dialog},
     words::LineForm,
 };
-use aulora_api::board::ChecklistItem;
+use aulora_api::{board::ChecklistItem, decode};
 use aulora_client_board::{Change, ItemChange, Writing};
 use aulora_web_client::new_id;
 use aulora_web_ui::{Dialog, For, Show, TextField, Toggle, icon, icons};
 use leptos::{prelude::*, task::spawn_local};
+use serde::{Deserialize, Serialize};
 
 #[component]
 pub fn Checklist(whole: Whole) -> impl IntoView {
@@ -74,7 +75,7 @@ pub fn Checklist(whole: Whole) -> impl IntoView {
                 <For each=move || items.get() key=|item| item.id.clone() children=row />
             </ul>
             <Show when=move || may.get()>
-                <NewItem whole />
+                <NewItem whole items />
             </Show>
             {dialog(
                 whole.open,
@@ -90,20 +91,79 @@ pub fn Checklist(whole: Whole) -> impl IntoView {
     }
 }
 
-/// A line that wasn't added, with the reason, while somebody writes the next one.
-#[derive(Clone, PartialEq)]
-struct Left {
+/// A line that the server doesn't have yet, as far as this page knows.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Line {
+    /// The item gets it, so the same line is never added twice.
     id: String,
     text: String,
-    why: String,
+    /// Why it wasn't added. Nothing while it is on its way.
+    why: Option<String>,
+}
+
+/// All of them as a draft of the card, so that none is lost with the page.
+#[derive(Default, Serialize, Deserialize)]
+struct Lines {
+    lines: Vec<Line>,
+    /// For whoever loses the card: see `Draft::named`.
+    words: String,
+}
+
+const UNSURE: &str = "The page was closed before the server had this.";
+
+impl Lines {
+    fn stored(lines: &[Line]) -> String {
+        if lines.is_empty() {
+            return String::new();
+        }
+        let words: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+        let all = Self {
+            words: words.join("\n"),
+            lines: lines.to_vec(),
+        };
+        serde_json::to_string(&all).unwrap_or_default()
+    }
+
+    /// Those that an earlier page left. Nobody waits for an answer about them any more.
+    fn restored(draft: &str) -> Vec<Line> {
+        let mut lines = decode::<Self>(draft.as_bytes()).unwrap_or_default().lines;
+        for line in &mut lines {
+            line.why.get_or_insert_with(|| UNSURE.into());
+        }
+        lines
+    }
 }
 
 /// The field is free at once for the next line. One that the server refuses comes back.
 #[component]
-fn NewItem(whole: Whole) -> impl IntoView {
+fn NewItem(whole: Whole, items: Memo<Vec<ChecklistItem>>) -> impl IntoView {
     let text = RwSignal::new(String::new());
     let problem = RwSignal::new(None::<String>);
-    let left = RwSignal::new(Vec::<Left>::new());
+    let draft = whole.draft("lines", "Checklist of", Some("words"));
+    let lines = RwSignal::new(Lines::restored(&draft.text.get_untracked()));
+    Effect::new(move |_| {
+        let kept = lines.with(|lines| Lines::stored(lines));
+        if draft.text.with_untracked(|text| *text != kept) {
+            draft.text.set(kept);
+        }
+    });
+    // The answer to one from an earlier page got lost, or comes with the card. One that is on
+    // its way is shown among the items too, and waits for its answer.
+    Effect::new(move |_| {
+        let is_there = |line: &Line| {
+            line.why.is_some() && items.with(|items| items.iter().any(|item| item.id == line.id))
+        };
+        items.with(|_| ());
+        if lines.with_untracked(|lines| lines.iter().any(is_there)) {
+            lines.update(|lines| lines.retain(|line| !is_there(line)));
+        }
+    });
+    let left = move || {
+        let mut left = lines.get();
+        left.retain(|line| line.why.is_some());
+        left
+    };
+    let drop = move |id: &str| lines.update(|lines| lines.retain(|own| own.id != id));
     let shell = whole.open.shell;
     let add = move |id: String, line: String| {
         spawn_local(async move {
@@ -111,20 +171,24 @@ fn NewItem(whole: Whole) -> impl IntoView {
                 id: id.clone(),
                 text: line.clone(),
             };
-            let Err(why) = whole.tried(Change::Item(change)).await else {
+            let done = whole.tried(Change::Item(change)).await;
+            let is_free = text.try_with_untracked(String::is_empty);
+            let Err(why) = done else {
+                if is_free.is_some() {
+                    drop(&id);
+                }
                 return;
             };
-            match text.try_with_untracked(String::is_empty) {
+            match is_free {
                 Some(true) => {
                     text.set(line);
                     problem.set(Some(why));
+                    drop(&id);
                 }
-                Some(false) => left.update(|left| {
-                    left.push(Left {
-                        id,
-                        text: line,
-                        why,
-                    });
+                Some(false) => lines.update(|lines| {
+                    if let Some(own) = lines.iter_mut().find(|own| own.id == id) {
+                        own.why = Some(why);
+                    }
                 }),
                 // The card is closed, and this with it.
                 None => shell.tell(format!("“{line}” wasn't added to the checklist. {why}")),
@@ -132,7 +196,7 @@ fn NewItem(whole: Whole) -> impl IntoView {
         });
     };
     shell.protect(Signal::derive(move || {
-        !left.with(Vec::is_empty) || !text.with(String::is_empty)
+        !lines.with(Vec::is_empty) || !text.with(String::is_empty)
     }));
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
@@ -142,11 +206,18 @@ fn NewItem(whole: Whole) -> impl IntoView {
         }
         problem.set(None);
         text.set(String::new());
-        add(new_id().to_string(), wanted);
+        let id = new_id().to_string();
+        lines.update(|lines| {
+            lines.push(Line {
+                id: id.clone(),
+                text: wanted.clone(),
+                why: None,
+            });
+        });
+        add(id, wanted);
     };
-    let row = move |one: Left| {
+    let row = move |one: Line| {
         let (id, again) = (one.id.clone(), one.clone());
-        let drop = move |id: &str| left.update(|left| left.retain(|own| own.id != id));
         view! {
             <li class="tile coming">
                 <span>{one.text}</span>
@@ -158,7 +229,12 @@ fn NewItem(whole: Whole) -> impl IntoView {
                         class="link"
                         type="button"
                         on:click=move |_| {
-                            drop(&again.id);
+                            lines
+                                .update(|lines| {
+                                    if let Some(own) = lines.iter_mut().find(|own| own.id == again.id) {
+                                        own.why = None;
+                                    }
+                                });
                             add(again.id.clone(), again.text.clone());
                         }
                     >
@@ -181,9 +257,9 @@ fn NewItem(whole: Whole) -> impl IntoView {
         <p class="problem" role="alert">
             {move || problem.get()}
         </p>
-        <Show when=move || !left.with(Vec::is_empty)>
+        <Show when=move || !left().is_empty()>
             <ul role="list" class="stack" aria-label="Lines that weren't added">
-                <For each=move || left.get() key=|one| one.id.clone() children=row />
+                <For each=left key=|one| (one.id.clone(), one.why.clone()) children=row />
             </ul>
         </Show>
     }

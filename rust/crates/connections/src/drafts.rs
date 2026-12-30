@@ -9,7 +9,7 @@ use aulora_storage::{Result, Store};
 use crate::{
     Ctx, Part,
     cabinet::{Came, Job, stream},
-    letters::{Wish, has_refused},
+    letters::has_refused,
 };
 
 const PREFIX: &str = "connections.draft.";
@@ -17,13 +17,19 @@ const PREFIX: &str = "connections.draft.";
 const TEXTS: [&str; 2] = ["connections.draft.comment.", "connections.draft.reply."];
 /// The names of those that aren't empty, because the store finds a draft only by its name.
 const WRITTEN: &str = "connections.drafts";
+/// A new meeting on its way, with a copy of what its draft was. See [`FORMS`].
+const ON_ITS_WAY: &str = "connections.draft.meeting.once";
+/// Where this crate keeps something of its own among the drafts. Nobody has written that: the words
+/// of a meeting on its way are in its draft too, and nobody has to hear of them twice.
+pub const OWN_SLOTS: [&str; 2] = [WRITTEN, ON_ITS_WAY];
 const UNKEPT: &str = "What you write here can’t be saved on this device. It’s gone when you quit.";
 const AGAIN: &str = "What you began here before is back.";
 /// What a view says while [`Services::is_draft_unknown`](crate::Services::is_draft_unknown).
 pub const UNREADABLE: &str = "This device can’t read what you may have typed here before, so nothing can be changed yet. \
                               It tries again by itself.";
-/// The form for an event and the one for a meeting, which can be there without being in the list.
-const FORMS: [&str; 2] = ["event", "meeting"];
+/// The form for an event, the one for a meeting, and a meeting on its way, which can be there without
+/// being in the list.
+const FORMS: [&str; 3] = ["event", "meeting.once", "meeting"];
 
 /// Whether this device has a form or a comment that this person hasn't sent, or one that GitHub or
 /// Google has refused, also if nobody has looked at any since the start. Ask before all of it is deleted. Can wait for the disk.
@@ -45,15 +51,13 @@ pub fn has_unsaved(store: &Store, me: &Id) -> Result<bool> {
             }
         }
     }
-    has_refused(store, &stream)
+    has_refused(store)
 }
 
 /// Words on their way into the outbox, which takes them out of the draft in the same step.
 struct Sending {
     /// What the draft was.
     text: String,
-    /// It waits until the device has all of the draft.
-    wish: Option<Wish>,
     /// Its ID in the outbox.
     op: Option<Id>,
 }
@@ -66,20 +70,21 @@ struct Draft {
     early: bool,
     /// The device has answered, and can't read it. Nothing may take its place.
     unknown: bool,
-    /// Of what the device has, once all of it is written. Nothing if nobody knows.
-    revision: Option<u64>,
     /// How many writes are on their way.
     writing: usize,
-    /// What is typed meanwhile is written afterwards.
+    /// Only one at a time. What is typed meanwhile is the next draft, and is stored like any other:
+    /// the store does everything in its order, so the outbox has taken the words before that.
     sending: Option<Sending>,
 }
 
-/// A wish that can go to the outbox now, with the slot and revision that it takes with it.
-pub(crate) struct Ready {
-    pub wish: Wish,
-    /// Of the draft, for [`Drafts::left`].
-    pub slot: Option<String>,
-    pub draft: Option<(String, u64)>,
+/// What a draft gives to the outbox.
+pub(crate) enum Release {
+    /// There is no such draft, or nothing is in it.
+    Nothing,
+    /// Its slot, and the words in it. Say with [`Drafts::left`] whether they left.
+    Words(String, String),
+    /// The words before these are still on their way.
+    Busy,
 }
 
 #[derive(Default)]
@@ -169,6 +174,12 @@ impl Drafts {
         draft.is_none_or(|draft| draft.writing == 0 && draft.sending.is_none())
     }
 
+    /// Whether the device was asked, and hasn't said yet what is there.
+    pub fn is_unread(&self, name: &str) -> bool {
+        let draft = self.all.get(&format!("{PREFIX}{name}"));
+        draft.is_some_and(|draft| draft.text.is_none())
+    }
+
     /// Whether the device can't read what is there. It tries again by itself.
     pub fn is_unknown(&self, name: &str) -> bool {
         let draft = self.all.get(&format!("{PREFIX}{name}"));
@@ -208,9 +219,7 @@ impl Drafts {
         self.changes += 1;
         draft.early |= draft.text.is_none();
         draft.text = Some(text);
-        if draft.sending.is_none() {
-            self.write(ctx, &slot);
-        }
+        self.write(ctx, &slot);
         ctx.changed(Part::Drafts);
     }
 
@@ -231,40 +240,26 @@ impl Drafts {
         }
     }
 
-    /// Takes the words out of a draft, for the outbox. Nothing if that has to wait until the device
-    /// has all of them: then [`Drafts::came`] hands it out.
-    pub fn send(&mut self, ctx: &mut Ctx<'_>, name: &str, wish: Wish) -> Option<Ready> {
+    /// Takes the words out of a draft, for the outbox.
+    pub fn send(&mut self, ctx: &mut Ctx<'_>, name: &str) -> Release {
         let slot = format!("{PREFIX}{name}");
-        let draft = self.all.get_mut(&slot).filter(|draft| {
-            let has_words = draft.text.as_ref().is_some_and(|text| !text.is_empty());
-            has_words && draft.sending.is_none()
-        });
-        let Some(draft) = draft else {
-            return Some(Ready {
-                wish,
-                slot: None,
-                draft: None,
-            });
+        let Some(draft) = self.all.get_mut(&slot) else {
+            return Release::Nothing;
         };
-        self.changes += 1;
-        ctx.changed(Part::Drafts);
-        let waits = draft.writing > 0;
-        let (now, later) = if waits {
-            (None, Some(wish))
-        } else {
-            (Some(wish), None)
+        if draft.sending.is_some() {
+            return Release::Busy;
+        }
+        let Some(text) = draft.text.clone().filter(|text| !text.is_empty()) else {
+            return Release::Nothing;
         };
+        draft.text = Some(String::new());
         draft.sending = Some(Sending {
-            text: draft.text.replace(String::new()).unwrap_or_default(),
-            wish: later,
+            text: text.clone(),
             op: None,
         });
-        let revision = draft.revision;
-        now.map(|wish| Ready {
-            wish,
-            draft: revision.map(|revision| (slot.clone(), revision)),
-            slot: Some(slot),
-        })
+        self.changes += 1;
+        ctx.changed(Part::Drafts);
+        Release::Words(slot, text)
     }
 
     /// It is on its way under this ID. Without one the words come back.
@@ -302,27 +297,22 @@ impl Drafts {
         self.changes += 1;
         ctx.changed(Part::Drafts);
         if !is_saved && is_untouched {
-            // The device still has it.
             draft.text = Some(sending.text);
+            // The outbox can have set it aside, or somebody typed meanwhile and took that back.
+            self.write(ctx, slot);
             return true;
         }
         if is_untouched && draft.early {
             // Nobody has read yet what the device has there.
             draft.text = None;
-            return false;
+        } else if is_untouched {
+            // The outbox has emptied it, and now the list hears of that.
+            self.write(ctx, slot);
         }
-        self.write(ctx, slot);
         false
     }
 
-    /// Hands out a wish that waited for this.
-    pub fn came(
-        &mut self,
-        ctx: &mut Ctx<'_>,
-        slot: &str,
-        came: Came,
-        revision: u64,
-    ) -> Option<Ready> {
+    pub fn came(&mut self, ctx: &mut Ctx<'_>, slot: &str, came: Came) {
         if slot == WRITTEN {
             match came {
                 Came::Found(text) => self.recall(ctx, &text),
@@ -335,13 +325,14 @@ impl Drafts {
                 }
                 _ => {}
             }
-            return None;
+            return;
         }
-        let draft = self.all.get_mut(slot)?;
+        let Some(draft) = self.all.get_mut(slot) else {
+            return;
+        };
         ctx.changed(Part::Drafts);
         match came {
             Came::Found(text) if draft.text.is_none() => {
-                draft.revision = Some(revision);
                 draft.unknown = false;
                 let is_empty = text.is_empty();
                 draft.text = Some(text);
@@ -353,50 +344,33 @@ impl Drafts {
                 if differs {
                     self.keep_list(ctx);
                 }
-                return None;
             }
             Came::Found(text) => {
                 if std::mem::take(&mut draft.early) && !text.is_empty() {
                     self.both(ctx, slot, &text);
                 }
-                return None;
             }
             // It is read again.
-            Came::Unread { .. } => {
-                draft.unknown = draft.text.is_none();
-                return None;
-            }
+            Came::Unread { .. } => draft.unknown = draft.text.is_none(),
             Came::Kept => {
                 draft.writing = draft.writing.saturating_sub(1);
-                draft.revision = Some(revision);
                 draft.early = false;
             }
             Came::Other(text) => {
                 draft.writing = draft.writing.saturating_sub(1);
-                // What is there isn't what is sent.
-                draft.revision = None;
                 draft.early = false;
                 self.both(ctx, slot, &text);
             }
             Came::Lost => {
                 draft.writing = draft.writing.saturating_sub(1);
-                draft.revision = None;
                 if !self.said {
                     self.said = true;
                     ctx.tell(UNKEPT);
                 }
             }
+            // Those are letters.
+            Came::All(..) => {}
         }
-        let draft = self.all.get_mut(slot)?;
-        if draft.writing > 0 {
-            return None;
-        }
-        let wish = draft.sending.as_mut()?.wish.take()?;
-        Some(Ready {
-            wish,
-            slot: Some(slot.to_owned()),
-            draft: draft.revision.map(|revision| (slot.to_owned(), revision)),
-        })
     }
 
     /// The device has had other words there all along.
@@ -415,9 +389,7 @@ impl Drafts {
         }
         self.changes += 1;
         draft.text = Some(both);
-        if draft.sending.is_none() {
-            self.write(ctx, slot);
-        }
+        self.write(ctx, slot);
         if !is_text(slot) {
             ctx.tell(AGAIN);
         }

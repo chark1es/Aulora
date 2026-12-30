@@ -49,6 +49,8 @@ async fn run<A: Act>(
     caller: Caller,
     sent: http::Kept<A>,
 ) -> Result<Json<A::Output>> {
+    // Most of them write something, as a command does. Whoever only reads asks far less often.
+    state.usage().change(&caller.user)?;
     // A long list of edits can wait for others with all of it in memory.
     let _place = sent.place;
     sent.value.act(&state, &caller).await.map(Json)
@@ -317,6 +319,19 @@ async fn edited(state: &State, file: &Id, save: &Id, digest: &[u8]) -> Result<Op
     }))
 }
 
+/// The conflict in which this version waits beside the current one.
+async fn waiting(state: &State, file: &Id, tip: i64) -> Result<Option<i64>> {
+    let conflict: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM file_conflicts
+         WHERE file_id = $1 AND tip = $2 AND resolved_by IS NULL ORDER BY id LIMIT 1",
+    )
+    .bind(file.as_str())
+    .bind(tip)
+    .fetch_optional(state.pool())
+    .await?;
+    Ok(conflict)
+}
+
 /// Says whose edit it is and what is asked, whatever the epoch.
 fn digest(edit: &api::Edit, log: &super::Log, caller: &Caller) -> Result<Vec<u8>> {
     let asked = (&caller.user, edit.base, &edit.edits, edit.beside);
@@ -326,13 +341,22 @@ fn digest(edit: &api::Edit, log: &super::Log, caller: &Caller) -> Result<Vec<u8>
 /// The bytes that the edits were made to, and what came of them.
 type Made = (Vec<u8>, Result<Changed, Refusal>);
 
-/// Makes the edits to the version they were written for, or to `head` if that is given.
+/// A version beside the one that edits were written for.
+#[derive(Clone, Copy)]
+enum Beside {
+    /// The current one. The edits go into this one if they still fit.
+    Head(i64),
+    /// The other one of a conflict, from which they take over something.
+    Other(i64),
+}
+
+/// Makes the edits to the version they were written for, or to a newer one.
 async fn make(
     state: &State,
     actor: &Actor,
     caller: &Caller,
     edit: &api::Edit,
-    head: Option<i64>,
+    beside: Option<Beside>,
 ) -> Result<Made> {
     let base = version(state, actor, &edit.file, edit.base).await?;
     let Edits {
@@ -340,10 +364,16 @@ async fn make(
         kind,
         editor,
     } = editor(state, &edit.file).await?;
-    let current = match head {
-        Some(head) => Some(version(state, actor, &edit.file, head).await?),
-        None => None,
-    };
+    let (mut current, mut other) = (None, None);
+    match beside {
+        Some(Beside::Head(head)) => {
+            current = Some(version(state, actor, &edit.file, head).await?);
+        }
+        Some(Beside::Other(tip)) => {
+            other = Some(version(state, actor, &edit.file, tip).await?);
+        }
+        None => {}
+    }
     let name: Option<String> = sqlx::query_scalar("SELECT name FROM accounts WHERE user_id = $1")
         .bind(caller.user.as_str())
         .fetch_optional(state.pool())
@@ -353,6 +383,7 @@ async fn make(
         kind,
         base,
         head: current,
+        other,
         edits: edit.edits.clone(),
         by: Author {
             name: name.unwrap_or_else(|| caller.user.to_string()),
@@ -396,9 +427,17 @@ impl Act for api::Edit {
         let _room = state.files().room(&caller.user).await?;
         let head = log.head(&actor, self.file.as_str()).await;
         let head = head.map_err(from_log)?.id;
-        let newer = (head != self.base).then_some(head);
+        // More of a version that waits for a decision goes into that one. In the current version it
+        // would be apart from the rest, and lost with the decision for the other.
+        let waits = if self.beside {
+            waiting(state, &self.file, self.base).await?
+        } else {
+            None
+        };
+        let newer = (head != self.base && waits.is_none()).then_some(head);
         let (mut on, mut merged) = (head, newer.is_some());
-        let (mut before, mut done) = make(state, &actor, caller, &self, newer).await?;
+        let (mut before, mut done) =
+            make(state, &actor, caller, &self, newer.map(Beside::Head)).await?;
         if let Err(Refusal::Moved(why)) = &done {
             if !self.beside {
                 return Ok(Edited::Moved {
@@ -409,6 +448,9 @@ impl Act for api::Edit {
             (on, merged) = (self.base, false);
             (before, done) = make(state, &actor, caller, &self, None).await?;
         }
+        if waits.is_some() {
+            on = self.base;
+        }
         let done = done.map_err(refused)?;
         let stale_charts = done.stale_charts;
         if done.bytes == before {
@@ -416,7 +458,7 @@ impl Act for api::Edit {
             let saved = Saved {
                 revision: on,
                 head,
-                conflict: None,
+                conflict: waits,
                 fork: None,
             };
             return Ok(Edited::Saved {
@@ -528,7 +570,11 @@ async fn made_of_both(
         beside: false,
     };
     let _room = state.files().room(&caller.user).await?;
-    let (_, made) = make(state, actor, caller, &edit, None).await?;
+    let other = Beside::Other(match side {
+        Side::Current => resolve.tip,
+        Side::Other => resolve.head,
+    });
+    let (_, made) = make(state, actor, caller, &edit, Some(other)).await?;
     let made = made.map_err(refused)?;
     let noted = Noted {
         file: resolve.file.clone(),

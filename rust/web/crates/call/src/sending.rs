@@ -203,6 +203,11 @@ impl Sending {
         MediaStream::new_with_tracks(&Array::of1(track)).ok()
     }
 
+    /// The name of what is sent.
+    pub fn track(&self) -> Option<String> {
+        Some(self.capture.as_ref()?.track.id())
+    }
+
     pub fn is_track(&self, id: &str) -> bool {
         self.capture
             .as_ref()

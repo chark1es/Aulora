@@ -18,10 +18,14 @@ const WHEN: &str = "2027-01-15T07:00:00Z";
 const ANCHOR: &str = "https://github.com/ridgeline/maps/pull/7";
 
 fn connection(state: &str) -> Value {
+    connection_of(state, "c1", json!({"id": "7", "name": "mira-gh"}))
+}
+
+fn connection_of(state: &str, connection: &str, account: Value) -> Value {
     let is_active = state == "active";
     json!([{
-        "service": "github", "state": state, "id": is_active.then_some("c1"),
-        "account": is_active.then(|| json!({"id": "7", "name": "mira-gh"})),
+        "service": "github", "state": state, "id": is_active.then_some(connection),
+        "account": is_active.then_some(account),
         "access": is_active.then_some("write"), "lost": null,
         "connectedAt": is_active.then_some(NOW.unix), "restingUntil": null,
     }])
@@ -53,13 +57,17 @@ impl Phone {
     }
 
     /// The section is there, and the account is connected or isn't.
-    fn with_github(mut self, state: &str) -> Self {
+    fn with_github(self, state: &str) -> Self {
+        self.with_connections(connection(state))
+    }
+
+    fn with_connections(mut self, all: Value) -> Self {
         let mut access = access(&[], false);
         access["me"]["sections"] = json!([["github", "available"]]);
         self.tell("workspace", "access", access);
         // The first question went out with the welcome, before this test could answer.
         self.services(Act::Open(Of::Connections));
-        assert!(self.answer(LIST, connection(state)));
+        assert!(self.answer(LIST, all));
         self.act(&Action::Back);
         self
     }
@@ -248,6 +256,59 @@ fn a_comment_is_kept_until_github_has_it() {
     assert_eq!(phone.row("Your comment").detail, "Not like this.");
     phone.press("Discard");
     assert!(!titles(&mut phone.client).contains(&"Your comment".to_owned()));
+}
+
+/// A server and other people say where links lead. The opener of a phone starts any app.
+#[test]
+fn an_address_is_only_opened_if_it_is_a_page_or_a_mail() {
+    let mut phone = Phone::connected();
+    phone.client.hints();
+    for bad in [
+        "file:///data/x",
+        "javascript:alert(1)",
+        "tel:+491234",
+        "intent://x#Intent;end",
+        "shortcuts://run-shortcut?name=x",
+    ] {
+        phone.services(Act::Browse(bad.into()));
+        assert!(phone.client.hints().is_empty(), "{bad}");
+        assert_eq!(status(&mut phone.client), aulora_api_client::NOT_A_PAGE);
+    }
+    for good in ["https://a.example/n", "mailto:mira@example.org"] {
+        phone.services(Act::Browse(good.into()));
+        assert_eq!(phone.client.hints(), [Hint::Open(good.into())]);
+    }
+}
+
+/// Everybody at GitHub sees who has written it.
+#[test]
+fn a_comment_goes_out_under_another_name_only_after_a_yes() {
+    let paper = Paper::Services(Text::Comment(comment_draft(&subject())));
+    let mut phone = Phone::connected();
+    phone.at_the_pull();
+    phone.press("Comment");
+    phone.put(&paper, 0, "Fine.");
+    phone.button(&paper, "Comment");
+    phone.refuse("github.comment", Code::Denied);
+    assert!(titles(&mut phone.client).contains(&"Try again".to_owned()));
+
+    let other = json!({"id": "8", "name": "mira-work"});
+    let mut phone = phone
+        .again()
+        .with_connections(connection_of("active", "c2", other));
+    phone.at_the_pull();
+    assert!(!titles(&mut phone.client).contains(&"Try again".to_owned()));
+    phone.press("Send as mira-work");
+    let shape = view(&mut phone.client).shape;
+    assert_eq!(shape.title, "Send it as mira-work?");
+    assert!(phone.left("github.comment").is_empty());
+    phone.press("Send as mira-work");
+    let args = phone.args("github.comment");
+    assert_eq!(
+        (&args["account"], &args["body"]),
+        (&json!("8"), &json!("Fine."))
+    );
+    assert_eq!(phone.row("Your comment").detail, "Not sent yet");
 }
 
 #[test]

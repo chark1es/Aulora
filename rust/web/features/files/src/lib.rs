@@ -100,3 +100,11 @@ fn may(shell: Shell, file: &File, ask: impl FnOnce(Rights<'_>) -> Allowed) -> bo
             .is_some_and(|user| ask(Rights { file, user }).is_ok())
     })
 }
+
+/// Files belong to their owner, to people whom they are shared with, and to channels. So whatever
+/// this page knows of a person's rights and channels can bring one back. Tracks it.
+pub(crate) fn may_see() -> bool {
+    let workspace = aulora_web_workspace::workspace();
+    workspace.channels().with(|_| ());
+    workspace.me().with(Option::is_some)
+}

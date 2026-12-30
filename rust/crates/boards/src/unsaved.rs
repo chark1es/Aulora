@@ -54,7 +54,9 @@ impl Boards {
             match of {
                 // Its fields have them, and here they can be older.
                 Words::Board if self.boards.get(board).is_some_and(|open| open.loaded) => {}
-                Words::Card(card) if self.cards.get(card).is_some_and(|own| own.loaded) => {}
+                Words::Card(card) if self.has_fields(card) => {}
+                // The mail itself is below.
+                Words::Mail => {}
                 Words::Board => all.extend(kept::<BoardSpot>(board, words)),
                 Words::Card(card) => all.extend(kept::<Spot>(card, words)),
             }

@@ -1,11 +1,13 @@
 //! The calendar on the phone: its days, one event, the form for one, and the reminders that the
 //! system shows. The clock of these tests begins on Friday, 15 January 2027, at 08:00 UTC.
 
+use std::collections::VecDeque;
+
 use aulora_client_notices::{Content, Notice, Place, Settings};
 
 use super::{meetings::meeting, *};
 use crate::{
-    alerts::{Alert, Allowed, Reminders, mark},
+    alerts::{Alert, Allowed, Reminders, Version, mark},
     paper::Paper,
     services::{Act, Pane as Of, Text},
 };
@@ -104,10 +106,15 @@ impl Phone {
     }
 
     /// With the list that an earlier run has left.
-    fn reminding_after(mut self, list: Option<&str>) -> Self {
+    fn reminding_after(self, list: Option<&str>) -> Self {
+        self.reminding_with(None, list)
+    }
+
+    /// The same with the settings that it has left.
+    fn reminding_with(mut self, settings: Option<&str>, list: Option<&str>) -> Self {
         // What the system is told is a time of day.
         self.has_clock = true;
-        self.client.use_notices(None, 0);
+        self.client.use_notices(settings, 0);
         if let Some(list) = list {
             self.client
                 .use_reminders(serde_json::from_str(list).unwrap());
@@ -122,7 +129,8 @@ impl Phone {
         self
     }
 
-    /// Writes the list as an app does, or can't. Returns everything else, and the last list.
+    /// Writes the list as an app does, or can't, and says what the system has taken and lost.
+    /// Returns everything else, and the last list.
     fn carried(&mut self, is_written: bool) -> (Vec<Alert>, Option<String>) {
         let (mut all, mut list) = (vec![], None);
         loop {
@@ -130,14 +138,21 @@ impl Phone {
             if alerts.is_empty() {
                 return (all, list);
             }
+            let now = self.now();
             for alert in alerts {
-                if let Alert::List(text) = alert {
-                    let now = self.now();
-                    self.client.listed(is_written, now);
-                    list = Some(text);
-                } else {
-                    all.push(alert);
+                match alert {
+                    Alert::List(text) => {
+                        self.client.listed(is_written, now);
+                        list = Some(text);
+                        continue;
+                    }
+                    Alert::Later(at, ref notice) => {
+                        self.client.reminded(&Version::of(at, notice), true, now);
+                    }
+                    Alert::TakeBack(ref id) => self.client.taken_back(id, now),
+                    _ => {}
                 }
+                all.push(alert);
             }
         }
     }
@@ -419,6 +434,75 @@ fn someone_answers_an_invitation_with_a_note() {
     assert_eq!(fill.text, "");
 }
 
+/// Mira is asked to come, and has said this before.
+fn asked(note: Option<&str>) -> Value {
+    let mut own = standup();
+    own["editable"] = json!(false);
+    own["invited"] = json!(true);
+    own["guests"] = json!([
+        {"email": "mira@example.org", "name": null, "answer": "accepted", "own": true,
+            "organizer": false, "note": note},
+    ]);
+    own
+}
+
+impl Phone {
+    /// At the answer to that.
+    fn answering(mut self, note: Option<&str>) -> Self {
+        self = self.with_events("write", &[asked(note)]);
+        self.press("Calendar");
+        self.answer(EVENTS, events(&[asked(note)]));
+        self.press("Standup");
+        self.press("Yes");
+        self
+    }
+
+    fn reply_note(&self) -> String {
+        let field = self.sheet(&REPLY).fields.remove(0);
+        field.fill.unwrap().text
+    }
+}
+
+#[test]
+fn whoever_cancels_an_answer_keeps_a_note_that_they_have_not_seen() {
+    let mut phone = Phone::new().answering(None);
+    phone.put(&REPLY, 0, "I bring bread");
+    phone.act(&Action::Back);
+    phone.is_left();
+    // The next run is there before the phone's disk has said what somebody wrote.
+    let stores = phone.stores.into_iter();
+    let stores = stores.map(|(account, (store, _))| (account, (store, Hands::default())));
+    let mut phone = Phone::start_as(stores.collect(), true).answering(None);
+    let page = phone.sheet(&REPLY);
+    assert!(page.fields[0].is_locked);
+    let labels: Vec<&str> = page.buttons.iter().map(|one| one.label.as_str()).collect();
+    assert_eq!(labels, ["Cancel"]);
+    phone.button(&REPLY, "Cancel");
+    assert_eq!(phone.title(), "Standup");
+
+    phone.is_slow = false;
+    phone.settle(vec![]);
+    phone.press("Yes");
+    assert_eq!(phone.reply_note(), "I bring bread");
+    assert!(!phone.sheet(&REPLY).fields[0].is_locked);
+}
+
+#[test]
+fn a_note_that_somebody_took_away_stays_away() {
+    let mut phone = Phone::new().answering(Some("I bring bread"));
+    assert_eq!(phone.reply_note(), "I bring bread");
+    phone.put(&REPLY, 0, "");
+    phone.act(&Action::Back);
+    phone.press("Yes");
+    assert_eq!(phone.reply_note(), "");
+    phone.act(&Action::Back);
+    phone.is_left();
+    let mut phone = phone.again().answering(Some("I bring bread"));
+    assert_eq!(phone.reply_note(), "");
+    phone.button(&REPLY, "Send the answer");
+    assert_eq!(phone.args("calendar.respond")["note"], "");
+}
+
 #[test]
 fn a_calendar_that_only_says_when_somebody_is_busy_says_so() {
     let mut busy = standup();
@@ -694,5 +778,280 @@ fn a_reminder_that_says_something_else_after_a_start_takes_the_place_of_the_old_
             ..(**notice).clone()
         };
         assert!(!list.allows(&id, at, mark(&old)));
+    }
+}
+
+/// A list with this reminder in it, whose moment is so far from now.
+fn listed_at(list: &str, id: &str, from_now: i64) -> (String, Version) {
+    let mut list: Value = serde_json::from_str(list).unwrap();
+    let at = NOW.unix + from_now;
+    list[id]["at"] = json!(at);
+    let mark = u32::try_from(list[id]["mark"].as_u64().unwrap()).unwrap();
+    let id = id.to_owned();
+    (list.to_string(), Version { id, at, mark })
+}
+
+/// Android can be late, and an iPhone is about to show it. The phone is offline.
+#[test]
+fn a_reminder_whose_moment_has_come_says_nothing_that_somebody_has_forbidden() {
+    /// What it is, whether the system still has it afterwards, whether it may still come, and how
+    /// somebody chooses it.
+    type Choice = (&'static str, bool, bool, fn(&mut Settings));
+    let choices: [Choice; 5] = [
+        ("off", false, false, |all| all.on = false),
+        ("less to read", false, false, |all| {
+            all.content = Content::Nothing;
+        }),
+        // It may lie there already, and nobody wants to lose it because of that.
+        ("no sound", true, false, |all| all.sounds.mention = false),
+        ("a pause", true, false, |all| {
+            all.paused_until = Some(NOW.unix + HOUR);
+        }),
+        ("another volume", true, true, |all| all.sounds.volume = 10),
+    ];
+    let mut before = Phone::new().scheduled("read").reminding();
+    let (id, list) = the_only_one(&mut before);
+    for from_now in [-MINUTE, 3_000] {
+        for (what, stays, comes, choose) in choices {
+            let (list, own) = listed_at(&list, &id, from_now);
+            // Nothing of the calendar is on this phone.
+            let mut phone = Phone::new().with_calendar();
+            phone.client.use_notices(None, 0);
+            let kept: Reminders = serde_json::from_str(&list).unwrap();
+            assert!(kept.allows(&own.id, own.at, own.mark));
+            phone.client.use_reminders(kept);
+            phone.call(|client, now| client.allowed(Allowed::Yes, now));
+            assert!(phone.taken().is_empty(), "{what}, {from_now}");
+
+            let mut settings = phone.client.notice_settings().unwrap().clone();
+            choose(&mut settings);
+            phone.call(|client, now| client.set_notices(settings, now));
+            let (alerts, new) = phone.carried(true);
+            let is_back = |alert: &Alert| matches!(alert, Alert::TakeBack(one) if *one == id);
+            // Before its moment it can't have been shown by an iPhone, so it goes in any case.
+            let stays = stays && (comes || from_now < 0);
+            assert_eq!(alerts.iter().any(is_back), !stays, "{what}, {from_now}");
+            let new: Reminders = serde_json::from_str(new.as_ref().unwrap_or(&list)).unwrap();
+            let allows = new.allows(&own.id, own.at, own.mark);
+            assert_eq!(allows, comes, "{what}, {from_now}");
+        }
+    }
+}
+
+/// What outlives the app: its two files, and what the system has.
+#[derive(Clone, Default)]
+struct Outside {
+    settings: Option<String>,
+    list: Option<String>,
+    /// The reminders that wait there, with their titles.
+    waits: BTreeMap<String, (Version, String)>,
+}
+
+impl Outside {
+    /// What somebody would get to see, and which version of it. An iPhone asks nobody, and Android
+    /// the list.
+    fn shows(&self, is_iphone: bool) -> Vec<(Version, String)> {
+        let list = self.list.as_deref();
+        let list = list.map(|list| serde_json::from_str::<Reminders>(list).unwrap());
+        let list = list.unwrap_or_default();
+        let all = self
+            .waits
+            .values()
+            .filter(|(own, _)| is_iphone || list.allows(&own.id, own.at, own.mark));
+        all.cloned().collect()
+    }
+}
+
+impl Phone {
+    /// The app starts with what is there. `all` is its calendar, if the phone has that.
+    fn with_outside(is_iphone: bool, outside: &Outside, all: Option<&[Value]>) -> Self {
+        let mut this = match all {
+            Some(all) => Self::new().with_events("read", all),
+            None => Self::new().with_calendar(),
+        };
+        this.client.is_iphone = is_iphone;
+        let (settings, list) = (outside.settings.as_deref(), outside.list.as_deref());
+        // An app always hands in what its file has.
+        let list = list.unwrap_or("{}");
+        if all.is_some() {
+            return this.reminding_with(settings, Some(list));
+        }
+        this.has_clock = true;
+        this.client.use_notices(settings, 0);
+        let list = serde_json::from_str(list).unwrap();
+        this.client.use_reminders(list);
+        this.call(|client, now| client.allowed(Allowed::Yes, now));
+        this
+    }
+
+    /// Carries out no more than `most` steps, as the apps do: they say what the system has taken
+    /// and lost once nothing else is left to do. Returns how many there were.
+    fn carries(&mut self, outside: &mut Outside, most: usize) -> usize {
+        let (mut steps, mut alerts) = (0, VecDeque::new());
+        let mut done: Vec<(String, Option<Version>)> = vec![];
+        loop {
+            alerts.extend(self.client.alerts());
+            let now = self.now();
+            let Some(alert) = alerts.pop_front() else {
+                if done.is_empty() {
+                    return steps;
+                }
+                for (id, given) in done.drain(..) {
+                    match given {
+                        Some(own) => self.client.reminded(&own, true, now),
+                        None => self.client.taken_back(&id, now),
+                    }
+                }
+                continue;
+            };
+            let is_step = matches!(
+                alert,
+                Alert::List(_) | Alert::Keep(_) | Alert::Later(..) | Alert::TakeBack(_)
+            );
+            if is_step && steps == most {
+                return steps;
+            }
+            steps += usize::from(is_step);
+            match alert {
+                Alert::List(text) => {
+                    outside.list = Some(text);
+                    self.client.listed(true, now);
+                }
+                Alert::Keep(text) => {
+                    outside.settings = Some(text);
+                    self.client.kept_notices(true, now);
+                }
+                Alert::Later(at, notice) => {
+                    let own = Version::of(at, &notice);
+                    let title = notice.title.clone();
+                    outside.waits.insert(own.id.clone(), (own.clone(), title));
+                    done.push((own.id.clone(), Some(own)));
+                }
+                Alert::TakeBack(id) => {
+                    outside.waits.remove(&id);
+                    done.push((id, None));
+                }
+                Alert::Look => {
+                    let waits = outside.waits.values().map(|(own, _)| own.clone());
+                    let waits: Vec<Version> = waits.collect();
+                    self.call(|client, now| client.system_has(&waits, &[], now));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The app can end after each step on the way from one state of a reminder to the next. Whatever is
+/// there then, the next run comes to where this one was going, and nothing private is left over.
+#[test]
+fn the_next_run_finishes_what_an_interrupted_one_began() {
+    /// What changes, if there is a reminder already.
+    type Change = Option<fn(&mut Settings)>;
+    let changes: [(&str, Change); 4] = [
+        ("a new one", None),
+        ("less to read", Some(|all| all.content = Content::Nothing)),
+        ("no sound", Some(|all| all.sounds.mention = false)),
+        ("off", Some(|all| all.on = false)),
+    ];
+    // Its moment is in five minutes, so a system may have shown it already.
+    let all = [standup_at(NOW.unix + 15 * MINUTE)];
+    let whole = |is_iphone, outside: &mut Outside| {
+        let mut phone = Phone::with_outside(is_iphone, outside, Some(&all));
+        phone.carries(outside, usize::MAX);
+    };
+    for is_iphone in [false, true] {
+        for (what, change) in changes {
+            let mut before = Outside::default();
+            if change.is_some() {
+                whole(is_iphone, &mut before);
+                let shown = before.shows(is_iphone);
+                let [(own, title)] = &shown[..] else {
+                    panic!("not one: {shown:?}")
+                };
+                assert_eq!((own.at, title.as_str()), (NOW.unix + 5 * MINUTE, "Standup"));
+            }
+            for most in 0.. {
+                let mut outside = before.clone();
+                let mut phone = Phone::with_outside(is_iphone, &outside, Some(&all));
+                if let Some(change) = change {
+                    phone.carries(&mut outside, usize::MAX);
+                    let mut settings = phone.client.notice_settings().unwrap().clone();
+                    change(&mut settings);
+                    phone.call(|client, now| client.set_notices(settings, now));
+                }
+                let steps = phone.carries(&mut outside, most);
+                let at = format!("{what}, iPhone {is_iphone}, after {most} steps");
+
+                // Whether the choice counts depends on whether it was written.
+                let settings = outside.settings.clone();
+                let mut wanted = Outside {
+                    settings,
+                    ..Outside::default()
+                };
+                whole(is_iphone, &mut wanted);
+                let wanted = wanted.shows(is_iphone);
+                let is_private = |outside: &Outside| {
+                    let shown = outside.shows(is_iphone);
+                    shown.iter().any(|one| !wanted.contains(one))
+                };
+                assert!(
+                    !is_private(&outside),
+                    "{at}: {:?}",
+                    outside.shows(is_iphone)
+                );
+
+                // Without the calendar, nothing may come that the choice forbids.
+                let mut offline = outside.clone();
+                let mut phone = Phone::with_outside(is_iphone, &offline, None);
+                phone.carries(&mut offline, usize::MAX);
+                assert!(!is_private(&offline), "{at}, offline");
+
+                whole(is_iphone, &mut outside);
+                assert_eq!(outside.shows(is_iphone), wanted, "{at}");
+                // And the one after that has nothing left to do.
+                let mut last = outside.clone();
+                let mut phone = Phone::with_outside(is_iphone, &last, Some(&all));
+                assert_eq!(phone.carries(&mut last, usize::MAX), 0, "{at}, once more");
+                if steps < most {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// iOS answers later than the app asks, and it can refuse.
+#[test]
+fn a_reminder_that_the_system_refused_is_tried_again_when_somebody_comes() {
+    let mut phone = Phone::new().scheduled("read").reminding();
+    let later = |phone: &mut Phone, is_there: bool| {
+        let mut count = 0;
+        loop {
+            let (alerts, now) = (phone.client.alerts(), phone.now());
+            if alerts.is_empty() {
+                return count;
+            }
+            for alert in alerts {
+                match alert {
+                    Alert::List(_) => phone.client.listed(true, now),
+                    Alert::Later(at, notice) => {
+                        count += 1;
+                        let own = Version::of(at, &notice);
+                        phone.client.reminded(&own, is_there, now);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    };
+    assert_eq!(later(&mut phone, false), 1);
+    // Not all the time.
+    phone.pass(MINUTE as u64);
+    assert_eq!(later(&mut phone, false), 0);
+    for (is_there, count) in [(false, 1), (true, 1), (true, 0)] {
+        phone.call(|client, now| client.shown(false, now));
+        phone.call(|client, now| client.shown(true, now));
+        assert_eq!(later(&mut phone, is_there), count);
     }
 }

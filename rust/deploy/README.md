@@ -190,6 +190,9 @@ auloractl resume            # after a power cut in the middle, also of a rollbac
 auloractl rollback
 ```
 
+The installation's folder has to be on a disk of this machine. Some network disks can't promise to keep what is written
+if the power fails, and there no update, restore or rollback begins.
+
 1. The release's signature and the images' digests are checked, and the images are fetched.
 2. The proxy tells visitors to wait, the server stops, and a backup is made.
 3. The new version migrates the database and starts **on trial**: it answers only health checks, runs
@@ -205,6 +208,8 @@ change the database. If it did, the only way back is the backup from step 2, and
 since is lost. It says so and needs `--restore-backup`. That backup stays for as long as this way back
 is open, whatever `BACKUP_RETENTION` says.
 
+`auloractl rollback` needs only what is on this machine, so a second store that can't be reached doesn't stop it.
+
 If the storage has lost files since the backup before, the update stops before it changes anything, and
 says so. Look for them, or start it again to go on without them.
 
@@ -213,7 +218,7 @@ interrupted. `auloractl watch` does that by itself when the machine is back, and
 
 `auloractl watch` carries out what owners ask for. It listens on nothing and takes only `check`,
 `download` and `install`. `auloractl service install` keeps it running with launchd or systemd. What it installs is
-the version that the app shows as ready: a newer offer, another channel or another release key makes a download void,
+the version that the owner saw and approved, or nothing: a newer offer, another channel or another release key makes a download void,
 and it has to be downloaded again. It goes on looking while one waits.
 
 **On Linux the service ends when you sign out,** also in the middle of an update, unless you allow it to go on once:
@@ -266,7 +271,8 @@ auloractl go-live
   and `auloractl restore --forget` gives it up. Both databases use the same storage, so **until then no
   file is deleted from it, also not after the usual 30 days**. `doctor` and the owners' overview say so
   from the first day, and owners get a mail after 14 days and then each week. What a failed update left
-  behind holds up nothing, and `--forget` removes it too.
+  behind holds up nothing, and `--forget` removes it too. A restore works in a database `aulora_restore_<time>`, with a
+  comment that says so. What only has such a name is never removed.
 - **Files that are lost are named, and stop a restore.** The server keeps the data that it had. `--force`
   goes on without them, for good: their versions then say that they are lost, and older ones can be
   brought back. The same goes for `--undo` and for `auloractl rollback --restore-backup`. Both read every file whole,
@@ -421,7 +427,8 @@ restart or another server goes on where it stopped. Two things take time:
 
 **The old key can go** once the server has looked through the whole database and found nothing of it.
 `auloractl key remove 1` then says which backups still need the key, saves it to `old-key-1.json`, and takes
-it out of `.env`. The file has that key in it and no other secret, unless the old key was in a key manager: then it
+it out of `.env`. Before that the server tries whether the key in `.env` is really the one that this version sealed
+with. The file has that key in it and no other secret, unless the old key was in a key manager: then it
 also has what opens that. If a file with this name is there and has something else in it, nothing is changed. With Coolify, run `aulora remove-key 1` in the server and take it out of the variables by
 hand.
 

@@ -201,6 +201,52 @@ async fn whoever_was_let_in_can_come_back_until_the_new_end() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn whoever_waits_early_waits_for_the_new_opening() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
+    let sam = hall.person("sam").await;
+    let starts_at = hall.now() + 60 * MINUTE;
+    let meeting = hall
+        .plan(&mira, |plan| {
+            (plan.starts_at, plan.lead_minutes) = (starts_at, Some(30));
+        })
+        .await;
+    hall.run(&theo, &ask(&meeting)).await.unwrap();
+    hall.run(&sam, &ask(&meeting)).await.unwrap();
+    hall.run(&mira, &decline(&meeting, "sam")).await.unwrap();
+    let until = async |user: &str| {
+        let row = format!("SELECT expires_at FROM meeting_waiting WHERE user_id = '{user}'");
+        hall.count(&row).await
+    };
+    let refused = until("sam").await;
+    assert_eq!(until("theo").await, starts_at - 20 * MINUTE);
+    // Nothing but how early it opens, in both directions.
+    for (lead, wait) in [(0, 10), (45, -35)] {
+        let change = UpdateMeeting {
+            meeting: meeting.clone(),
+            title: None,
+            description: None,
+            starts_at: None,
+            duration_minutes: None,
+            lead_minutes: Some(lead),
+            people: None,
+            roles: None,
+            invite_only: None,
+            before_title: None,
+            before_description: None,
+            before_people: None,
+            before_roles: None,
+        };
+        hall.run(&mira, &change).await.unwrap();
+        assert_eq!(until("theo").await, starts_at + wait * MINUTE);
+    }
+    assert_eq!(until("sam").await, refused, "their answer stays as it is");
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_knock_that_nobody_answers_ends() {
     let Some(hall) = Hall::new().await else {
         return;

@@ -31,7 +31,7 @@ pub use self::{
     agenda::Agenda,
     cabinet::{Back, Cabinet, Job},
     cards::Linked,
-    drafts::{UNREADABLE, has_unsaved},
+    drafts::{OWN_SLOTS, UNREADABLE, has_unsaved},
     github::{GitHub, Shown, Subject, Thread},
     guests::{Guests, Hosted, NewLink},
     letters::{Letter, Standing, Wish},
@@ -39,7 +39,7 @@ pub use self::{
     loaded::{List, Loaded},
     making::Making,
     meetings::Meetings,
-    services::{Services, comment_draft, reply_draft},
+    services::{Services, comment_draft, correction_draft, reply_draft},
     transcripts::{Search, Sheet, Transcripts},
 };
 
@@ -62,6 +62,10 @@ pub struct Step {
 
 /// What the outbox has to do. It belongs to the whole account, and this is one of its users.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "each goes on at once, so nobody ever holds many of them"
+)]
 pub enum Order {
     /// Tell [`Services::written`] whether the device has it.
     Post(Posting),

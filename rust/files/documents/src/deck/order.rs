@@ -5,7 +5,7 @@
 use super::model::{Layout, layouts, number};
 use crate::{
     Refusal,
-    draft::{Draft, append},
+    draft::{Draft, append, unused},
     parts::relationships,
     slides,
     xml::{Ns, Splices, Xml, escape},
@@ -82,13 +82,10 @@ pub(crate) fn shift(draft: &mut Draft, main: &str, from: usize, to: usize) -> Re
 fn list(draft: &mut Draft, main: &str, at: usize, link: &str) -> Result<(), Refusal> {
     draft.change(main, |xml, out| {
         let entries = entries(xml);
-        let ids = entries.iter().filter_map(|&n| number::<u32>(xml, n, "id"));
-        let last = ids.max().unwrap_or(255).max(255);
         // A section can still list a slide that is gone, and would get this one too.
         let named = (0..xml.nodes.len()).filter(|&n| xml.nodes[n].local() == "sldId");
         let named: BTreeSet<u32> = named.filter_map(|n| number(xml, n, "id")).collect();
-        let mut free = last.saturating_add(1)..1 << 31;
-        let id = free.find(|id| !named.contains(id)).ok_or(UNREADABLE)?;
+        let id = unused(256..1 << 31, |id| named.contains(&id)).ok_or(UNREADABLE)?;
         // The prefix relationships have here, from an entry that has one. It may
         // be declared on that entry alone.
         let mut all = entries.iter().copied().chain(0..xml.nodes.len());

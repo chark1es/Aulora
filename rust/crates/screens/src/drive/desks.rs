@@ -1395,7 +1395,8 @@ impl Desks {
                 let known = desk.known(file).map(known_name);
                 known.as_ref() != Some(name)
             });
-        (has || desk.drive().is_ready()).then_some(has)
+        let is_known = desk.drive().is_ready() && desk.keeper.is_open();
+        (has || is_known).then_some(has)
     }
 }
 

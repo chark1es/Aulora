@@ -37,10 +37,17 @@ Backups, restores, updates and what an operator asks at the machine. The
 - **Retention counts whole backups** (`surplus` in `archive.rs`). Runs with lost files never push out a whole
   one, and those without the bundled Vault's storage, which nobody could open elsewhere, push out neither. `auloractl`
   pins the one that its way back needs. With Coolify the runner does it: the one from before the last update that
-  proved itself (`accepted_at`), and the newest from before an update. A file that the bucket lost goes from the
+  proved itself (`accepted_at`), and the newest from before an update. Whether one did is also looked up before the next
+  update (`update_to`), because a deployment can end without a word. A file that the bucket lost goes from the
   manifest of an earlier run into the new one, or retention would delete its last copy.
 - **Each restore has a database of its own,** `<live>_restore_<time>`, and holds an advisory lock for it. So several can
-  run at once, and whoever cleans up removes only what nobody works on.
+  run at once, and whoever cleans up removes only what nobody works on. A comment on the database says whose it is. One
+  without that comment is named and stays. Names are cut to the 63 bytes of Postgres in one place, `beside` in
+  `replaced.rs`.
+- **The history of a restored server says of its backup what the manifest says** (`end_own_run`): how old it is and what
+  it lacks. In the dump that run is still going on.
+- **An owner approves one version.** The request has its name, the server drops it if another one is offered by the time
+  the host asks, and the host compares it once more with what it has.
 - **Two databases change places in one transaction.** So a power cut leaves both names or neither, and
   `setup-database` creates no empty database while one from before a restore is there.
 - **After a restore every stream begins behind the current time.** A client keeps its cursors, and an old
@@ -64,6 +71,7 @@ Backups, restores, updates and what an operator asks at the machine. The
   the modules. Whether a key is still needed doesn't come from that list, but from a look at every text,
   JSON and binary column of the database, and at the version of each uploaded file. So a column that nobody
   has named keeps its key. `aulora remove-key` looks once more. The row in `encryption_keys` stays, so that
-  a version never means two keys, and the serving role can't delete one.
+  a version never means two keys, and the serving role can't delete one. `aulora prove-key` opens that row's proof with
+  an exported key and nothing else, before `auloractl` lets go of its own.
 - **The server never migrates in a deployment.** It checks the list of migrations and refuses a
   database that is behind or ahead.

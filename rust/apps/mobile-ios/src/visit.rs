@@ -3,6 +3,7 @@
 //! address at the end, whichever others claim the same scheme.
 //!
 //! `objc2-authentication-services` leaves out what needs UIKit, so the few calls are here.
+use aulora_api_client::is_page;
 use block2::RcBlock;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
@@ -47,6 +48,10 @@ impl Visit {
         window: &Retained<UIWindow>,
         done: impl Fn(Option<String>) + 'static,
     ) -> Option<Self> {
+        // The sheet ends the app over any other scheme.
+        if !is_page(page) {
+            return None;
+        }
         let page = NSURL::URLWithString(&NSString::from_str(page))?;
         let anchor = Anchor::alloc(window.mtm()).set_ivars(window.clone());
         // SAFETY: NSObject's initializer.

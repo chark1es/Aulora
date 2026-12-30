@@ -27,7 +27,7 @@ pub use menu::{Menu, MenuItem};
 pub use near::{follows, when_near};
 pub use once::{For, Show};
 pub use rows::{Rows, Timeline};
-pub use text::{Flag, Text, merged};
+pub use text::{Flag, Taken, Text, merged};
 
 use leptos::{
     prelude::{Effect, untrack},

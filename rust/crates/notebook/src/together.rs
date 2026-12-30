@@ -93,6 +93,8 @@ struct App {
     frames: Vec<Value>,
     /// Requests, with their tickets.
     asked: Vec<(u64, String)>,
+    /// The disk takes nothing now.
+    broken: bool,
 }
 
 impl App {
@@ -143,6 +145,7 @@ impl App {
             says: vec![],
             frames: vec![],
             asked: vec![],
+            broken: false,
         };
         this.carry(first);
         this.take(step);
@@ -239,7 +242,11 @@ impl App {
             let Some(job) = self.jobs.pop_front() else {
                 return;
             };
-            let backs = self.keeper.run(&mut self.store, job);
+            let backs = if self.broken {
+                job.without_store().into_iter().collect()
+            } else {
+                self.keeper.run(&mut self.store, job)
+            };
             let step = self.runner.back(&mut self.accounts, backs, now);
             self.take(step);
         }
@@ -505,6 +512,33 @@ fn what_someone_took_back_never_leaves_after_a_restart() {
     }
 }
 
+/// The disk is full in the moment in which the draft has to go. The next start would save it.
+#[test]
+fn a_change_that_could_not_be_thrown_away_says_so_before_the_app_ends() {
+    for closes in [true, false] {
+        let mut app = opened();
+        app.write("a", "one two");
+        app.pass(1000);
+        app.broken = true;
+        app.write("a", "one");
+        if closes {
+            app.call(|book, now| book.close(&id("a"), now));
+            let tells = |say: &Say| matches!(say, Say::Tell { why, .. } if why == words::UNDELETED);
+            assert_eq!(app.says.iter().filter(|say| tells(say)).count(), 1);
+        }
+        app.call(Notebook::pause);
+        assert!(app.says.contains(&Say::Rested), "nobody waits for ever");
+        assert!(app.book().has_undeleted() && has_unsaved(&app.store).unwrap());
+        assert_eq!(app.saving("a"), Saving::Undeleted);
+        // The next time that the app wants to end, it tries once more.
+        app.broken = false;
+        app.call(Notebook::pause);
+        assert!(!app.book().has_undeleted() && !has_unsaved(&app.store).unwrap());
+        app.restart();
+        assert_eq!(app.book().unsaved().count(), 0);
+    }
+}
+
 #[test]
 fn the_device_remembers_the_order_of_the_lists() {
     let mut app = opened();
@@ -651,6 +685,32 @@ fn access_that_ends_leaves_only_the_own_words() {
     app.belongs(true);
     app.has(12, &library(vec![summary("a", 1)]));
     assert_eq!(app.book().list(&Which::All).len(), 1);
+}
+
+#[test]
+fn an_open_note_is_back_when_access_is() {
+    let mut app = opened();
+    app.open("b");
+    app.answer("note", &note("b", 2, "two"));
+    app.call(|book, now| book.look_back(&id("a"), now));
+    app.belongs(false);
+    assert!(app.book().page(&id("a")).is_none());
+    // One of them is closed while nobody may see it.
+    app.call(|book, now| book.close(&id("b"), now));
+    app.frames.clear();
+    app.asked.clear();
+    app.belongs(true);
+    let asks = app.frames.iter().find(|frame| frame["type"] == "subscribe");
+    assert_eq!(asks.unwrap()["cursor"], Value::Null);
+    assert!(app.book().page(&id("a")).is_none(), "not before it is here");
+    app.has(20, &library(vec![summary("a", 1), summary("b", 2)]));
+    app.answer("note", &note("a", 1, "one"));
+    assert_eq!(app.page("a").body(), "one");
+    assert!(app.page("a").history().is_some());
+    assert!(app.book().page(&id("b")).is_none());
+    // The view closes it like before.
+    app.call(|book, now| book.close(&id("a"), now));
+    assert!(app.book().page(&id("a")).is_none());
 }
 
 #[test]

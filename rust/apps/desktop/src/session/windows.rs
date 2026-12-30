@@ -1,5 +1,6 @@
 //! `WM_QUERYENDSESSION`, to which GPUI always says yes. One no is enough, so a
 //! hidden window of our own gives it, with the reason that Windows then shows.
+use super::Ends;
 use crate::report;
 use std::cell::Cell;
 use windows::{
@@ -30,13 +31,17 @@ unsafe extern "system" fn answer(
     match message {
         WM_QUERYENDSESSION => {
             let ends = super::may_end();
-            if !ends {
-                let reason = w!("There are unsent messages, unfinished changes or a call.");
+            if ends != Ends::Now {
+                let reason = if ends == Ends::Asks {
+                    w!("There are unsent messages, unfinished changes or a call.")
+                } else {
+                    w!("Aulora is saving what you wrote.")
+                };
                 // SAFETY: `window` is the live window that got this message.
                 // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 let _ = unsafe { ShutdownBlockReasonCreate(window, reason) };
             }
-            LRESULT(isize::from(ends))
+            LRESULT(isize::from(ends == Ends::Now))
         }
         // SAFETY: the arguments are passed on as they came.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -88,7 +93,8 @@ pub fn install() {
     }
 }
 
-pub fn settle() {
+/// Windows goes on by itself once the app has ended.
+pub fn release(_: bool) {
     if let Some(window) = WINDOW.get() {
         // SAFETY: the window lives as long as the app and belongs to this thread.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -105,7 +111,7 @@ mod tests {
     fn the_hidden_window_answers_for_the_app() {
         super::super::reset();
         let (events, received) = async_channel::unbounded();
-        super::super::watch(|| true, events);
+        super::super::watch(|| Ends::Asks, events);
         let window = WINDOW.get().unwrap();
         // SAFETY: the window belongs to this thread and is alive.
         let ask = || unsafe { SendMessageW(window, WM_QUERYENDSESSION, None, None) };

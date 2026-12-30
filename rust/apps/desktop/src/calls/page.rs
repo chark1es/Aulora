@@ -67,6 +67,8 @@ pub struct CallsView {
     /// Of the button for push-to-talk.
     talk: FocusHandle,
     talking: bool,
+    /// Somebody could read what this tab shows, the last time that anything changed.
+    looks: bool,
     /// Names this tab to what all tabs share.
     tab: EntityId,
     _follows: Vec<Subscription>,
@@ -114,6 +116,14 @@ impl CallsView {
             if !this.host.is_shown(cx) {
                 this.hide(cx);
             }
+            let looks = this.host.is_looked_at(cx);
+            if std::mem::replace(&mut this.looks, looks) != looks {
+                if !looks {
+                    this.overlook(cx);
+                }
+                // A notice that counts begins with a frame.
+                cx.notify();
+            }
         }));
         Self {
             tab: cx.entity_id(),
@@ -134,6 +144,7 @@ impl CallsView {
             stage: Stage::default(),
             talk: cx.focus_handle().tab_stop(true),
             talking: false,
+            looks: false,
             _follows: follows,
         }
     }
@@ -145,6 +156,12 @@ impl CallsView {
         let tab = self.tab;
         self.pictures
             .update(cx, |all, cx| all.keep(tab, &HashSet::new(), cx));
+        self.overlook(cx);
+    }
+
+    /// Nobody reads the notice about the transcript here now, so its time begins anew later.
+    fn overlook(&self, cx: &mut Context<Self>) {
+        let tab = self.tab;
         self.calling
             .update(cx, |calling, cx| calling.notice(tab, false, cx));
     }
@@ -1265,10 +1282,14 @@ impl CallsView {
 
         let noticed = self.calling.read(cx).is_noticing(tab);
         let notices = live.is_some_and(|view| view.transcription.is_some());
-        if notices && !noticed && self.host.is_shown(cx) {
+        self.looks = self.host.is_looked_at(cx);
+        if noticed && !self.looks {
+            self.overlook(cx);
+        }
+        if notices && !noticed && self.looks {
             // Once this frame is on the screen.
             cx.on_next_frame(w, move |this, _, cx| {
-                if this.host.is_shown(cx) {
+                if this.host.is_looked_at(cx) {
                     this.calling
                         .update(cx, |calling, cx| calling.notice(tab, true, cx));
                 }

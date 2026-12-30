@@ -13,6 +13,7 @@ use aulora_client_connections::{
     invite::{self, Invite},
     words::length,
 };
+use aulora_web_client::page_of;
 use aulora_web_connections::offset;
 use aulora_web_shell::Route;
 use aulora_web_ui::{Dialog, Show, TextField, Toggle, once_drawn};
@@ -159,7 +160,7 @@ fn of_event(face: Face, desk: Desk, event: Event, own: Own, open: RwSignal<bool>
     let change = Change::of(&event, face.access());
     let asked = Invite::of(&event, face.access());
     let said = invite::own(&event).map(|own| own.answer);
-    let there = event.url.clone().filter(|url| url.starts_with("https://"));
+    let there = event.url.clone().and_then(page_of);
     let others = invite::has_guests(&event);
     let event = StoredValue::new(event);
     let edit = move |_| {

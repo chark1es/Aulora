@@ -212,20 +212,47 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     file.sync_all()?;
     drop(file);
     std::fs::rename(&new, path).with_context(|| format!("{} can't be written", path.display()))?;
-    sync_name(path)
+    match sync_name(path) {
+        // Then it is as safe as this disk allows. What must not rely on that asks `lasts` first.
+        Err(e) if is_refused(&e) => Ok(()),
+        synced => synced.with_context(|| format!("{} may not be on the disk yet", path.display())),
+    }
+}
+
+/// Fails if the disk can't promise that the names in this folder survive a power cut.
+pub fn lasts(folder: &Path) -> anyhow::Result<()> {
+    // NTFS keeps a journal of its names, see `sync_name`.
+    #[cfg(not(windows))]
+    std::fs::File::open(folder)
+        .and_then(|folder| folder.sync_all())
+        .with_context(|| {
+            format!(
+                "the disk with {} can't promise to keep what is written there if the power fails, \
+                 as some network disks can't. Nothing was changed. Move the installation to a disk \
+                 of this machine",
+                folder.display()
+            )
+        })?;
+    #[cfg(windows)]
+    let _ = folder;
+    Ok(())
 }
 
 /// Removes a file for good, also if the power fails right afterwards.
 pub fn remove(path: &Path) -> anyhow::Result<()> {
     std::fs::remove_file(path).with_context(|| format!("{} can't be removed", path.display()))?;
     #[cfg(unix)]
-    sync_name(path)?;
+    if let Err(e) = sync_name(path)
+        && !is_refused(&e)
+    {
+        return Err(e.into());
+    }
     Ok(())
 }
 
 /// The name of a file is a part of its folder. Until that is on the disk too, a power cut can
 /// bring back the old file, or none.
-fn sync_name(path: &Path) -> anyhow::Result<()> {
+fn sync_name(path: &Path) -> std::io::Result<()> {
     // A folder can't be flushed on Windows. But NTFS writes its changes in order, so with the
     // file everything before it is there.
     #[cfg(windows)]
@@ -235,12 +262,13 @@ fn sync_name(path: &Path) -> anyhow::Result<()> {
         let folder = path.parent().filter(|name| !name.as_os_str().is_empty());
         std::fs::File::open(folder.unwrap_or(Path::new(".")))
     };
-    let synced = synced.and_then(|file| file.sync_all());
-    match synced {
-        // Some network disks don't know this for a folder.
-        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => Ok(()),
-        synced => synced.with_context(|| format!("{} may not be on the disk yet", path.display())),
-    }
+    synced?.sync_all()
+}
+
+/// Some network disks don't know this for a folder.
+fn is_refused(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{InvalidInput, Unsupported};
+    matches!(e.kind(), InvalidInput | Unsupported)
 }
 
 /// Leaves only the current user in the file's access list.
@@ -346,6 +374,19 @@ mod tests {
         // From an editor on Windows. Compose would keep the return in the value.
         let windows = EnvFile::parse("A=1\r\n# Mine\r\nB='x y'\r\n");
         assert_eq!(windows.text(), "A=1\n# Mine\nB='x y'\n");
+    }
+
+    #[test]
+    fn a_disk_that_promises_nothing_is_refused() {
+        lasts(&std::env::temp_dir()).unwrap();
+        // This one is only in the kernel, and says so when it is told to keep something.
+        #[cfg(target_os = "linux")]
+        {
+            let error = lasts(Path::new("/proc/self")).unwrap_err();
+            assert!(error.to_string().contains("can't promise"), "{error}");
+            let refused = std::fs::File::open("/proc/self").and_then(|folder| folder.sync_all());
+            assert!(is_refused(&refused.unwrap_err()));
+        }
     }
 
     #[cfg(unix)]

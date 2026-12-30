@@ -28,8 +28,19 @@ struct Session {
     waiting: Cell<bool>,
 }
 
+/// What the end of the app has to wait for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ends {
+    Now,
+    /// Nobody has to be asked. The disk may not have everything yet, and the app ends by itself as
+    /// soon as it has.
+    AfterSaving,
+    /// Something would be lost, so somebody has to say yes.
+    Asks,
+}
+
 struct Watch {
-    loses: Box<dyn Fn() -> bool>,
+    ends: Box<dyn Fn() -> Ends>,
     events: Sender<Event>,
 }
 
@@ -38,13 +49,13 @@ thread_local! {
     static SESSION: Session = Session::default();
 }
 
-/// Call once the app can answer. `loses` must work at any time.
-pub fn watch(loses: impl Fn() -> bool + 'static, events: Sender<Event>) {
+/// Call once the app can answer. `ends` must work at any time.
+pub fn watch(ends: impl Fn() -> Ends + 'static, events: Sender<Event>) {
     #[cfg(target_os = "linux")]
     system::install(events.clone());
     SESSION.with(|session| {
         session.watch.replace(Some(Watch {
-            loses: Box::new(loses),
+            ends: Box::new(ends),
             events,
         }))
     });
@@ -55,36 +66,53 @@ pub fn watch(loses: impl Fn() -> bool + 'static, events: Sender<Event>) {
 /// Answers the desktop portal, which asked from another thread.
 #[cfg(target_os = "linux")]
 pub fn answer() {
-    system::answer(may_end());
+    match may_end() {
+        Ends::Now => system::answer(true),
+        Ends::Asks => system::answer(false),
+        // It waits a moment for [`agree`], and holds the logout back after that.
+        Ends::AfterSaving => {}
+    }
 }
 
-/// The answer to the system. If it is no, the question is on its way.
-pub fn may_end() -> bool {
+/// The answer to the system. If it isn't [`Ends::Now`], the app has just begun to quit in the same
+/// way as when somebody chooses that in a menu: with a question if there is one, and after the disk
+/// has everything.
+pub fn may_end() -> Ends {
     SESSION.with(|session| {
         if session.agreed.get() {
-            return true;
+            return Ends::Now;
         }
         let watch = session.watch.borrow();
-        let Some(watch) = watch.as_ref().filter(|watch| (watch.loses)()) else {
-            return true;
+        let Some(watch) = watch.as_ref() else {
+            return Ends::Now;
         };
-        session.waiting.set(true);
-        // Fails only once the app is ending.
-        let _ = watch.events.try_send(Event::Quit);
-        false
+        let ends = (watch.ends)();
+        if ends != Ends::Now {
+            session.waiting.set(true);
+            // Fails only once the app is ending.
+            let _ = watch.events.try_send(Event::Quit);
+        }
+        ends
     })
 }
 
-/// From here on the app ends without another question.
+/// From here on the app ends without another question, and a system that waits for it may go on.
 pub fn agree() {
     SESSION.with(|session| session.agreed.set(true));
+    release(true);
 }
 
-/// The reader has answered, either way.
-pub fn settle() {
+/// The reader wants the app to stay.
+pub fn stay() {
+    release(false);
+}
+
+fn release(ends: bool) {
     if SESSION.with(|session| session.waiting.replace(false)) {
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        system::settle();
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+        system::release(ends);
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+        let _ = ends;
     }
 }
 
@@ -116,19 +144,23 @@ mod tests {
     #[test]
     fn the_system_waits_only_for_something_to_lose() {
         reset();
-        assert!(may_end(), "nothing is open yet");
-        let work = Rc::new(Cell::new(false));
+        assert_eq!(may_end(), Ends::Now, "nothing is open yet");
+        let now = Rc::new(Cell::new(Ends::Now));
         let (events, received) = async_channel::unbounded();
-        let loses = work.clone();
-        watch(move || loses.get(), events);
-        assert!(may_end() && !is_waiting());
+        let ends = now.clone();
+        watch(move || ends.get(), events);
+        assert!(may_end() == Ends::Now && !is_waiting());
         assert!(received.is_empty());
-        work.set(true);
-        assert!(!may_end() && is_waiting());
-        assert_eq!(received.try_recv(), Ok(Event::Quit));
-        settle();
-        assert!(!is_waiting() && !may_end());
+        // Also if nothing is lost once the disk has it: the app quits by itself then.
+        for waits in [Ends::AfterSaving, Ends::Asks] {
+            now.set(waits);
+            assert!(may_end() == waits && is_waiting());
+            assert_eq!(received.try_recv(), Ok(Event::Quit));
+            stay();
+            assert!(!is_waiting() && may_end() == waits);
+            assert_eq!(received.try_recv(), Ok(Event::Quit));
+        }
         agree();
-        assert!(may_end());
+        assert!(may_end() == Ends::Now && !is_waiting());
     }
 }

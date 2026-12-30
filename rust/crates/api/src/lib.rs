@@ -45,7 +45,8 @@ pub const QUERY: &str = "/v2/query";
 /// The largest frame that a client may send.
 pub const MAX_CLIENT_FRAME: usize = 256 * 1024;
 /// The largest frame with a command that is [`Command::LARGE`], so that a note of
-/// 100,000 characters fits in any script, and so does each file of a bot. The server decides by the start of the frame:
+/// 100,000 characters fits in any script, and so does each file of a bot, and what a bot may
+/// do in 5,000 channels, before and after. The server decides by the start of the frame:
 /// `args` has to come last, and once, as [`Call`] writes it.
 pub const MAX_LARGE_FRAME: usize = 1024 * 1024;
 /// The largest frame that the server sends.
@@ -57,7 +58,7 @@ pub const EPOCH_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 pub trait Command: Serialize + DeserializeOwned + Send + 'static {
     /// `feature.action`, for example `chat.send`.
     const NAME: &'static str;
-    /// It carries a whole document, so its frame may have [`MAX_LARGE_FRAME`]
+    /// It carries a whole document or a long list, so its frame may have [`MAX_LARGE_FRAME`]
     /// bytes. Every other frame ends at [`MAX_CLIENT_FRAME`]. The server
     /// refuses a larger one, and a client can tell before it sends.
     const LARGE: bool = false;
@@ -225,9 +226,10 @@ mod tests {
     }
 
     #[test]
-    fn only_what_carries_a_whole_document_is_large() {
+    fn only_what_carries_a_whole_document_or_list_is_large() {
         const { assert!(notes::CreateNote::LARGE && notes::UpdateNote::LARGE) };
         const { assert!(bots::SaveFiles::LARGE && !bots::SetEnv::LARGE) };
+        const { assert!(bots::SetGrants::LARGE && !access::SetOverrides::LARGE) };
         const { assert!(!notes::CreateFolder::LARGE && !board::UpdateCard::LARGE) };
     }
 

@@ -94,14 +94,14 @@ same thing there. Otherwise the answer is `Moved`, with the reason, and the app 
 
 | What | Is found again if |
 | --- | --- |
-| A paragraph | its text is there once, or there are as many like it as before between two that are |
+| A paragraph | its text is there once, or as many paragraphs as before are between two whose texts are |
 | A cell of a table in Word | the table has as many rows and columns, and none of them moved; or its text is there once |
 | A table | it holds the same |
-| A slide | the presentation has the same number for it |
+| A slide | the presentation has the same number for it, and PowerPoint's own mark if there is one, and any of its words are still there. A new slide here gets a number by chance, so none comes back |
 | A shape | its number, its kind and its name are the same, and no other has that number |
-| A cell, row or column | what stands there once shows that nothing has shifted, and behind the last of those as many rows or columns hold something as before. The sheet has the same name and number |
+| A cell, row or column | all rows and columns of the sheet are where they were. One that was changed doesn't look like another before or after. If other rows hold something than before, no two may be alike and the last one stands. The sheet has the same name and number, and anything of it is still there |
 | A new sheet or a moved one, and a moved slide | nobody added, moved, renamed or removed one |
-| Text and rows of a CSV file | its lines are the same. Lines are compared, so a change elsewhere in the same line counts |
+| Text and rows of a CSV file | its lines are the same. Lines are compared, so a change elsewhere in the same line counts. What is put in needs an unchanged line that it belongs to |
 | A column of a CSV file | nobody changed anything at all, since it goes through every row |
 | A mark in a PDF | the page shows the same but for its marks |
 | A picture | never |
@@ -110,3 +110,7 @@ If there was something and none of it is left, nothing is found. [The gate docum
 lists every kind of change with what is compared and its test.
 
 The engine then compares what the edit says it saw, as for every other edit.
+
+**One version made of two** goes through the same questions. The edits are made for one side of a conflict and take over
+what the other side has, so the worker gets both. In a workbook every formula that comes along has to read the same cells
+in both, and so does one that stays and reads what is changed.

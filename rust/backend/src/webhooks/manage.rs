@@ -95,6 +95,21 @@ async fn open(ctx: &mut Ctx, webhook: &Id) -> Result<(String, Id)> {
     Ok((name, channel))
 }
 
+/// Whether whoever made its secret sees this channel. Somebody else decides where it posts, so
+/// that alone stops nothing.
+async fn knows(ctx: &mut Ctx, webhook: &Id, channel: &Id) -> Result<Option<bool>> {
+    let by: Option<String> = sqlx::query_scalar("SELECT token_by FROM webhooks WHERE id = $1")
+        .bind(webhook.as_str())
+        .fetch_one(ctx.db())
+        .await?;
+    let Some(by) = by else {
+        return Ok(None);
+    };
+    let (by, now) = (stored_id(by)?, ctx.now);
+    let seen = visible_channels(ctx.db(), &by, now).await?;
+    Ok(Some(seen.iter().any(|(id, _)| id == channel)))
+}
+
 impl Handle for CreateWebhook {
     async fn run(self, ctx: &mut Ctx) -> Result<Id> {
         check_target(ctx, &self.channel).await?;
@@ -110,7 +125,8 @@ impl Handle for CreateWebhook {
             .await?;
         sqlx::query(
             "INSERT INTO webhooks (id, user_id, channel_id, name, token_hash, token_hint,
-                created_by, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                created_by, created_at, token_by, token_sees)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $7, true)",
         )
         .bind(id.as_str())
         .bind(author.as_str())
@@ -153,12 +169,16 @@ impl Handle for UpdateWebhook {
         if changed.is_empty() {
             return Ok(());
         }
-        sqlx::query("UPDATE webhooks SET name = $2, channel_id = $3 WHERE id = $1")
-            .bind(self.webhook.as_str())
-            .bind(next)
-            .bind(channel.as_str())
-            .execute(ctx.db())
-            .await?;
+        let sees = knows(ctx, &self.webhook, &channel).await?;
+        sqlx::query(
+            "UPDATE webhooks SET name = $2, channel_id = $3, token_sees = $4 WHERE id = $1",
+        )
+        .bind(self.webhook.as_str())
+        .bind(next)
+        .bind(channel.as_str())
+        .bind(sees)
+        .execute(ctx.db())
+        .await?;
         let metadata = json!({"changed": changed, "from": from, "to": channel});
         audit(ctx, "webhook.update", Some(&self.webhook), metadata).await
     }
@@ -168,12 +188,17 @@ impl Handle for SetWebhookToken {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         open(ctx, &self.webhook).await?;
         let hash = check_token(ctx, &self.token).await?;
-        sqlx::query("UPDATE webhooks SET token_hash = $2, token_hint = $3 WHERE id = $1")
-            .bind(self.webhook.as_str())
-            .bind(hash)
-            .bind(hint(&self.token))
-            .execute(ctx.db())
-            .await?;
+        let user = ctx.user()?;
+        sqlx::query(
+            "UPDATE webhooks SET token_hash = $2, token_hint = $3, token_by = $4,
+                token_sees = true, token_lost_at = NULL WHERE id = $1",
+        )
+        .bind(self.webhook.as_str())
+        .bind(hash)
+        .bind(hint(&self.token))
+        .bind(user.as_str())
+        .execute(ctx.db())
+        .await?;
         audit(ctx, "webhook.token.rotate", Some(&self.webhook), json!({})).await
     }
 }
@@ -204,6 +229,7 @@ type Row = (
     String,
     i64,
     Option<i64>,
+    bool,
 );
 
 impl Answer for Webhooks {
@@ -221,7 +247,8 @@ impl Answer for Webhooks {
         let mine: Vec<String> = mine.into_iter().map(String::from).collect();
         sqlx::query_as::<_, Row>(
             "SELECT id, user_id, channel_id, name, token_hint, created_by, created_at,
-                last_used_at FROM webhooks WHERE deleted_at IS NULL AND channel_id = ANY($1)
+                last_used_at, token_lost_at IS NOT NULL
+             FROM webhooks WHERE deleted_at IS NULL AND channel_id = ANY($1)
              ORDER BY created_at DESC, id DESC",
         )
         .bind(mine)
@@ -229,7 +256,7 @@ impl Answer for Webhooks {
         .await?
         .into_iter()
         .map(
-            |(id, user, channel, name, token_hint, by, created_at, last_used_at)| {
+            |(id, user, channel, name, token_hint, by, created_at, last_used_at, lost)| {
                 Ok(Webhook {
                     id: stored_id(id)?,
                     user: stored_id(user)?,
@@ -239,6 +266,7 @@ impl Answer for Webhooks {
                     created_by: stored_id(by)?,
                     created_at,
                     last_used_at,
+                    lost,
                 })
             },
         )

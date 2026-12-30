@@ -658,22 +658,6 @@ fn a_closed_conversation_hears_nothing_more() {
     assert_eq!(app.talk("c").draft(&Slot::Channel), "a thought");
 }
 
-/// Only for a store that goes with the app, see `Talks::remember`.
-#[test]
-fn a_closed_conversation_can_still_say_what_is_written_in_it() {
-    let mut app = App::online();
-    app.open("c");
-    app.has("c", 100, window(1..=3, false, false));
-    app.write("c", "a thought");
-    app.talks.remember(&id("c"));
-    app.call(|talks, accounts, now| talks.close(accounts, &id("c"), now));
-    assert_eq!(app.talks.written().collect::<Vec<_>>(), ["a thought"]);
-    // From here on the open one has it.
-    app.open("c");
-    app.write("c", "");
-    assert_eq!(app.talks.written().count(), 0);
-}
-
 #[test]
 fn the_next_start_goes_on_where_the_last_one_ended() {
     let mut app = App::online();
@@ -825,6 +809,49 @@ fn the_search_finds_what_nobody_has_opened() {
     app.hear(Server::Closed { stream, error });
     let search = app.talks.search();
     assert!(search.messages.is_empty() && !search.is_done);
+}
+
+/// Nobody touches the search meanwhile, and nobody has the channel open.
+#[test]
+fn an_open_search_shows_by_itself_what_comes_into_the_index() {
+    let mut app = App::online();
+    app.call(|talks, accounts, now| {
+        talks.read_ahead(accounts, vec![(id("c"), Some(60))], false, now)
+    });
+    app.answer("chat.heads", &json!([{"channel": "c", "head": 100}]));
+    app.has("c", 100, window(50..=60, true, false));
+    app.call(|talks, _, now| talks.look_for("lighthouse", vec![id("c")], now));
+    let search = app.talks.search();
+    assert!(search.is_done && search.messages.is_empty());
+
+    // From the past.
+    app.pass(5_000);
+    let old = chat::Message {
+        body: Some("The lighthouse is open".into()),
+        ..message(7, "nina")
+    };
+    app.says.clear();
+    app.answer("chat.archive", &json!({"messages": [old], "before": null}));
+    assert_eq!(app.talks.search().messages, std::slice::from_ref(&old));
+    assert!(app.says.iter().any(|say| matches!(say, Say::Found)));
+
+    // Someone edits another one, on another device. That is seen within a minute.
+    app.pass(56_000);
+    app.answer("chat.heads", &json!([{"channel": "c", "head": 101}]));
+    let edited = chat::Message {
+        body: Some("Meet at the lighthouse".into()),
+        edited_at: Some(START),
+        ..message(55, "theo")
+    };
+    app.hear(Server::Event {
+        stream: "chat:c".into(),
+        seq: 101,
+        kind: "message".into(),
+        data: Some(serde_json::to_value(&edited).unwrap()),
+    });
+    assert_eq!(app.talks.search().messages, [edited, old]);
+    // All of that is the server's word already.
+    assert!(!app.is_asked("chat.messages"));
 }
 
 #[test]
@@ -1014,12 +1041,90 @@ fn whoever_was_removed_while_the_app_was_closed_keeps_nothing_of_it() {
     assert!(app.talk("c").messages().is_empty());
 }
 
+/// The list of channels after a change of rights.
+fn rights(seq: i64, channels: &[&str]) -> Server {
+    Server::Event {
+        stream: "workspace".into(),
+        seq,
+        kind: "access".into(),
+        data: Some(fixtures::access(&readable(channels), false)),
+    }
+}
+
+impl App {
+    /// How often conversation `c` was asked for.
+    fn asks_for_c(&self) -> usize {
+        let asks = |frame: &&Value| frame["type"] == "subscribe" && frame["stream"] == "chat:c";
+        self.frames.iter().filter(asks).count()
+    }
+}
+
+#[test]
+fn a_conversation_on_screen_is_back_with_its_channel() {
+    let mut app = App::online();
+    app.belongs(fixtures::workspace(&[], &readable(&["c", "d"])));
+    app.open("c");
+    app.has("c", 100, window(1..=3, false, false));
+    app.with("c", |talk, now| talk.look(1, Place::Channel, Some(3), now));
+    app.with("c", |talk, now| talk.open_thread(id("m1"), now));
+    app.denies("chat:c");
+    app.hear(rights(2, &["d"]));
+    app.pass(60_000);
+    assert!(app.talk("c").is_closed());
+    let before = app.asks_for_c();
+    app.asked.clear();
+    app.hear(rights(3, &["c", "d"]));
+    assert_eq!(app.asks_for_c(), before + 1);
+    // Not before the server says so.
+    assert!(app.talk("c").is_closed());
+    app.has("c", 200, window(1..=5, false, false));
+    assert!(!app.talk("c").is_closed());
+    assert_eq!(app.talk("c").messages().len(), 5);
+    assert!(app.talk("c").thread(&id("m1")).is_some() && app.is_asked("chat.thread"));
+    // The view still looks at it, and has said so only once.
+    app.says.clear();
+    app.hear(Server::Event {
+        stream: "chat:c".into(),
+        seq: 201,
+        kind: "message".into(),
+        data: Some(serde_json::to_value(message(6, "theo")).unwrap()),
+    });
+    assert!(app.says.iter().any(|say| matches!(say, Say::Speak(_))));
+}
+
+#[test]
+fn a_stream_that_ends_after_the_channel_is_back_is_asked_for_again() {
+    let mut app = App::online();
+    app.belongs(fixtures::workspace(&[], &readable(&["c", "d"])));
+    app.open("c");
+    app.has("c", 100, window(1..=3, false, false));
+    app.hear(rights(2, &["d"]));
+    app.hear(rights(3, &["c", "d"]));
+    app.denies("chat:c");
+    let before = app.asks_for_c();
+    app.pass(4_000);
+    assert_eq!(app.asks_for_c(), before);
+    app.pass(1_000);
+    assert_eq!(app.asks_for_c(), before + 1);
+    // Refused again, it waits for longer.
+    app.denies("chat:c");
+    app.pass(9_000);
+    assert_eq!(app.asks_for_c(), before + 1);
+    app.pass(1_000);
+    assert_eq!(app.asks_for_c(), before + 2);
+    app.has("c", 200, window(1..=5, false, false));
+    assert_eq!(app.talk("c").messages().len(), 5);
+    app.pass(600_000);
+    assert!(!app.talk("c").is_closed());
+}
+
 #[test]
 fn a_group_that_someone_has_left_goes_from_the_device() {
     let mut app = App::online();
     app.belongs(fixtures::workspace(&[], &[]));
     let mut group = readable(&["g"]).remove(0);
     group["kind"] = json!("group_dm");
+    let rights = group["permissions"].clone();
     let event = |seq, kind: &str, data| Server::Event {
         stream: "user:mira".into(),
         seq,
@@ -1033,7 +1138,9 @@ fn a_group_that_someone_has_left_goes_from_the_device() {
     app.close("g");
     app.says.clear();
     // The rights come first, and say nothing of conversations.
-    app.hear(event(3, "access", fixtures::access(&[], false)));
+    let mut access = fixtures::access(&[], false);
+    access["me"]["permissions"] = rights;
+    app.hear(event(3, "access", access));
     app.pass(5_000);
     assert!(app.rescued().is_empty());
     app.hear(event(4, "own", fixtures::user(true, &[], false)));
@@ -1136,6 +1243,8 @@ fn a_change_of_another_feature_survives_a_restart_too() {
         name: "boards.rename".into(),
         args: json!({"name": "Launch"}),
         draft: None,
+        words: None,
+        keeps: None,
     };
     app.call(|talks, _, now| talks.post(posting("p1"), now));
     let result = Ok(());

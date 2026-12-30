@@ -321,6 +321,7 @@ fn set(cell: &str, seen: CellContent, content: CellContent) -> SheetEdit {
         cell: cell.into(),
         seen,
         content,
+        number: None,
     }
 }
 
@@ -586,6 +587,7 @@ async fn a_change_that_would_mean_something_else_now_is_not_saved() {
         cell: cell.into(),
         seen: CellContent::Empty,
         content,
+        number: None,
     };
     let steps = vec![
         SheetEdit::AddSheet {
@@ -694,6 +696,67 @@ async fn a_change_that_would_mean_something_else_now_is_not_saved() {
         .iter()
         .map(|slide| &slide.shapes[0].paragraphs[0].text);
     assert_eq!(titles.collect::<Vec<_>>(), ["", "", "Second"]);
+    world.server.close().await;
+}
+
+/// The server refused a formula that would read other cells, and it doesn't get in by way of a
+/// decision between the two versions either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decision_between_two_versions_brings_no_formula_that_reads_other_cells() {
+    let Some(world) = world(&[]).await else {
+        return;
+    };
+    let new = world.new_file(1, "a.xlsx", Format::Xlsx);
+    let made = world.act("mira", &new).await.unwrap();
+    let steps = vec![
+        SheetEdit::AddSheet {
+            name: "Costs".into(),
+            at: 1,
+        },
+        SheetEdit::Set {
+            sheet: "Costs".into(),
+            cell: "B7".into(),
+            seen: CellContent::Empty,
+            content: number(900.0),
+            number: None,
+        },
+    ];
+    let fill = Edits::Workbook(steps);
+    let base = world.edit("mira", 1, "fill", made.head, fill).await.head;
+    let rows = SheetEdit::InsertRows {
+        sheet: "Costs".into(),
+        rows: "5:6".into(),
+    };
+    let rows = Edits::Workbook(vec![rows]);
+    let head = world.edit("theo", 1, "rows", base, rows).await.head;
+    let formula = CellContent::Formula("Costs!B7*5".into());
+    let formula = set("C3", CellContent::Empty, formula);
+    let mut mine = world.change(1, "mine", base, Edits::Workbook(vec![formula.clone()]));
+    let answer = world.act("mira", &mine).await.unwrap();
+    assert!(matches!(answer, Edited::Moved { .. }), "{answer:?}");
+    mine.beside = true;
+    let (beside, _) = saved(world.act("mira", &mine).await.unwrap());
+    let decide = |save: &str, step: SheetEdit| Resolve {
+        file: file(1),
+        once: world.once(save),
+        conflict: beside.conflict.unwrap(),
+        head,
+        tip: beside.revision,
+        decision: Decision::Edited {
+            side: Side::Current,
+            edits: Edits::Workbook(vec![step]),
+        },
+    };
+    let refused = world.act("mira", &decide("both", formula)).await;
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.code, Code::Invalid);
+    let why = &refused.message;
+    assert!(why.contains("Sheet1") && why.contains("C3"), "{why}");
+    assert_eq!(world.stands(1).await, (head, 1));
+    // A value reads nothing.
+    let value = set("C3", CellContent::Empty, number(4500.0));
+    let done = world.act("mira", &decide("value", value)).await.unwrap();
+    assert_eq!(world.stands(1).await, (done.head, 0));
     world.server.close().await;
 }
 

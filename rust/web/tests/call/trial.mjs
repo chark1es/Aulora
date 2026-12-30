@@ -138,6 +138,14 @@ class Room {
     });
   }
 
+  /** Whether a transcript may have somebody's voice: only while it goes into the call. */
+  async voice(name, goes) {
+    await until(`${name}'s voice ${goes ? "goes" : "doesn't go"} into the call`, async () => {
+      const { voice } = await this.do(name, "look");
+      return voice === goes || voice;
+    });
+  }
+
   async told(name, who, source, state) {
     await until(`${name} is told that ${who}'s ${source} is ${state}`, async () => {
       const { tracks } = await this.do(name, "look");
@@ -315,6 +323,18 @@ const with_threads = (tab) => async (error) => {
 const scenarios = {
   async "join and leave"(room) {
     await room.enter(["a", "b"]);
+    // The microphone is open, and the server hasn't taken it yet. So nobody hears it, and a
+    // transcript must not have it either.
+    await room.do("a", "holds", true);
+    await room.tone("a");
+    await room.mine("a", "microphone", "on");
+    await pause(500);
+    await room.voice("a", false);
+    await room.do("a", "holds", false);
+    await room.voice("a", true);
+    await room.hears("b", ["a"]);
+    const told = (await room.do("a", "log")).filter((line) => line[1] === "voice");
+    equal("what was said about a's voice", told.map((line) => line[2]), [true]);
     await room.call("b", "leave");
     await room.state("b", "left");
     await until("a sees that b left", async () => {
@@ -1151,8 +1171,10 @@ const scenarios = {
         identity: room.id("a"),
         permission: { can_subscribe: true, can_publish: allowed, can_publish_data: false },
       });
+    await room.voice("a", true);
     await permit(false);
     await room.mine("a", "microphone", "refused");
+    await room.voice("a", false);
     await room.hears("b", []);
     await room.hears("a", ["b"]);
     await permit(true);
@@ -1160,6 +1182,7 @@ const scenarios = {
     await room.tone("a");
     await room.color("a");
     await room.both();
+    await room.voice("a", true);
   },
 };
 

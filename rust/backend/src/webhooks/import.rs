@@ -69,8 +69,9 @@ impl Import for Webhooks {
             .await?;
             sqlx::query(
                 "INSERT INTO webhooks (id, user_id, channel_id, name, token_hash, token_hint,
-                    created_by, created_at, last_used_at, deleted_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                    created_by, created_at, last_used_at, deleted_at, token_by)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                    CASE WHEN $5::bytea IS NULL THEN NULL ELSE $7 END)",
             )
             .bind(&id)
             .bind(&row.user_id)
@@ -91,7 +92,8 @@ impl Import for Webhooks {
     async fn compare(to: &mut Target, rows: Vec<Old<WebhookRow>>) -> Result<()> {
         for Old { id, row, .. } in rows {
             let stored: Option<Value> = sqlx::query_scalar(
-                "SELECT to_jsonb(w) - 'token_hash' || jsonb_build_object('token',
+                "SELECT to_jsonb(w) - ARRAY['token_hash', 'token_by', 'token_sees',
+                    'token_lost_at'] || jsonb_build_object('token',
                     encode(w.token_hash, 'hex'), 'closed', u.disabled_at IS NOT NULL)
                  FROM webhooks w JOIN users u ON u.id = w.user_id WHERE w.id = $1",
             )

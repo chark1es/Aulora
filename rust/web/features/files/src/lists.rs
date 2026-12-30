@@ -1,4 +1,5 @@
 //! One list of files as this page has it, kept up to date.
+use crate::may_see;
 use aulora_api::{
     Code, Id,
     files::{File, List, Open, Page, Shelf},
@@ -6,7 +7,7 @@ use aulora_api::{
 };
 use aulora_client_files::shelf::{Ask, Files, stream};
 use aulora_web_client::{Link, StreamUpdate, Subscription};
-use aulora_web_shell::{Shell, pause};
+use aulora_web_shell::{Shell, again, pause};
 use leptos::{prelude::*, task::spawn_local};
 use serde::Deserialize;
 use std::time::Duration;
@@ -59,6 +60,15 @@ impl Lists {
                 shelf.with(|shelf| lists.open(shelf, &user));
             }
         });
+        again(
+            move || lists.closed.get(),
+            may_see,
+            move || {
+                if let Some(user) = user.get_untracked() {
+                    shelf.with_untracked(|shelf| lists.listen(shelf, &user));
+                }
+            },
+        );
         // Lists without news of their own are read again after a break.
         let link = shell.link();
         let online = Memo::new(move |_| link.get() == Link::Online);
@@ -97,8 +107,16 @@ impl Lists {
         self.problem.set(None);
         self.loading.set(false);
         let followed = stream(shelf, user);
+        self.listen(shelf, user);
+        if followed.is_none() {
+            self.load();
+        }
+    }
+
+    /// Hears what is new in it. A list that is closed says so until the first answer.
+    fn listen(self, shelf: &Shelf, user: &Id) {
         // What is one's own is also among the recent ones.
-        let news = followed.clone().or_else(|| {
+        let news = stream(shelf, user).or_else(|| {
             let recent = *shelf == Shelf::Recent;
             recent.then(|| stream(&Shelf::Mine, user)).flatten()
         });
@@ -112,9 +130,6 @@ impl Lists {
             })
         });
         self.subscription.set_value(subscription);
-        if followed.is_none() {
-            self.load();
-        }
     }
 
     /// Whether what a stream says is all that there is to know.
@@ -154,6 +169,9 @@ impl Lists {
         };
         let shelf = self.shelf.get_untracked();
         self.problem.set(None);
+        if self.closed.get_untracked() {
+            self.closed.set(false);
+        }
         self.files.update(|files| match files {
             Some(files) => files.replace(page),
             None => *files = Some(Files::new(shelf, user, page)),

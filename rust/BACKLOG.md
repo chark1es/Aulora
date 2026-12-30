@@ -16,11 +16,20 @@ The measurements above still decide whether it is enough.
 
 ## Desktop client (slices 6 and later)
 
+- **The phones write down who has signed out on their main thread.** It is one empty file, and iOS and Android can end an
+  app at any moment after it, so it has to be there at once. The desktop has a thread for it. If a phone's storage is ever
+  slow enough to notice, do the same there (`Net::order` in `crates/account`).
 - **macOS doesn't say whether a connection is metered** without an app that watches the network all the time
   (`NWPathMonitor`). Until then the search index also fills over a phone's hotspot. Low power mode stops it.
 - **A film that plays while it loads has only been tried in CI,** where each system's own reader gets a short sound in
   parts. How it plays, and how it goes to a place that isn't here yet, needs the three real computers. If a player can't
   begin with the parts, it begins once all of it is here, as before.
+
+- **On the web, a channel, a role or a board can be there twice** if the server gave no answer to several tries and
+  somebody presses the button again. The page says that the server didn't answer, and sends another operation. The desktop
+  and the phones send the same one (`Accounts::change`), and so does the web for meetings and events (`Once`). The web's
+  other commands all go through `act` in `features/identity`, so it can be done there once. It isn't yet, because the
+  first download would grow by `aulora-account`, and it needs the list of commands that make something.
 
 - **Exact reminders on Android.** From Android 12 on, a reminder of someone's own event comes in the ten minutes before
   its moment, and waits while the phone sleeps deeply. Exact alarms need `SCHEDULE_EXACT_ALARM`, which people have to
@@ -229,8 +238,12 @@ run of `ordinary.rs` has to say how long those last.
   branch nobody needs.
 - The adapter does not combine redundant reads, and holds a chunk in memory twice. That costs requests and memory.
 - The simulations drive no supplied bytes and no disconnect. Those have only their named cases.
-- Each proof reads a link's whole observation ledger, which only grows. An observation also makes a log commit that began
-  before it start again. Neither has been measured on a file that is busy for months.
+- The observation ledger only grows, by about one or two head reads an hour for each link. A proof gets each content
+  once, but Postgres still reads all rows for that. An observation also makes a log commit that began before it start
+  again. Neither has been measured on a file that is busy for months.
+- In a Google spreadsheet, old marks are known by the entry in their value, and not by the journal as in a Doc. They carry
+  random IDs under a key of our own, so only somebody who copies one on purpose could lose their copy. The journal forgets
+  after a month, and up to 130 marks could then stay in a spreadsheet for good.
 
 **Later, not for 2.0:** putting a file that began in Aulora into Google Drive and keeping it linked. Today a link begins
 with a file that is picked there.
@@ -357,6 +370,18 @@ A change that concerns everybody holds up 1,000 devices for 0.6 seconds at most,
 have opened everything again after 3.4 seconds. [One goal is missed by a little](evidence/m5/devices.md): meanwhile
 somebody else waits 521 ms (95%) and not 500. Still to be measured: the same with messages in the channels, different
 rights, and the questions that an app asks when it starts. The label `rust-devices` on a pull request measures it.
+
+## Ranks and limits that the server leaves out
+
+Both are from the second security review, and neither lets anybody read more.
+
+- **Ranks when a channel moves.** Whoever manages channels everywhere can move a channel out of a category, or delete the
+  category, and then its exceptions don't count there any more: also one that names them, or a role above them. That was
+  chosen, because they need the right in both places, and the audit log has it. The same right takes anybody out of a
+  private channel, also somebody above them. Asking for ranks there too would keep moderators from sorting channels.
+- **Short questions of strangers.** A made-up token of a session, a bot or a webhook costs one short read of an index, and
+  nothing counts these for an address. They write nothing and keep nothing. If a server ever has to stand a flood of
+  them, count them in the memory of the server: a limit in the database would cost more than the read.
 
 ## Half-sent messages on many sockets
 

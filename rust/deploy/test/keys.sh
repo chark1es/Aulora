@@ -98,6 +98,18 @@ unused() {
 }
 wait_for 180 'everything under the new key' unused || { aulora keys; fail 'something needs an old key'; }
 
+# From between the last use of the old keys and their removal.
+between=$(backup)
+
+step 'settings that lost the key are noticed while the server still has it'
+cp "$site/.env" "$work/whole.env"
+sed -i '/^AULORA_RETIRED_KEYS=/d' "$site/.env"
+if ctl key remove 1 --yes 2> "$work/errors"; then fail 'it took another key for the first'; fi
+grep -q "doesn't open what that version sealed" "$work/errors" || { cat "$work/errors"; fail 'it failed otherwise'; }
+[ ! -e "$site/old-key-1.json" ] || fail 'it saved a key that opens nothing'
+cp "$work/whole.env" "$site/.env"
+aulora keys | has 'version 1' || fail 'the server forgot the key'
+
 step 'the first key goes, and only that'
 # Somebody left a file with this name, and it has another key in it.
 echo '{"1":{"AULORA_ENCRYPTION_KEY":"another"}}' > "$site/old-key-1.json"
@@ -119,6 +131,8 @@ if retired | has '"1"'; then fail 'it is still in the settings'; fi
 step 'a backup from now needs no key that is gone'
 good=$(backup)
 trial "$good" || { cat "$work/report"; fail 'it asks for the removed key'; }
+trial "$between" || { cat "$work/report"; fail 'nobody said that this one needs the key'; }
+grep -q 'nothing in it needs key version 1' "$work/report"
 ctl restore "$good" --replace > "$work/output" 2>&1 || { cat "$work/output"; fail 'the restore needs force'; }
 ctl go-live
 ctl restore --forget

@@ -203,6 +203,21 @@ pub(super) async fn person(db: &mut PgConnection, user: &Id, now: i64) -> Result
     })
 }
 
+/// The highest [`Person::rank`] among these.
+pub(super) async fn highest(db: &mut PgConnection, people: &[Id]) -> Result<i64> {
+    let people: Vec<&str> = people.iter().map(Id::as_str).collect();
+    let (owner, position): (bool, i32) = sqlx::query_as(
+        "SELECT
+            EXISTS (SELECT 1 FROM members WHERE user_id = ANY($1) AND owner),
+            coalesce((SELECT max(r.position) FROM member_roles h
+                JOIN roles r ON r.id = h.role_id WHERE h.user_id = ANY($1)), 0)",
+    )
+    .bind(people)
+    .fetch_one(db)
+    .await?;
+    Ok(if owner { i64::MAX } else { position.into() })
+}
+
 pub(super) async fn place(db: &mut PgConnection, channel: &Id, user: &Id) -> Result<Option<Place>> {
     let row = sqlx::query_as::<_, (String, Option<String>, bool, bool, bool)>(
         "SELECT c.kind, c.category_id, c.private, c.archived,
@@ -664,6 +679,43 @@ pub(crate) async fn reads_beyond(
         .filter(|place| !theirs.contains(&place.id))
         .map(|place| (place.id, place.kind.is_direct()))
         .collect())
+}
+
+/// What a bot does and another account can't.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Surplus {
+    /// Where only the bot reads, without conversations.
+    pub channels: HashSet<Id>,
+    /// Rights that this person couldn't give to it.
+    pub rights: Permissions,
+}
+
+/// `None` if the other one isn't a member any more. A timeout doesn't count, because it ends by
+/// itself.
+pub(crate) async fn surplus(
+    db: &mut PgConnection,
+    bot: &Id,
+    other: &Id,
+    now: i64,
+) -> Result<Option<Surplus>> {
+    let them = person(&mut *db, other, now).await?;
+    if !them.active() {
+        return Ok(None);
+    }
+    let held = policy::resolve(&them, &[], None);
+    let account = person(&mut *db, bot, now).await?;
+    let grants = account.bot.map_or(Permissions::NONE, |bot| bot.grants);
+    let rights = if held.contains(Permission::Administrator) {
+        Permissions::NONE
+    } else {
+        grants.without(held)
+    };
+    let beyond = reads_beyond(db, bot, other, now).await?.into_iter();
+    let channels = beyond.filter_map(|(channel, is_direct)| (!is_direct).then_some(channel));
+    Ok(Some(Surplus {
+        channels: channels.collect(),
+        rights,
+    }))
 }
 
 /// Everyone who sees a channel, bots included. Not all of them can read it.

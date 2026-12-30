@@ -644,7 +644,7 @@ impl Client {
                 return vec![];
             }
             Act::Browse(url) => {
-                self.hints.push(Hint::Open(url.clone()));
+                self.open_address(url);
                 return vec![];
             }
             Act::Channel(channel) => {
@@ -1013,10 +1013,13 @@ fn changed(boards: &mut Boards, act: Act, now: Now) -> Out {
         Act::Timer(card, false) => boards.stop_timer(&card, now),
         Act::Archive(card, archived) => boards.archive_card(&card, archived, now),
         Act::Older(card) => boards.load_older(&card, now),
+        Act::LookAgain(card) => boards.look_again(&card, now),
         Act::Again(file) => boards.retry(file, now),
         Act::Stop(file) => boards.stop(file, now),
         Act::Retry(number) => boards.send_again(number, now),
         Act::GiveUp(number) => boards.give_up(number, now),
+        Act::PutStray(board, key, column) => boards.put_stray(&board, &key, &column, now),
+        Act::DropStray(board, key) => boards.drop_stray(&board, &key, now),
         Act::Replace(Text::Card(card, spot)) => boards.replace(&card, &spot, now),
         Act::Replace(Text::Board(board, spot)) => boards.replace_board(&board, &spot, now),
         Act::MoreHits => boards.find_more(VIEW, now),

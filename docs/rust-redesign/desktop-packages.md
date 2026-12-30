@@ -158,7 +158,7 @@ installs 1.x and then 2.0 in fresh systems of Ubuntu 22.04, Ubuntu 24.04 and Deb
 
 **With calls** the package also asks for `libasound2`, `libpulse0` and `libglib2.0-0`, before it is unpacked. 1.x needed
 the last two, and whoever hears anything on a computer has the first. If one is missing, the old app stays, names all of
-them, and shows the command that installs them together with the update. The AppImage takes them from the system as well.
+them, and shows the command that installs them. Then the update goes through. The AppImage takes them from the system as well.
 
 **Sound and video** ✓. The app looks for GStreamer while it runs and starts without it. So the package recommends
 these and never depends on them:
@@ -188,16 +188,21 @@ things are stricter than in 1.x:
   | | How |
   | --- | --- |
   | AppImage | The new file is renamed over the old one |
-  | Mac | Both bundles change places, and then the old one goes. Only disks with APFS can do that, as every Mac's own has. On another one the app says that the new version has to be installed by hand. If an administrator has to allow it, the system runs `aulora-desktop --exchange-app` for them |
+  | Mac | Both bundles change places, and then the old one goes. Only disks with APFS can do that, as every Mac's own has. On another one the app says that the new version has to be installed by hand. If an administrator has to allow it, the system runs `aulora-desktop --exchange-app` of the new version for them |
   | Windows | [The installer](#windows) does it, and keeps the old program until the new one has started |
   | `.deb` | `dpkg` unpacks everything first and then renames file by file. It refuses before that if something is missing |
 - **A `.deb` asks for the password only through the system** (`pkexec`). 1.x also asked in a window of its own, and passed
   the password on. Without `pkexec` the app says that the package has to be installed by hand.
 
+**While the system waits for a password, another program of the same person could swap the package.** So the administrator's
+shell first copies it to a folder that nobody else can open, compares the copy with the digest of what the app has
+checked, and uses only the copy. That goes for the `.deb` and for a Mac app that belongs to an administrator. The window
+therefore names `/bin/sh` and not `dpkg`. The app never tells anybody to install the file from its own folder either.
+
 The job `exchange` tries this on each system with a feed on that machine: a good package, a changed one, one with the
-signature of another file, a genuine one of another kind, and an old one that calls itself new. It also ends an update at
-each of its steps, fills the disk, and starts the app after each. For Windows it takes an installer that can be told where
-to end. No release has that one.
+signature of another file, a genuine one of another kind, and an old one that calls itself new. It also ends an update
+at each of its steps, fills the disk, swaps the package before the password, and starts the app after each. For
+Windows it takes an installer that can be told where to end. No release has that one.
 
 ## Try before the release
 

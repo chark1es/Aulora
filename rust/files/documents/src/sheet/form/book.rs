@@ -5,10 +5,11 @@ use super::model::{entries, number};
 use super::shift::{Recasting, charts, in_chart};
 use crate::{
     Refusal,
-    draft::Draft,
+    draft::{Draft, unused},
     sheet::{book::Book, formula::Recast},
     xml::{Ns, Splices, Xml, escape, writable},
 };
+use std::collections::BTreeSet;
 
 const NO_SHEET: Refusal = Refusal("no such sheet");
 const UNREADABLE: Refusal = Refusal("the workbook is unreadable");
@@ -92,7 +93,9 @@ pub(crate) fn add(
         let ids = entries
             .iter()
             .filter_map(|&n| number::<u32>(xml, n, "sheetId"));
-        let id = ids.max().unwrap_or(0).checked_add(1).ok_or(UNREADABLE)?;
+        let ids: BTreeSet<u32> = ids.collect();
+        // Excel takes no higher ones.
+        let id = unused(1..65_535, |id| ids.contains(&id)).ok_or(UNREADABLE)?;
         let near = entries.get(at).or(entries.last()).ok_or(UNREADABLE)?;
         let linked = xml
             .find_attribute(*near, Ns::Link, "id")

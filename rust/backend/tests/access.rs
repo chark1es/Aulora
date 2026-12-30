@@ -717,6 +717,65 @@ async fn overrides_hand_out_only_what_their_author_has() {
     server.close().await;
 }
 
+/// Otherwise a denial that names a moderator would hold only until they lift it.
+#[tokio::test(flavor = "multi_thread")]
+async fn overrides_for_people_follow_their_ranks() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let channel = run(&server, "owner", text("general")).await.unwrap();
+    let scope = Scope::Channel(channel.clone());
+    let quiet = |name: &str| Override {
+        target: Target::Member(id(name)),
+        allow: Permissions::NONE,
+        deny: of(&[Permission::SendMessages]),
+    };
+    let set = |overrides: &[Override]| SetOverrides {
+        scope: scope.clone(),
+        overrides: overrides.to_vec(),
+        before: None,
+    };
+    let lift = |name: &str| ClearOverride {
+        scope: scope.clone(),
+        target: Target::Member(id(name)),
+    };
+    let block = |names: &[&str]| BlockUsers {
+        channel: channel.clone(),
+        users: ids(names),
+    };
+    let own = [quiet("mod"), quiet("boss")];
+    run(&server, "owner", set(&own)).await.unwrap();
+
+    // Neither their own nor one above them, and in no way: lifted, turned around, or a new one.
+    for name in ["mod", "boss"] {
+        assert_eq!(code(run(&server, "mod", lift(name)).await), Code::Denied);
+    }
+    let mut turned = own.to_vec();
+    turned[0].allow = turned[0].deny;
+    turned[0].deny = Permissions::NONE;
+    assert_eq!(code(run(&server, "mod", set(&turned)).await), Code::Denied);
+    for name in ["mod", "boss", "owner"] {
+        let kept_out = run(&server, "mod", block(&[name])).await;
+        assert_eq!(code(kept_out), Code::Denied, "{name}");
+    }
+    let mut loud = quiet("mod");
+    loud.allow = std::mem::replace(&mut loud.deny, Permissions::NONE);
+    let new = CreateChannel {
+        overrides: vec![loud],
+        ..text("own")
+    };
+    assert_eq!(code(run(&server, "mod", new).await), Code::Denied);
+
+    // What is there stays while they change something for people below them.
+    let more = [own[0].clone(), own[1].clone(), quiet("mira")];
+    run(&server, "mod", set(&more)).await.unwrap();
+    // Whoever is above them can lift it, and an owner makes exceptions also for themselves.
+    assert_eq!(code(run(&server, "boss", lift("boss")).await), Code::Denied);
+    run(&server, "boss", lift("mod")).await.unwrap();
+    run(&server, "owner", set(&[quiet("owner")])).await.unwrap();
+    server.close().await;
+}
+
 /// 1.x let someone put more into a category than they held themselves. What an
 /// import brings along stays in force, and isn't judged until it changes.
 #[tokio::test(flavor = "multi_thread")]
@@ -760,7 +819,7 @@ async fn imported_category_overrides_keep_their_effect() {
         before: None,
     };
     list.push(Override {
-        target: Target::Member(id("boss")),
+        target: Target::Member(id("mira")),
         allow: of(&[Permission::SendMessages]),
         deny: Permissions::NONE,
     });
@@ -2212,5 +2271,45 @@ async fn a_category_with_channels_goes_only_by_whoever_may_move_them() {
     );
     run(&server, "theo", delete(&empty)).await.unwrap();
     run(&server, "owner", delete(&full)).await.unwrap();
+    server.close().await;
+}
+
+/// Whoever was removed knows the links that they made, and would let themselves in again.
+#[tokio::test(flavor = "multi_thread")]
+async fn links_stop_with_whoever_made_them() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    // Another owner, so that they may make invites.
+    sql(
+        &server,
+        "UPDATE members SET owner = true WHERE user_id = 'theo'",
+    )
+    .await;
+    let bound = CreateInvite {
+        email: Some("sam@example.com".into()),
+        ..invite(InviteKind::Code, "for-sam-alone")
+    };
+    run(&server, "theo", invite(InviteKind::Link, &link('a')))
+        .await
+        .unwrap();
+    run(&server, "theo", bound).await.unwrap();
+    run(&server, "owner", invite(InviteKind::Link, &link('b')))
+        .await
+        .unwrap();
+    sql(
+        &server,
+        "UPDATE members SET owner = false WHERE user_id = 'theo'",
+    )
+    .await;
+    run(&server, "owner", Kick { user: id("theo") })
+        .await
+        .unwrap();
+    let back = run(&server, "theo", redeem(&link('a'))).await;
+    assert_eq!(code(back), Code::Conflict);
+    // Only one person can use the one for an address, and somebody else answers for the last one.
+    let open = "SELECT count(*) FROM invites WHERE revoked_at IS NULL";
+    assert_eq!(count(&server, open).await, 2);
+    assert!(run(&server, "theo", redeem(&link('b'))).await.unwrap());
     server.close().await;
 }

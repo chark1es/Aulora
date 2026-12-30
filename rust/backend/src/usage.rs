@@ -10,6 +10,8 @@
 //! | Sockets | One for each device and each tab: ten devices, or a browser with 30 tabs | 64 |
 //! | Subscriptions | A desktop in a large workspace has up to 180 for activity and some dozens for what is open | 5,000, which is 20 such devices. They cost 170 reads a second |
 //! | Changes | Somebody who writes fast makes 1 a second, and sorting a board or marking everything as read some dozens at once. A program of theirs can make some thousand cards or notes | 1,000 at once, and 30 more each second. Uploads begin more slowly than that: see `throttle` in `attachments/upload.rs` |
+//! | Questions about a change | After a connection was lost, one for each change without an answer | They count as changes, because each writes a receipt too |
+//! | Signals, such as typing | Somebody writes in one place at a time, and says so every few seconds | 20 at once, and 20 more each second. Every reader of the channel gets each of them |
 //!
 //! **Guests** have no account, and anybody can come as many. So all of them share what one
 //! account may use of the database. One of them gets a third of it at most, and one network
@@ -36,8 +38,14 @@ use tokio::{
 const AT_ONCE: usize = 6;
 const SOCKETS: usize = 64;
 const SUBSCRIPTIONS: usize = 5_000;
-const BURST: f64 = 1_000.0;
-const PER_SECOND: f64 = 30.0;
+const CHANGES: Rate = Rate {
+    burst: 1_000.0,
+    per_second: 30.0,
+};
+const SIGNALS: Rate = Rate {
+    burst: 20.0,
+    per_second: 20.0,
+};
 const GUEST_AT_ONCE: usize = 2;
 const NETWORK_AT_ONCE: usize = 3;
 const WATCHES: usize = 3;
@@ -48,23 +56,46 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// So many at once, and so many more each second.
+#[derive(Clone, Copy)]
+struct Rate {
+    burst: f64,
+    per_second: f64,
+}
+
 struct Bucket {
+    rate: Rate,
     left: f64,
     at: Instant,
 }
 
 impl Bucket {
+    fn full(rate: Rate, now: Instant) -> Self {
+        Self {
+            rate,
+            left: rate.burst,
+            at: now,
+        }
+    }
+
     fn refill(&mut self, now: Instant) {
         let gone = now.saturating_duration_since(self.at).as_secs_f64();
-        self.left = (self.left + gone * PER_SECOND).min(BURST);
+        self.left = (self.left + gone * self.rate.per_second).min(self.rate.burst);
         self.at = now;
+    }
+
+    fn is_full(&mut self, now: Instant) -> bool {
+        self.refill(now);
+        self.left >= self.rate.burst
     }
 
     fn take(&mut self, now: Instant) -> Result<()> {
         self.refill(now);
         if self.left < 1.0 {
             // Rounded up, or the next one would come a moment too early.
-            return Err(Error::rate_limited((1000.0 / PER_SECOND).ceil() as u64));
+            return Err(Error::rate_limited(
+                (1000.0 / self.rate.per_second).ceil() as u64
+            ));
         }
         self.left -= 1.0;
         Ok(())
@@ -76,6 +107,7 @@ struct Account {
     sockets: AtomicUsize,
     subscriptions: AtomicUsize,
     changes: Mutex<Bucket>,
+    signals: Mutex<Bucket>,
 }
 
 impl Account {
@@ -84,10 +116,8 @@ impl Account {
             at_once: Arc::new(Semaphore::new(AT_ONCE)),
             sockets: AtomicUsize::new(0),
             subscriptions: AtomicUsize::new(0),
-            changes: Mutex::new(Bucket {
-                left: BURST,
-                at: now,
-            }),
+            changes: Mutex::new(Bucket::full(CHANGES, now)),
+            signals: Mutex::new(Bucket::full(SIGNALS, now)),
         }
     }
 }
@@ -113,9 +143,9 @@ impl Usage {
         // Whoever has nothing open, and could begin with everything again, needs no entry.
         if all.len() >= 1_024 && all.len().is_multiple_of(256) {
             all.retain(|_, account| {
-                let mut changes = lock(&account.changes);
-                changes.refill(now);
-                Arc::strong_count(account) > 1 || changes.left < BURST
+                let rested = |bucket: &Mutex<Bucket>| lock(bucket).is_full(now);
+                let is_idle = Arc::strong_count(account) == 1;
+                !(is_idle && rested(&account.changes) && rested(&account.signals))
             });
         }
         let account = Arc::new(Account::new(now));
@@ -135,6 +165,11 @@ impl Usage {
 
     pub fn change(&self, user: &Id) -> Result<()> {
         lock(&self.of(user).changes).take(Instant::now())
+    }
+
+    /// Something that is passed on and not kept, from any socket of the account.
+    pub fn signal(&self, user: &Id) -> Result<()> {
+        lock(&self.of(user).signals).take(Instant::now())
     }
 
     pub fn socket(&self, user: &Id) -> Result<Place> {
@@ -298,10 +333,7 @@ mod tests {
     #[test]
     fn a_flood_of_changes_is_slowed_down_and_normal_use_is_not() {
         let start = Instant::now();
-        let mut bucket = Bucket {
-            left: BURST,
-            at: start,
-        };
+        let mut bucket = Bucket::full(CHANGES, start);
         // Two each second for an hour.
         for i in 0..7_200 {
             bucket.take(start + Duration::from_millis(500 * i)).unwrap();

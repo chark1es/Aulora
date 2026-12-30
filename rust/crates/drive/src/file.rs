@@ -11,7 +11,11 @@ use aulora_api::{
         Viewed,
     },
 };
-use aulora_client_edit::structure::{is_structure, waits};
+use aulora_client_chat::merge::carry;
+use aulora_client_edit::{
+    look::{text_change, with_steps, without_steps},
+    structure::{is_structure, waits},
+};
 use aulora_client_files::{
     conflict::Compared,
     history::Versions,
@@ -24,6 +28,7 @@ use serde_json::Value;
 
 use crate::{
     Fresh, Now, Rescued, Say, Want,
+    back::Gone,
     hub::{Asked, Hub, NO_CHANCE, is_gone, later},
     keeper::Slot,
     keeps::{CONTENT_SLOT, FILE_SLOT, KeptContent, KeptFile, stream},
@@ -48,6 +53,8 @@ pub(crate) const PERHAPS_LOST: &str = "A file is gone, or you can’t use it any
                                        typed something there.";
 pub(crate) const STILL_READING: &str =
     "What you typed here before is still being read. Try again in a moment.";
+/// Its places are those of somebody else's version, and what was typed before has others.
+const UNDECIDED_HERE: &str = "Decide first what happens with what you typed before.";
 const READ_ONLY: &str = "You can still read this file, but not change it any more.";
 
 /// What somebody typed before a restart, or nothing if they didn't. An error if nobody can say, also
@@ -108,6 +115,8 @@ pub struct Sheet {
     unknown: bool,
     /// Whether it can be changed once that is known.
     may: bool,
+    /// See [`Sheet::is_apart`].
+    apart: bool,
 }
 
 impl Sheet {
@@ -141,6 +150,7 @@ impl Sheet {
             unread: false,
             unknown: false,
             may: false,
+            apart: false,
         }
     }
 
@@ -154,7 +164,7 @@ impl Sheet {
     /// Whether it can be changed now.
     fn show(&mut self) {
         if let Some(shown) = &mut self.shown {
-            shown.edit = self.may && !self.unread;
+            shown.edit = self.may && !self.unread && !self.apart;
         }
     }
 
@@ -290,6 +300,77 @@ impl Sheet {
         self.session.as_ref()?.stop()
     }
 
+    /// The views show how the file is now, and what this person typed stands apart from it, until
+    /// they have decided. Nobody can type into it meanwhile: the places in both aren't the same.
+    pub fn is_apart(&self) -> bool {
+        self.apart
+    }
+
+    fn set_apart(&mut self, apart: bool) {
+        self.apart = apart;
+        self.show();
+    }
+
+    /// All of the text as this person wrote it, for an editor to show and to go on from. Nothing if
+    /// it is the same as [`content`](Self::content), or [apart](Self::is_apart) from what is shown.
+    pub fn own_text(&self) -> Option<&str> {
+        let session = self.session.as_ref().filter(|_| !self.apart)?;
+        let own = session.draft().is_some() || session.stop().is_some();
+        session.whole().filter(|_| own)
+    }
+
+    /// The text of a version, if all of it is here.
+    fn text_of(&self, revision: i64) -> Option<String> {
+        let reading = self.readings.get(&revision)?;
+        match reading.content().filter(|_| reading.next().is_none())? {
+            Content::Text(text) => Some(text.text.concat()),
+            _ => None,
+        }
+    }
+
+    /// Makes the whole text of a draft that came without it, once the version that it was written for
+    /// is here.
+    fn find_whole(&mut self) {
+        let Some(session) = self.session.as_ref().filter(|it| it.whole().is_none()) else {
+            return;
+        };
+        // After others' changes were put into it, the places are of a text that nobody can read.
+        if matches!(session.stop(), Some(Stop::Read { .. })) {
+            return;
+        }
+        let whole = base_of(session)
+            .zip(session.unsaved())
+            .and_then(|(base, edits)| with_steps(&self.text_of(base)?, &edits));
+        if let Some(session) = &mut self.session {
+            session.set_whole(whole);
+        }
+    }
+
+    /// The steps that put this person's text over the version that is shown, and the text after
+    /// them. Nothing if one of the two isn't here, and then nothing may be given up.
+    fn over(&self) -> Option<(Option<Edits>, String)> {
+        let session = self.session.as_ref().filter(|_| self.may)?;
+        let (stop, whole) = (session.stop()?, session.whole()?);
+        let unsaved = session.unsaved()?;
+        if !self.apart {
+            // Nobody else has changed anything, so the same can be tried once more.
+            let same = matches!(stop, Stop::Refused(_)) && self.current == base_of(session);
+            return same.then(|| (Some(unsaved), whole.to_owned()));
+        }
+        let there = self.text_of(self.current?)?;
+        let text = match stop {
+            // The server has put others' changes into it already, and they stay.
+            Stop::Read { .. } => carry(&without_steps(whole, &unsaved)?, whole, &there),
+            _ => whole.to_owned(),
+        };
+        Some((text_change(&there, &text), text))
+    }
+
+    /// Whether [`Drive::put_over`](crate::Drive::put_over) can be offered.
+    pub fn can_put_over(&self) -> bool {
+        self.over().is_some()
+    }
+
     /// All that was typed and isn't known to be saved, in the order of typing. The first step
     /// counts places in the version of [`Sheet::target`].
     pub fn unsaved(&self) -> Option<Edits> {
@@ -338,8 +419,8 @@ pub(crate) struct Sheets {
 pub(crate) struct News {
     /// It is like this now.
     pub learned: Option<File>,
-    /// Nobody here may see it any more.
-    pub lost: bool,
+    /// Nobody here may see it any more, or it is deleted, and why.
+    pub ended: Option<String>,
     /// All of its current content is here.
     pub whole: bool,
 }
@@ -495,6 +576,8 @@ impl Sheets {
                 if session.stop().is_some() && sheet.views == 0 {
                     hub.tell(UNDECIDED);
                 }
+                // The views begin with how the file is.
+                sheet.set_apart(session.stop().is_some());
                 sheet.session = Some(session);
                 sheet.leaves = Some(now.ticks);
             }
@@ -502,6 +585,11 @@ impl Sheets {
         // Without the rest, the server is asked for everything.
         let text = text.unwrap_or_default();
         match &*slot.name {
+            // Access has ended meanwhile. Only its name is still needed, for what was typed.
+            FILE_SLOT if sheet.fresh.is_gone() => {
+                let kept = serde_json::from_str::<KeptFile>(text).ok();
+                sheet.file = sheet.file.take().or(kept.map(|kept| kept.file));
+            }
             FILE_SLOT if sheet.fresh == Fresh::Loading => {
                 if let Ok(kept) = serde_json::from_str::<KeptFile>(text) {
                     sheet.fresh = Fresh::Old(kept.at);
@@ -518,7 +606,7 @@ impl Sheets {
                     sheet.file = Some(opened.file);
                 }
             }
-            CONTENT_SLOT if sheet.current.is_none() => {
+            CONTENT_SLOT if sheet.current.is_none() && !sheet.fresh.is_gone() => {
                 if let Ok(kept) = serde_json::from_str::<KeptContent>(text) {
                     let mut reading = Reading::new(sheet.id.clone(), kept.revision);
                     let whole = Viewed {
@@ -537,6 +625,7 @@ impl Sheets {
             // Now it is known what is missing.
             _ => {}
         }
+        sheet.find_whole();
         let id = sheet.id.clone();
         hub.say(Say::File(id.clone()));
         self.sweep(&id);
@@ -612,7 +701,12 @@ impl Sheets {
         sheet.opening = false;
         let opened = match answer {
             Ok(opened) => opened,
-            Err(why) if is_gone(&why) => return self.gone(hub, id, &refusal(&why)),
+            Err(why) if is_gone(&why) => {
+                return News {
+                    ended: Some(refusal(&why)),
+                    ..News::default()
+                };
+            }
             Err(why) => {
                 sheet.stale = true;
                 sheet.not_before = later(&why, now);
@@ -621,7 +715,10 @@ impl Sheets {
             }
         };
         if opened.file.deleted_at.is_some() {
-            return self.gone(hub, id, DELETED);
+            return News {
+                ended: Some(DELETED.to_owned()),
+                ..News::default()
+            };
         }
         if std::mem::take(&mut sheet.doubt)
             && let Some(session) = &mut sheet.session
@@ -779,6 +876,22 @@ impl Sheets {
         edits: Edits,
         now: Now,
     ) -> Result<(), String> {
+        if self.open.get(id).is_some_and(|sheet| sheet.apart) {
+            return Err(UNDECIDED_HERE.into());
+        }
+        self.edit_own(hub, id, seen, edits, now)
+    }
+
+    /// The same if this person's own text is still on their screen, although the views show how the
+    /// file is now.
+    pub fn edit_own(
+        &mut self,
+        hub: &mut Hub,
+        id: &Id,
+        seen: Option<i64>,
+        edits: Edits,
+        now: Now,
+    ) -> Result<(), String> {
         let sheet = self.open.get_mut(id).ok_or(NOT_HERE)?;
         if sheet.unread {
             let why = if sheet.unknown {
@@ -788,7 +901,7 @@ impl Sheets {
             };
             return Err(why.into());
         }
-        let may = sheet.shown.as_ref().is_some_and(|shown| shown.edit);
+        let may = sheet.shown.is_some() && sheet.may;
         let base = seen
             .map(|seen| sheet.became(seen))
             .or(sheet.current)
@@ -801,6 +914,13 @@ impl Sheets {
         }
         let file = id.clone();
         let target = Target::File { file, base };
+        let old = sheet.session.as_ref();
+        let goes_on = old
+            .filter(|old| old.draft().is_some() || old.stop().is_some() || old.target() == &target);
+        let before = goes_on.and_then(Session::whole).map(str::to_owned);
+        let begins = old.is_none_or(|old| old.draft().is_none() && old.stop().is_none());
+        let before = before.or_else(|| sheet.text_of(base).filter(|_| begins));
+        let whole = before.and_then(|text| with_steps(&text, &edits));
         let session = sheet
             .session
             .get_or_insert_with(|| Session::new(target.clone()));
@@ -810,6 +930,10 @@ impl Sheets {
         }
         if !session.push(edits) {
             return Err(CANT_EDIT.into());
+        }
+        session.set_whole(whole);
+        if session.stop().is_none() {
+            sheet.set_apart(false);
         }
         sheet.write_down(hub);
         let at = now.ticks + TYPING_MS;
@@ -862,6 +986,9 @@ impl Sheets {
                 let text = sheet.shown.as_ref().map(|shown| shown.viewer);
                 let whole = sheet.has_content() && !matches!(text, Some(Viewer::Text(_)));
                 let rests = sheet.unsaved().is_none() && sheet.views > 0;
+                if sheet.unsaved().is_none() {
+                    sheet.set_apart(false);
+                }
                 if let Some(revision) = sheet.current.filter(|_| whole && rests) {
                     sheet.read(hub, revision);
                 }
@@ -873,9 +1000,16 @@ impl Sheets {
             (Effect::SignIn, _) => {}
             // Nothing goes before that is certain. The answer to `Open` says it.
             (Effect::Stopped, Some(Stop::Gone)) => (sheet.doubt, sheet.stale) = (true, true),
-            (Effect::Stopped, Some(Stop::Read { .. } | Stop::Conflict(_))) => {
+            (Effect::Stopped, Some(Stop::Read { .. })) => {
                 // What is on screen isn't what the server has any more.
                 sheet.saved();
+                sheet.stale = true;
+            }
+            (Effect::Stopped, Some(Stop::Moved { head, .. })) => {
+                // It can be here already, and then nothing else says so to the views.
+                if head.is_some() && sheet.current == head && base_of_sheet(sheet) != head {
+                    sheet.set_apart(true);
+                }
                 sheet.stale = true;
             }
             (Effect::Stopped, _) => sheet.stale = true,
@@ -899,11 +1033,42 @@ impl Sheets {
             return;
         };
         let file = id.clone();
-        session.resume(Target::File { file, base }, unsaved);
+        session.resume(Target::File { file, base }, unsaved.clone());
+        let gives_up = unsaved.is_none();
+        let whole = unsaved.and_then(|edits| with_steps(&sheet.text_of(base)?, &edits));
+        sheet.goes_on(whole);
+        if gives_up && sheet.has_content() {
+            // Whoever typed had the newest text on screen, and nobody has read it since.
+            sheet.read(hub, base);
+        }
         sheet.leaves = Some(now.ticks);
         sheet.write_down(hub);
         hub.say(Say::File(id.clone()));
         self.pump(hub, now);
+    }
+
+    /// Puts all of this person's text over the version that is shown now. False if that isn't
+    /// possible, and then nothing has changed.
+    pub fn put_over(&mut self, hub: &mut Hub, id: &Id, now: Now) -> bool {
+        let Some(sheet) = self.open.get_mut(id) else {
+            return false;
+        };
+        let (Some((edits, text)), Some(base)) = (sheet.over(), sheet.current) else {
+            return false;
+        };
+        let Some(session) = &mut sheet.session else {
+            return false;
+        };
+        let file = id.clone();
+        // It is that way already if there are no steps.
+        let whole = edits.is_some().then_some(text);
+        session.resume(Target::File { file, base }, edits);
+        sheet.goes_on(whole);
+        sheet.leaves = Some(now.ticks);
+        sheet.write_down(hub);
+        hub.say(Say::File(id.clone()));
+        self.pump(hub, now);
+        true
     }
 
     /// Saves what doesn't fit any more over the version that it was made for. Both versions then
@@ -916,7 +1081,15 @@ impl Sheets {
         });
         let done = session.is_some_and(Session::beside);
         if done {
-            if let Some(sheet) = self.open.get(id) {
+            if let Some(sheet) = self.open.get_mut(id) {
+                // An editor shows their own text again. What they add belongs into that version.
+                if sheet
+                    .session
+                    .as_ref()
+                    .is_some_and(|it| it.whole().is_some())
+                {
+                    sheet.set_apart(false);
+                }
                 sheet.write_down(hub);
             }
             hub.say(Say::File(id.clone()));
@@ -927,11 +1100,22 @@ impl Sheets {
 
     // When things end.
 
+    /// Nobody may see it any more, and the device hasn't said yet what was typed there. It
+    /// disappears at once, and [`gone`](Self::gone) does the rest after that.
+    pub fn hide(&mut self, hub: &mut Hub, id: &Id, why: &str) {
+        if let Some(sheet) = self.open.get_mut(id) {
+            (sheet.fresh, sheet.stale) = (Fresh::Gone(why.to_owned()), false);
+            (sheet.shown, sheet.current, sheet.versions) = (None, None, None);
+            sheet.readings.clear();
+            hub.say(Say::File(id.clone()));
+        }
+    }
+
     /// Access has ended, or it is deleted. Nothing of it stays, except for the words that
-    /// nobody received.
-    pub fn gone(&mut self, hub: &mut Hub, id: &Id, why: &str) -> News {
+    /// nobody received. Only once it isn't [loading](Self::is_loading) any more.
+    pub fn gone(&mut self, hub: &mut Hub, id: &Id, why: &str) {
         let Some(sheet) = self.open.get_mut(id) else {
-            return News::default();
+            return;
         };
         if let Some(edits) = sheet.unsaved() {
             let text = typed(&edits);
@@ -956,10 +1140,17 @@ impl Sheets {
         hub.purge(vec![stream(id)]);
         hub.say(Say::File(id.clone()));
         self.sweep(id);
-        News {
-            lost: true,
-            ..News::default()
-        }
+    }
+
+    /// Those that are gone, and that a view still shows.
+    pub fn missed(&self) -> impl Iterator<Item = Gone> {
+        // What was typed there comes first, and is offered when it is gone for good.
+        let missed = |sheet: &&Sheet| {
+            let is_done = sheet.loading == 0 && !sheet.unread;
+            sheet.views > 0 && sheet.fresh.is_gone() && is_done
+        };
+        let all = self.open.values().filter(missed);
+        all.map(|sheet| Gone::File(sheet.id.clone()))
     }
 
     /// A file came back, such as after somebody undid that it was deleted.
@@ -970,6 +1161,7 @@ impl Sheets {
             (sheet.fresh, sheet.stale) = (Fresh::Loading, true);
             hub.want(Want::Leave(stream(id)));
             hub.want(Want::Follow(stream(id)));
+            hub.say(Say::File(id.clone()));
             self.pump(hub, now);
         }
     }
@@ -1051,7 +1243,19 @@ fn base_of(session: &Session) -> Option<i64> {
     }
 }
 
+fn base_of_sheet(sheet: &Sheet) -> Option<i64> {
+    base_of(sheet.session.as_ref()?)
+}
+
 impl Sheet {
+    /// Somebody has decided. An editor shows this text now, or else the version that is there.
+    fn goes_on(&mut self, whole: Option<String>) {
+        if let Some(session) = &mut self.session {
+            session.set_whole(whole);
+        }
+        self.set_apart(false);
+    }
+
     /// The version that this one has become by what was saved here alone. A screen that shows
     /// the old one with those changes in it shows the new one.
     pub(crate) fn became(&self, seen: i64) -> i64 {
@@ -1082,6 +1286,9 @@ impl Sheet {
         } else {
             // The view loads the bytes, or the pages of a PDF, itself.
             self.current = Some(revision);
+            if self.stop().is_some() {
+                self.set_apart(true);
+            }
         }
     }
 
@@ -1111,6 +1318,7 @@ impl Sheet {
         }
         let first = self.current.is_none_or(|current| current == revision);
         self.current = Some(revision);
+        self.find_whole();
         // Older ones that nobody compares go. The history asks for them again.
         let conflicts = &self.conflicts;
         let wanted = |own: i64| {
@@ -1129,8 +1337,12 @@ impl Sheet {
                 base: revision,
             };
             session.resume(target, None);
+            self.set_apart(false);
         }
         if !first {
+            if self.stop().is_some() {
+                self.set_apart(true);
+            }
             hub.say(Say::Reread(self.id.clone()));
         }
         true

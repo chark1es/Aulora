@@ -4,8 +4,8 @@ use crate::{approve::Approve, code, grants, logs, may, overview, variables};
 use aulora_api::{
     Id,
     bots::{
-        Bot, Bots, DeleteBot, GetSource, RestartBot, Revision, Revisions, RevokeToken, Runner,
-        SetToken, Source, SwitchBot, Undeploy, UpdateBot,
+        Bot, Bots, DeleteBot, GetSource, Lost, RestartBot, Revision, Revisions, RevokeToken,
+        Runner, SetToken, Source, SwitchBot, Undeploy, UpdateBot,
     },
 };
 use aulora_client_settings::{May, Why, secret, words};
@@ -155,9 +155,16 @@ impl Page {
                     </ul>
                 }
             });
+            let stopped = bot.lost.contains(&Lost::Code) && self.can();
+            let leave = stopped.then(|| {
+                button("Leave it so", bot.name.clone(), move || {
+                    self.all.run(Undeploy { bot: self.id() });
+                })
+            });
             Some(view! {
                 <p role="status">{overview::state(&bot)}</p>
                 {deployed}
+                {leave}
             })
         };
         let all = move || {
@@ -222,7 +229,16 @@ impl Page {
                     );
                 })
             });
-            let buttons = view! { {renew} {revoke} };
+            let lost = self.bot.with(|bot| {
+                let bot = bot.as_ref();
+                bot.is_some_and(|bot| bot.lost.contains(&Lost::Token))
+            });
+            let none = (lost && self.can()).then(|| {
+                button("It needs none", "a token for this bot", move || {
+                    self.all.run(RevokeToken { bot: self.id() });
+                })
+            });
+            let buttons = view! { {renew} {revoke} {none} };
             row(
                 "For a program that runs elsewhere",
                 detail,

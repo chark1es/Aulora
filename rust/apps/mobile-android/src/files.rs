@@ -41,6 +41,7 @@ use jni::{
 use crate::{
     android::*,
     callbacks::pictures::{code, measured},
+    model::picks::Picks,
     net::{NEWS, waker, with_env},
 };
 
@@ -155,7 +156,7 @@ pub struct Files {
     /// Without a folder nothing is added or saved.
     helper: Option<Helper>,
     /// What other apps say about the files that are being copied, by account and file.
-    picks: RefCell<HashMap<(u64, u64), About>>,
+    picks: RefCell<Picks<About>>,
     /// By account and load.
     saves: RefCell<HashMap<(u64, u64), Saving>>,
     /// The longest side that each picture needs, by the same.
@@ -215,7 +216,9 @@ impl Files {
     pub fn events(&self) -> Vec<Done> {
         // These first: what another app says about a file is sent before its copy is.
         let helped: Vec<Helped> = self.helper.iter().flat_map(Helper::events).collect();
-        self.picks.borrow_mut().extend(self.abouts.try_iter());
+        for (key, about) in self.abouts.try_iter() {
+            self.picks.borrow_mut().says(key, about);
+        }
         let mut all: Vec<Done> = self.done.try_iter().collect();
         let helped = helped.into_iter();
         all.extend(helped.filter_map(|done| self.translate(done)));
@@ -234,7 +237,7 @@ impl Files {
                 file,
                 copy,
             } => {
-                let about = self.picks.borrow_mut().remove(&(account, file));
+                let about = self.picks.borrow_mut().ends((account, file));
                 let about = about.unwrap_or_default();
                 match copy {
                     Ok(kept) => {
@@ -355,6 +358,7 @@ impl Files {
         // They can sign out before the other app is done.
         let whose = helper.whose(key.1, chosen.owner.clone());
         let (most, random) = (chosen.most, chosen.random);
+        self.picks.borrow_mut().begins(key);
         helper.take_for(
             key,
             whose,

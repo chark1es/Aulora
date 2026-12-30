@@ -250,6 +250,28 @@ test("an owner registers a GitHub App", async ({ page, server }) => {
   await expect(own).toContainText("GitHub: Not set up");
 });
 
+test("the settings of a GitHub App are a link only if a browser can open them", async ({
+  page,
+  server,
+}) => {
+  await opens(server, true);
+  await server("answer", { name: "connections.list", output: [connection("github", "notConnected")] });
+  const link = section(page, "For owners: this server").getByRole("link", { name: /Open its settings/ });
+  // Foreign letters are as good as others, and the address stays as somebody wrote it.
+  for (const [manageUrl, count] of [
+    ["https://bücher.example/apps/x", 1],
+    ["javascript:alert(1)", 0],
+    ["https://example.com:99999/apps/x", 0],
+  ]) {
+    const output = [setup("ready", { source: "registered", manageUrl })];
+    await server("answer", { name: "connections.setup", output });
+    await start(page, "/settings/connections");
+    await expect(section(page, "For owners: this server")).toContainText("GitHub: Ready");
+    await expect(link).toHaveCount(count);
+    if (count) await expect(link).toHaveAttribute("href", manageUrl);
+  }
+});
+
 test("a list that can't be read says so and can be asked for again", async ({ page, server }) => {
   await opens(server, false);
   const failure = { code: "unavailable", message: "The server is busy." };

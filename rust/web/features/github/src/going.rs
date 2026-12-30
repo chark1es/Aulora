@@ -21,6 +21,9 @@ pub struct Going {
     pub repository: String,
     pub kind: Kind,
     pub number: u64,
+    /// The ID of the GitHub account that it was written with.
+    #[serde(default)]
+    pub account: String,
     pub body: String,
     /// Why, once GitHub has refused it, or nobody knows any more.
     pub refused: Option<String>,
@@ -33,8 +36,9 @@ impl Going {
 }
 
 /// Changes what is kept. Another tab can have changed it meanwhile, so it is read again each
-/// time.
-pub fn change(shell: Shell, all: RwSignal<Vec<Going>>, change: &dyn Fn(&mut Vec<Going>)) {
+/// time. False if the store doesn't take it, such as if it is too much. It can still be on its way to
+/// the disk: see [`settled`](aulora_web_shell::settled).
+pub fn change(shell: Shell, all: RwSignal<Vec<Going>>, change: &dyn Fn(&mut Vec<Going>)) -> bool {
     let user = shell.user().get_untracked();
     let stream = format!("user:{}", user.as_ref().map(Id::as_str).unwrap_or_default());
     let local = shell.local();
@@ -47,6 +51,8 @@ pub fn change(shell: Shell, all: RwSignal<Vec<Going>>, change: &dyn Fn(&mut Vec<
         None => all.get_untracked(),
     };
     change(&mut now);
+    // Without a store, nobody has more than this page.
+    let mut is_kept = local.is_none() || kept.is_some();
     if let Some((local, kept)) = local.zip(kept) {
         let text = if now.is_empty() {
             String::new()
@@ -55,7 +61,10 @@ pub fn change(shell: Shell, all: RwSignal<Vec<Going>>, change: &dyn Fn(&mut Vec<
         };
         if text != kept.text {
             let _ = local.with(|store| store.save_draft(&stream, SLOT, kept.revision, &text));
+            let now = local.with(|store| store.draft(&stream, SLOT));
+            is_kept = now.is_ok_and(|now| now.text == text);
         }
     }
     all.set(now);
+    is_kept
 }

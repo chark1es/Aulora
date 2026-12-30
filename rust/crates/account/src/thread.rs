@@ -20,6 +20,7 @@ use std::{
     time::Duration,
 };
 
+use aulora_api::Id;
 use aulora_api_client::{Gate, Origin, check};
 use rustls::crypto::CryptoProvider;
 use tokio::{
@@ -50,6 +51,9 @@ pub trait Vault {
     /// False if these sign-ins last only until the app ends. Never writes anything in the
     /// clear.
     fn write(&mut self, saved: &Saved) -> bool;
+    /// Whether the sign-in with this session is still there, as far as this knows. A write that
+    /// failed can have left all of them, or none.
+    fn has(&self, session: &Id) -> bool;
     /// Where it stands who has left. It has to be the folder of [`Net::noting`].
     fn left(&self) -> Option<&Left> {
         None
@@ -144,7 +148,7 @@ impl Net {
     /// Everything but [`Do::Browse`], which the main thread does itself.
     pub fn order(&self, order: Do) {
         if let Some(left) = &self.left {
-            left.note(&order);
+            left.note_order(&order);
         }
         // The thread lives as long as this.
         let _ = self.orders.send(order);
@@ -282,8 +286,8 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
                 saved,
                 gone,
             } => {
-                let kept = left::keep(&mut self.vault, &saved, &gone);
-                desk.tell(Event::Saved { ticket, kept });
+                let (kept, gone) = left::keep(&mut self.vault, &saved, &gone);
+                desk.tell(Event::Saved { ticket, kept, gone });
             }
             Do::Check { ticket, origin } => {
                 let server = self.server(&origin);
@@ -509,6 +513,10 @@ mod tests {
         fn write(&mut self, _: &Saved) -> bool {
             false
         }
+
+        fn has(&self, _: &Id) -> bool {
+            false
+        }
     }
 
     fn start(wake: impl Fn() -> bool + Send + 'static) -> Net {
@@ -566,7 +574,9 @@ mod tests {
         assert_eq!(events.len(), 7);
         assert!(matches!(events[0], Event::Recalled(Ok(_))));
         for (event, ticket) in events[1..6].iter().zip(1..) {
-            assert!(matches!(event, Event::Saved { ticket: own, kept: false } if *own == ticket));
+            assert!(
+                matches!(event, Event::Saved { ticket: own, kept: false, .. } if *own == ticket)
+            );
         }
         assert!(matches!(events[6], Event::Woke(Timer::Live(1))));
         // It has looked, so the next one wakes it again.

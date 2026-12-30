@@ -1,6 +1,6 @@
 // What happens at the edge of what a browser gives: without storage, with a full disk, after
 // weeks without the server, with an older client in an open page, and after many pages.
-import { composer, expect, heading, measure, row, stage, test, view, write } from "./people.mjs";
+import { choose, composer, expect, heading, measure, row, stage, test, view, write } from "./people.mjs";
 
 test("a page that loses its server while it starts says so, and goes on by itself", async ({ owner }) => {
   // The server says which version it is, and then no connection comes about.
@@ -122,6 +122,34 @@ test("a draft outlasts weeks without the server", async ({ owner, newChannel }) 
   await expect(page.getByText(/^Reconnecting/)).toHaveCount(0, { timeout: 60_000 });
   await go(one);
   await expect(composer(page)).toHaveValue("Written before the journey\n\nAnd after it", { timeout: 30_000 });
+});
+
+test("a reply outlasts weeks without the server, also when its thread is closed", async ({
+  owner,
+  newChannel,
+}) => {
+  const id = await newChannel("closed");
+  const { id: thread } = await owner.say(id, "Which map do we print?");
+  await owner.context.addInitScript(() => {
+    const now = Date.now;
+    window.shift = 0;
+    Date.now = () => now() + window.shift;
+  });
+  const page = await owner.open(`/chat/${id}/thread/${thread}`);
+  const panel = view(page).getByRole("region", { name: "Thread" });
+  const reply = panel.getByRole("textbox", { name: /^Reply in the thread/ });
+  await expect(reply).toBeVisible();
+  await stage(owner.context, "outage", { on: true });
+  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+  // Nothing can be stored after two weeks, until the server says yes again.
+  await page.evaluate(() => (window.shift = 15 * 24 * 60 * 60 * 1000));
+  await reply.fill("Written far away");
+  await panel.getByRole("button", { name: "Close thread" }).click();
+  await expect(panel).toHaveCount(0);
+  await stage(owner.context, "outage", { on: false });
+  await expect(page.getByText(/^Reconnecting/)).toHaveCount(0, { timeout: 60_000 });
+  await choose(page, "Which map", "Open thread");
+  await expect(reply).toHaveValue("Written far away");
 });
 
 test("many pages one after the other leave nothing behind", async ({ owner, newChannel, browserName }) => {

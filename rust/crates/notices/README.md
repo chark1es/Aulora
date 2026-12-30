@@ -91,6 +91,8 @@ In that process nobody knows the channels, so the title has only the person's na
   it has the person's name too.
 - **Nothing is announced** that is in front of someone, that they have read, that is older than ten minutes, or
   that the account can't see at the moment of showing it. That is looked at again after each answer.
+- **A mention is found behind many other messages,** in a channel and in a thread, as long as it is among the newest
+  few hundred there.
 - **What was shown goes** as soon as it is read elsewhere, deleted, over, or not for this person any more.
 - **A choice counts at once,** says that it is being saved, and goes back if the server refuses it. A change from
   another device at the same time isn't lost.

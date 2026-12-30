@@ -9,6 +9,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
     Act, Change, Now, Order, Out, Question, Rescued, Say, Want,
+    back::Gone,
     drive::SLOT,
     keeper::{Job, Slot, Work},
     ledger::Ledger,
@@ -33,6 +34,8 @@ pub(crate) enum Asked {
         round: u64,
     },
     Open(Id),
+    /// Whether something that is gone can be read again.
+    Back(Gone),
     Conflicts(Id),
     History(Id),
     View {

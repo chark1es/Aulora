@@ -17,8 +17,8 @@ use std::rc::Rc;
 use aulora_api::Id;
 use aulora_client_notes::Which;
 use aulora_feature::account;
-pub use aulora_notebook::has_unsaved;
 pub(crate) use aulora_notebook::words::named;
+pub use aulora_notebook::{OWN_SLOTS, has_unsaved};
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register as add};
 use aulora_workspace::{Restore, Route};
 use gpui::{App, SharedString};
@@ -130,7 +130,15 @@ impl Feature for Notes {
     /// a tab says it by itself.
     fn busy(&self, server: &str, cx: &App) -> Option<SharedString> {
         let model = Model::known(&account(server, cx)?, cx)?;
-        let mut unsaved = model.read(cx).book()?.unsaved();
+        let book = model.read(cx).book()?;
+        if book.has_undeleted() {
+            return Some(
+                "This computer can’t delete the change to a note that you took back. After the \
+                 next start it is saved."
+                    .into(),
+            );
+        }
+        let mut unsaved = book.unsaved();
         let is_lost = unsaved.any(|(_, page)| page.is_refused_here() && !page.is_shown());
         is_lost.then(|| "This computer couldn’t keep a note, and it isn’t saved yet.".into())
     }

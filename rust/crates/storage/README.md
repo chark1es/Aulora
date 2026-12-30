@@ -147,6 +147,8 @@ restart that keeps order and count. Operations are opaque bytes with a stream,
 so later commands can use it too.
 
 - `succeed` ends one operation and puts another in its place, in one step.
+- `settle` ends one and writes a text into a draft slot, in one step. It is for work that the server
+  has taken and somebody else can still refuse.
 - An error from `enqueue` means nothing was saved.
 - `Uncertain` means the commit started and its result is unknown. Nothing is
   sent until `confirm_save` succeeds.
@@ -167,14 +169,25 @@ draft in the same transaction that saves the operation, unless another view
 changed it. A window stores its layout and tab descriptors. Descriptors accept
 IDs only, not URLs, paths or text with spaces. Check access before opening one.
 
-`Store::refused` names the drafts whose last save failed, for example on a full disk.
-Only the memory has those words, so an app asks before it ends with them.
+`set_aside` moves words that the outbox has no room for from their draft to another slot, in one step.
+`forget_draft` removes a slot with its revision. Use it only for names that are never used again.
+
+`Store::risks` lists what is lost if the app ends now: drafts whose last save failed,
+for example on a full disk, and everything of a store that is only in memory. Each
+entry stands for one text in one place. So whoever agrees to lose it agrees to
+exactly that, and an app compares the list once more right before it ends.
 
 A draft can have 1 MiB. Messages need far less, but the unsaved changes of an
 open document are a draft too: with no connection, a day's work on a long
 spreadsheet or text has to survive a crash. 256 KiB, the first limit, would cut
 that off. A larger one would cost too much, because each save writes the whole
 draft and a browser keeps all of them in memory.
+
+`save_long_draft` and `long_draft` are for what can still outgrow that, such as
+everything that a phone knows of a workspace with thousands of channels. They
+split the text into parts of 1 MiB, up to 64 of them, and save all that changed
+in one transaction. So the text from before stays whole until the new one is.
+Only one view may write to such a slot, because it has no revision.
 
 An operation in the outbox stays at 256 KiB, because the server takes no larger
 request, neither on the socket nor over HTTP. Changes to a document that need

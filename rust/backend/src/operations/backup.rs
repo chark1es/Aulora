@@ -189,6 +189,20 @@ fn memory_limit() -> Option<u64> {
     aulora_operator::limits::Usage::here().and_then(|usage| usage.limit())
 }
 
+/// What an earlier run has of this file, if that is what the storage has now. A key is never
+/// written twice, so the length is enough, unless the copy isn't the file that the database
+/// knows. Then somebody may have repaired it since, and only its bytes tell.
+fn copied_before<'a>(
+    earlier: Option<&'a Manifest>,
+    wanted: &BTreeMap<String, Reference>,
+    key: &str,
+    size: u64,
+) -> Option<&'a Object> {
+    let object = earlier?.objects.get(key)?;
+    let is_right = |reference: &Reference| reference.matches(&object.sha256, object.bytes);
+    (object.bytes == size && wanted.get(key).is_none_or(is_right)).then_some(object)
+}
+
 struct Done {
     name: String,
     bytes: i64,
@@ -633,18 +647,12 @@ impl Runner {
         }
         let old = old?;
         let lost = manifest.lost();
-        let sizes: BTreeMap<&str, u64> = manifest
-            .objects
-            .values()
-            .map(|object| (object.sha256.as_str(), object.bytes))
-            .collect();
         let (kept, free) = self.archive.space()?;
         let runs = self.archive.names()?.len();
         let missing = (2 * self.settings.keep - 1).saturating_sub(runs);
-        let bytes = manifest.dump.bytes + sizes.values().sum::<u64>();
         Ok(Done {
             name,
-            bytes: bytes.try_into().unwrap_or(i64::MAX),
+            bytes: manifest.bytes().try_into().unwrap_or(i64::MAX),
             kept,
             free,
             growing: missing as u64 * manifest.dump.bytes,
@@ -758,12 +766,8 @@ impl Runner {
         manifest: &mut Manifest,
         wanted: &BTreeMap<String, Reference>,
     ) -> anyhow::Result<Vec<String>> {
-        // A key is never written twice, so a file that an earlier run copied
-        // needs no second download. If the copy went bad since, it does.
-        let copy_of = |key: &str, size: u64| {
-            let object = earlier.and_then(|earlier| earlier.objects.get(key));
-            object.filter(|object| object.bytes == size)
-        };
+        // If the copy went bad since, it needs a second download all the same.
+        let copy_of = |key: &str, size: u64| copied_before(earlier, wanted, key, size);
         let mut there = store.list("").await?;
         there.retain(|(key, _)| !key.starts_with(PROBES));
         enough_memory(there.len(), memory_limit())?;
@@ -1037,6 +1041,64 @@ mod tests {
             (PER_FILE / 2..=PER_FILE).contains(&each),
             "{each} bytes each"
         );
+    }
+
+    #[test]
+    fn a_copy_of_a_damaged_file_is_never_used_again() {
+        let sha = |text: &str| text.repeat(32);
+        let object = |sha256: String| Object {
+            sha256,
+            bytes: 4,
+            referenced: true,
+        };
+        let earlier = Manifest {
+            format: FORMAT,
+            name: "20261227T030000Z".into(),
+            created_at: 0,
+            server_version: String::new(),
+            origin: String::new(),
+            workspace: None,
+            migration: 0,
+            dump: archive::File {
+                sha256: sha("00"),
+                bytes: 0,
+            },
+            vault: None,
+            without_vault: false,
+            objects: ["good", "damaged", "given up", "unknown", "without a digest"]
+                .map(|key| (key.to_owned(), object(sha("aa"))))
+                .into(),
+            missing: vec![],
+            altered: vec!["damaged".into()],
+            keys: vec![],
+        };
+        let reference = |sha256: Option<String>, given_up: bool| Reference {
+            sha256,
+            bytes: Some(4),
+            given_up,
+        };
+        let wanted: BTreeMap<String, Reference> = [
+            ("good", reference(Some(sha("aa")), false)),
+            ("damaged", reference(Some(sha("bb")), false)),
+            ("given up", reference(Some(sha("bb")), true)),
+            ("without a digest", reference(None, false)),
+        ]
+        .map(|(key, reference)| (key.to_owned(), reference))
+        .into();
+        let is_used = |key: &str, size| copied_before(Some(&earlier), &wanted, key, size).is_some();
+        // The storage has the same length again, and only its bytes say whether it was repaired.
+        for (key, used) in [
+            ("good", true),
+            ("damaged", false),
+            ("given up", false),
+            ("unknown", true),
+            ("without a digest", true),
+            ("new", false),
+        ] {
+            assert_eq!(is_used(key, 4), used, "{key}");
+        }
+        assert!(!is_used("good", 5));
+        assert!(copied_before(None, &wanted, "good", 4).is_none());
     }
 
     #[test]

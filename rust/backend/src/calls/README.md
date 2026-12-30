@@ -34,9 +34,14 @@ Who speaks and how good a connection is they learn from LiveKit, as in 1.x.
 | A token works | for 10 minutes. LiveKit accepts it for one minute longer |
 | An ended call is forgotten | after 5 minutes |
 
-**One share at a time.** The newest one wins. A client may never see itself as the `sharer`, because the stream
-leaves out states in between. So each participant has `shares`, which counts how often their seat has begun
-to share: once it has counted a client's own share, any other `sharer` means that somebody took over.
+**Who can hear somebody,** and by which condition, is in one table for all clients in the README of
+[`client-calls`](../../../crates/client-calls/README.md#who-can-hear-you).
+
+**One share at a time.** The newest one wins. `calls.share` begins or ends a share by a name that the client makes
+up, and nothing else says anything about it. So a share can be said again until there is an answer, and muting never
+takes the screen back. The answer says whether it runs. A client may never see itself as the `sharer`, because the
+stream leaves out states in between. So its own row keeps the name of its newest share, in `share`: if that is
+the one that it sends and somebody else is the `sharer`, or nobody, that share is over.
 
 **Codecs.** Each client says what it can show when it enters, in `decodes`. Every [`Call`](../../../crates/api/src/calls.rs)
 has the `codecs` that all of them share, and it changes as people come and go. VP8 is always in it, also for a

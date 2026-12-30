@@ -1,13 +1,13 @@
 //! One open card: its stream, and what someone changes on it.
-use crate::model::Open;
+use crate::{may_see, model::Open};
 use aulora_api::{
     Code, Id,
     board::{Activity, Card, CardSnapshot, CardSummary, CommentChange, Comments, GetCard},
     read,
 };
 use aulora_client_board::{Change, Detail, Next, Rights};
-use aulora_web_client::{StreamUpdate, Subscription};
-use aulora_web_shell::Draft;
+use aulora_web_client::StreamUpdate;
+use aulora_web_shell::{Draft, follow_stream};
 use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
 
@@ -36,7 +36,6 @@ pub struct Whole {
     pub gone: RwSignal<bool>,
     /// Over once the last change has its answer.
     last: StoredValue<Option<oneshot::Receiver<()>>, LocalStorage>,
-    subscription: StoredValue<Option<Subscription>, LocalStorage>,
 }
 
 /// Also where the drafts of its cards are kept. They go when access to the board ends.
@@ -55,13 +54,9 @@ impl Whole {
             card: Memo::new(move |_| detail.with(|detail| detail.as_ref().map(Detail::card))),
             gone: RwSignal::new(false),
             last: StoredValue::new_local(None),
-            subscription: StoredValue::new_local(None),
         };
-        let live = open.shell.live();
-        let subscription = live.subscribe(&stream, move |update| whole.hear(update));
-        whole.subscription.set_value(Some(subscription));
-        on_cleanup(move || {
-            whole.subscription.try_set_value(None);
+        follow_stream(open.shell, stream, may_see, move |update| {
+            whole.hear(update);
         });
         whole
     }
@@ -80,6 +75,9 @@ impl Whole {
                     Some(detail) => detail.replace(found),
                     None => *detail = Some(Detail::new(found)),
                 });
+                if self.gone.get_untracked() {
+                    self.gone.set(false);
+                }
             }
             StreamUpdate::Event {
                 kind,

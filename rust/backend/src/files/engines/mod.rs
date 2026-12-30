@@ -8,7 +8,7 @@ mod process;
 mod view;
 mod worker;
 
-pub(super) use fit::{Part, align, certain, follow, nearly, says};
+pub(super) use fit::{Part, align, certain, follow, in_place, nearly, says};
 pub use guard::WorkerHealth;
 pub(super) use places::{Place, Places, half};
 pub(super) use view::split;
@@ -76,6 +76,8 @@ enum Ask {
         edits: Edits,
         by: String,
         at: i64,
+        /// The second file is the other version of a conflict, and not a newer one.
+        mixes: bool,
     },
 }
 
@@ -207,10 +209,11 @@ impl Editor for Engines {
                 edits: change.edits.clone(),
                 by: change.by.name.clone(),
                 at: change.by.at,
+                mixes: change.other.is_some(),
             },
         };
         let mut files = vec![change.base.as_slice()];
-        files.extend(change.head.as_deref());
+        files.extend(change.other.as_deref().or(change.head.as_deref()));
         let (mut found, stale_charts) = self.ask(&task, &files)?;
         let bytes = found.pop();
         let bytes = bytes.ok_or(Refusal::No("the editor gave nothing back".into()))?;

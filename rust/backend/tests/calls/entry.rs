@@ -2,7 +2,8 @@
 use crate::{
     support::call,
     world::{
-        MINUTE, Person, SECOND, World, code, enter, id, joined, media, settings, users, voice,
+        MINUTE, Person, SECOND, World, code, enter, id, joined, media, settings, share, users,
+        voice,
     },
 };
 use aulora_api::{Code, Config, calls::*};
@@ -254,12 +255,13 @@ async fn one_device_moves_and_another_has_to_ask() {
     let gone = world.grant(&laptop, &first, old).await.unwrap();
     assert_eq!(gone, Granted::Gone);
 
-    let share = SetMedia {
-        sharing: Some(true),
+    let quiet = SetMedia {
         muted: Some(true),
         ..media(&second, generation)
     };
-    world.run(&laptop, &share).await.unwrap();
+    world.run(&laptop, &quiet).await.unwrap();
+    let begin = share(&second, generation, "one");
+    world.run(&laptop, &begin).await.unwrap();
     let ask = world.run(&phone, &voice(&phone, "voice")).await.unwrap();
     let elsewhere = Entry::Elsewhere {
         call: second.clone(),
@@ -508,38 +510,56 @@ async fn one_person_shares_at_a_time() {
     let (mira, theo) = (world.person("mira").await, world.person("theo").await);
     let (call, first) = world.start(&mira, "voice").await;
     let (_, second) = world.join(&theo, &call.id).await;
-    let share = |generation| SetMedia {
-        sharing: Some(true),
-        ..media(&call.id, generation)
+    let begin = |generation, name| share(&call.id, generation, name);
+    let end = |generation, name| ShareScreen {
+        on: false,
+        ..share(&call.id, generation, name)
     };
-    world.run(&mira, &share(first)).await.unwrap();
+    let one = world.run(&mira, &begin(first, "one")).await.unwrap();
+    assert_eq!(one, ShareState::Shares);
     assert_eq!(world.see(&theo, &call.id).await.sharer, Some(id("mira")));
-    world.run(&theo, &share(second)).await.unwrap();
+    let two = world.run(&theo, &begin(second, "two")).await.unwrap();
+    assert_eq!(two, ShareState::Shares);
     let seen = world.see(&mira, &call.id).await;
     assert_eq!(seen.sharer, Some(id("theo")));
     let sharing: Vec<_> = seen.participants.iter().map(|p| p.media.sharing).collect();
     assert_eq!(sharing, [false, true]);
-    // Repeating it changes nothing and is announced to nobody.
-    world.run(&theo, &share(second)).await.unwrap();
-    assert_eq!(world.see(&mira, &call.id).await.version, seen.version);
-    // Whoever was replaced can tell, even if this is the first that they hear.
-    let shares: Vec<_> = seen.participants.iter().map(|p| p.shares).collect();
-    assert_eq!(shares, [1, 1]);
-    // The other one stopping late doesn't end this share.
-    let stop = |generation| SetMedia {
-        sharing: Some(false),
-        ..media(&call.id, generation)
+    // Mira can tell that she was replaced, even if this is the first that she hears.
+    assert_eq!(seen.participants[0].share, Some(id("one")));
+    // Nothing that she says about anything else takes the screen back, and neither does the
+    // same share, whose answer can have been lost.
+    let quiet = SetMedia {
+        muted: Some(true),
+        ..media(&call.id, first)
     };
-    world.run(&mira, &stop(first)).await.unwrap();
+    world.run(&mira, &quiet).await.unwrap();
+    let again = world.run(&mira, &begin(first, "one")).await.unwrap();
+    assert_eq!(again, ShareState::Over);
+    let late = world.run(&mira, &end(first, "one")).await.unwrap();
+    assert_eq!(late, ShareState::Over);
+    let seen = world.see(&mira, &call.id).await;
+    assert_eq!(seen.sharer, Some(id("theo")));
+    // Repeating the one that runs changes nothing and is announced to nobody.
+    let again = world.run(&theo, &begin(second, "two")).await.unwrap();
+    assert_eq!(again, ShareState::Shares);
+    assert_eq!(world.see(&mira, &call.id).await.version, seen.version);
+    // The end of one that the server never heard of doesn't end this one.
+    world.run(&theo, &end(second, "lost")).await.unwrap();
     assert_eq!(world.see(&mira, &call.id).await.sharer, Some(id("theo")));
-    world.run(&theo, &stop(second)).await.unwrap();
+    let over = world.run(&theo, &end(second, "two")).await.unwrap();
+    assert_eq!(over, ShareState::Over);
     assert_eq!(world.see(&mira, &call.id).await.sharer, None);
+    let again = world.run(&theo, &begin(second, "two")).await.unwrap();
+    assert_eq!(again, ShareState::Over, "it doesn't begin a second time");
+
     // A new seat of the same app has no pictures yet, and has shared nothing.
-    world.run(&theo, &share(second)).await.unwrap();
+    world.run(&theo, &begin(second, "three")).await.unwrap();
     let (call, _) = world.join(&theo, &call.id).await;
     let own = &call.participants[1];
-    assert_eq!((&call.sharer, own.shares), (&None, 0));
+    assert_eq!((&call.sharer, &own.share), (&None, &None));
     assert!(!own.media.sharing);
+    let gone = world.run(&theo, &share(&call.id, second, "three")).await;
+    assert_eq!(gone.unwrap(), ShareState::Taken);
     let nothing = serde_json::from_value::<SetMedia>(json!({"call": call.id, "generation": 1}));
     assert_eq!(nothing.unwrap(), media(&call.id, 1));
     world.close().await;

@@ -55,6 +55,8 @@ pub fn invitees<'a>(
 
 /// The stream that has them.
 pub const STREAM: &str = "meetings";
+/// What a form says that somebody went on with while it was sent.
+pub const NEWER: &str = "The meeting is saved. What you changed since then isn’t yet.";
 /// The server lets a start be so much in the past.
 const TOLERANCE: i64 = MINUTE;
 

@@ -113,6 +113,35 @@ test("a notice about a reply leads to that reply", async ({ owner, member, newCh
   await expect(replies.getByRole("listitem").filter({ hasText: "at the old mill" })).toBeFocused();
 });
 
+test("a channel that a thread covers isn't in front of anybody", async ({ owner, member, newChannel }) => {
+  test.skip(phone(), "It is about windows between a phone and a desktop.");
+  const theo = await member("Theo Park");
+  const id = await newChannel("covered");
+  await theo.run("access.join_channel", { channel: id });
+  const { id: root } = await owner.say(id, "Which way round?");
+  const page = await owner.open("/settings/notifications");
+  const sounds = section(page, "Sounds in this browser");
+  await expect(sounds.getByRole("button", { name: /Someone leaves$/ })).toBeEnabled();
+  await rail(page).getByRole("link", { name: /^Chat/ }).click();
+  await page.getByRole("navigation", { name: "Channels" }).getByRole("link", { name: /^covered/ }).first().click();
+  await row(page, "Which way round?").getByRole("button", { name: /^Actions for/ }).click();
+  await dialog(page).getByRole("button", { name: "Open thread", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/thread/${root}$`));
+  const { width, height } = page.viewportSize();
+  // Both stand beside each other, so the message is seen where it comes.
+  await name(theo, id, owner, "over the ridge");
+  await expect(row(page, "over the ridge")).toBeVisible();
+  await expect(cards(page)).toHaveCount(0);
+  // Now the thread stands there alone.
+  await page.setViewportSize({ width: 900, height });
+  await expect(row(page, "over the ridge")).toHaveCount(0);
+  await name(theo, id, owner, "the bridge is out");
+  await expect(cards(page)).toHaveCount(1);
+  await expect(cards(page)).toContainText("the bridge is out");
+  await cards(page).getByRole("button", { name: "Dismiss" }).click();
+  await page.setViewportSize({ width, height });
+});
+
 test("a mute holds in every browser of a person", async ({ owner, member, newChannel, browser, contextOptions }) => {
   const theo = await member("Theo Park");
   const id = await newChannel("muted");

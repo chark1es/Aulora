@@ -256,7 +256,7 @@ impl Stage {
 
     /// Until the store has done everything, and all that follows from its answers. It has a
     /// thread of its own, so they can come at any time.
-    fn rests(&mut self, cx: &mut TestAppContext) {
+    pub(crate) fn rests(&mut self, cx: &mut TestAppContext) {
         let news = Rc::new(std::cell::Cell::new(false));
         let (heard, people) = (news.clone(), self.people.clone());
         let _hears = cx.update(|cx| cx.observe(&people, move |_, _| heard.set(true)));
@@ -1442,29 +1442,46 @@ fn the_app_ends_only_once_the_store_has_everything(cx: &mut TestAppContext) {
     assert_eq!(ended.get(), Some(true));
 }
 
-/// As on a computer whose key store refuses, where every store is only in memory.
+const CLOSE: &str = if cfg!(target_os = "macos") {
+    "cmd-w"
+} else {
+    "ctrl-w"
+};
+
+/// As on a computer whose key store refuses. In a test every store is in memory, and an app counts
+/// that only from here on.
+fn forgets_all(stage: &Stage, cx: &mut TestAppContext) -> u64 {
+    cx.update(|cx| {
+        stage.people.update(cx, |people, _| {
+            let number = people.accounts().all()[0].number;
+            assert!(people.risks(number).is_empty(), "a disk has it");
+            people.forgets(number);
+            number
+        })
+    })
+}
+
+/// Quits, and answers the question about unsent messages like this.
+fn asks_about_messages(stage: &mut Stage, answer: &str, cx: &mut TestAppContext) {
+    cx.update(|cx| stage.desktop.request_quit(cx));
+    // The store says it, and that has a thread of its own.
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(question, "Quit Aulora without saving your changes?");
+    assert!(
+        detail.starts_with("Unsent messages will be lost."),
+        "{detail}"
+    );
+    cx.simulate_prompt_answer(answer);
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn words_that_go_with_the_app_are_asked_about_before_it_ends(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     stage.has(vec![], 0, cx);
     type_in(stage.window, "Half a thought", cx);
-    let loses = |cx: &mut TestAppContext| {
-        cx.update(|cx| stage.desktop.request_quit(cx));
-        cx.run_until_parked();
-        cx.has_pending_prompt()
-    };
-    cx.update(|cx| {
-        stage.people.update(cx, |people, _| {
-            let number = people.accounts().all()[0].number;
-            assert_eq!(people.fleeting_mark(number), None, "a disk has it");
-            people.forgets(number);
-        });
-    });
-    let close = if cfg!(target_os = "macos") {
-        "cmd-w"
-    } else {
-        "ctrl-w"
-    };
+    let number = forgets_all(&stage, cx);
     for tabs in ["the conversation", "another page", "nothing"] {
         if tabs == "another page" {
             // The window keeps what was in its last tab, so there has to be one more.
@@ -1474,24 +1491,46 @@ fn words_that_go_with_the_app_are_asked_about_before_it_ends(cx: &mut TestAppCon
             }
         }
         if tabs != "the conversation" {
-            stage.press(close, cx);
+            stage.press(CLOSE, cx);
             cx.update(|cx| {
                 let people = stage.people.read(cx);
-                let number = people.accounts().all()[0].number;
                 assert!(people.conversation(number, &id("general")).is_none());
             });
         }
-        assert!(loses(cx), "the tabs show {tabs}");
-        let (question, detail) = cx.pending_prompt().unwrap();
-        assert_eq!(question, "Quit Aulora without saving your changes?");
-        assert_eq!(detail, "Unsent messages will be lost.");
-        cx.simulate_prompt_answer("Cancel");
+        asks_about_messages(&mut stage, "Cancel", cx);
+        assert!(!crate::session::has_agreed(), "the tabs show {tabs}");
+    }
+    asks_about_messages(&mut stage, "Discard and quit", cx);
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
+}
+
+/// Whoever opens the channel again doesn't see the reply, and it is still there.
+#[gpui::test]
+fn a_reply_in_a_thread_that_nobody_has_open_is_asked_about_too(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "Where do we meet?")], 1, cx);
+    let number = forgets_all(&stage, cx);
+    cx.update(|cx| {
+        stage.people.update(cx, |people, cx| {
+            people.with(number, &id("general"), cx, |talk, now| {
+                let thread = aulora_conversation::Slot::Thread(id("m1"));
+                talk.typed(thread, "At the boat house".into(), now)
+            });
+        });
+    });
+    for route in ["for-you", "chat/channel/general"] {
+        stage.go(route, cx);
         cx.run_until_parked();
     }
-    cx.update(|cx| stage.desktop.request_quit(cx));
+    stage.press(CLOSE, cx);
+    stage.go("chat/channel/general", cx);
     cx.run_until_parked();
-    cx.simulate_prompt_answer("Discard and quit");
-    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
+    cx.update(|cx| {
+        let talk = stage.people.read(cx).conversation(number, &id("general"));
+        let thread = aulora_conversation::Slot::Thread(id("m1"));
+        assert_eq!(talk.unwrap().draft(&thread), "", "no view has it");
+    });
+    asks_about_messages(&mut stage, "Cancel", cx);
 }
 
 /// The disk is full. Boards, notes, Drive and the notes about people all write into this store, and
@@ -1546,7 +1585,7 @@ fn what_the_disk_has_refused_is_asked_about_at_once_and_only_once(cx: &mut TestA
         });
     };
     let refused = |stage: &Stage, cx: &mut TestAppContext| {
-        cx.update(|cx| stage.people.read(cx).refused_marks(number).len())
+        cx.update(|cx| stage.people.read(cx).risks(number).len())
     };
     for slot in ["people.notes", "a.board"] {
         write(slot, "a".repeat(aulora_storage::MAX_DRAFT + 1), cx);
@@ -1555,6 +1594,20 @@ fn what_the_disk_has_refused_is_asked_about_at_once_and_only_once(cx: &mut TestA
     cx.update(|cx| stage.desktop.request_quit(cx));
     cx.run_until_parked();
     assert!(cx.has_pending_prompt());
+    // Somebody goes on writing in another window, and that fails too. Nobody has agreed to lose it.
+    let before = cx.update(|cx| stage.people.read(cx).risks(number));
+    write(
+        "people.notes",
+        "b".repeat(aulora_storage::MAX_DRAFT + 1),
+        cx,
+    );
+    stage.wait("the other words", cx, |stage, cx| {
+        let now = cx.update(|cx| stage.people.read(cx).risks(number));
+        now.len() == 2 && now != before
+    });
+    cx.simulate_prompt_answer("Discard and quit");
+    stage.wait("another question", cx, |_, cx| cx.has_pending_prompt());
+    assert!(!crate::session::has_agreed());
     // The disk takes one of them while the question is open. That is less than what it is about.
     write("a.board", "short".into(), cx);
     stage.wait("the other one", cx, |stage, cx| refused(stage, cx) == 1);
@@ -1612,6 +1665,66 @@ fn a_word_goes_into_the_draft_only_once_it_is_chosen(cx: &mut TestAppContext) {
     cx.update(|cx| stage.desktop.request_quit(cx));
     cx.run_until_parked();
     assert_eq!(draft(cx), "On ロープ地");
+}
+
+/// Their draft comes from the store, or from another window, between two letters.
+#[gpui::test]
+fn a_draft_that_comes_while_a_word_is_chosen_stays(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    let number = cx.update(|cx| stage.people.read(cx).accounts().all()[0].number);
+    let general = id("general");
+    let draft = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let talk = stage.people.read(cx).conversation(number, &general);
+            let slot = aulora_conversation::Slot::Channel;
+            talk.unwrap().draft(&slot).to_owned()
+        })
+    };
+    compose(stage.window, Some("ろ"), cx);
+    cx.update(|cx| {
+        stage.people.update(cx, |people, cx| {
+            people.with(number, &general, cx, |talk, now| {
+                let slot = aulora_conversation::Slot::Channel;
+                talk.typed(slot, "Bring the ".into(), now)
+            });
+        });
+    });
+    cx.run_until_parked();
+    // Each letter tells the view that something is different.
+    compose(stage.window, Some("ろーぷ"), cx);
+    assert_eq!(draft(cx), "Bring the ");
+    compose(stage.window, None, cx);
+    let both = draft(cx);
+    assert!(
+        both.contains("Bring the ") && both.contains("ろーぷ"),
+        "{both}"
+    );
+}
+
+/// Quit in the Dock, logging out or shutting down, right after the last word.
+#[gpui::test]
+fn the_system_waits_for_the_disk_too(cx: &mut TestAppContext) {
+    use crate::session::{Ends, may_end};
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    cx.update(|cx| stage.desktop.watch_session(cx));
+    let goes_on = hold_the_disk(&stage, cx);
+    type_in(stage.window, "Half a thought", cx);
+    // Nothing is lost, so nobody is asked. But the disk doesn't have it yet.
+    assert_eq!(may_end(), Ends::AfterSaving);
+    let mut asked = false;
+    while let Ok(event) = stage.events.try_recv() {
+        asked |= event == crate::Event::Quit;
+        cx.update(|cx| stage.desktop.handle(event, cx));
+    }
+    assert!(asked);
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt() && !crate::session::has_agreed());
+    assert_eq!(may_end(), Ends::AfterSaving, "it goes on waiting");
+    goes_on.send(()).unwrap();
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
+    assert_eq!(may_end(), Ends::Now);
 }
 
 /// Keeps the store busy until the test says something, or is over.

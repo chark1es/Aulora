@@ -179,6 +179,8 @@ pub enum Act {
     SendComment(Subject),
     /// Something that GitHub or Google refused, by its ID.
     TryAgain(Id),
+    /// A refused comment, with the GitHub account of this name.
+    SendAs(Id, String),
     GiveUp(Id),
     /// Puts this into the clipboard.
     CopyText(String),
@@ -497,7 +499,7 @@ impl Client {
                 self.with_services(|desks, accounts| desks.save(accounts, account, &offset, now))
             }
             Act::Browse(address) => {
-                self.hints.push(Hint::Open(address.clone()));
+                self.open_address(address);
                 vec![]
             }
             Act::CopyText(text) => {
@@ -630,6 +632,7 @@ impl Client {
             | Act::MoreTalk(_)
             | Act::MoreFiles(_)
             | Act::TryAgain(_)
+            | Act::SendAs(..)
             | Act::GiveUp(_)
             | Act::SelectCalendar(..)
             | Act::StartWithout(_)
@@ -671,6 +674,7 @@ impl Client {
                             Act::MoreTalk(subject) => services.more_talk(accounts, &subject, now),
                             Act::MoreFiles(subject) => services.more_files(accounts, &subject, now),
                             Act::TryAgain(op) => services.try_again(accounts, &op, now),
+                            Act::SendAs(op, name) => services.send_as(accounts, &op, &name, now),
                             Act::GiveUp(op) => services.give_up(accounts, &op, now),
                             Act::SelectCalendar(id, on) => {
                                 services.select_calendar(accounts, id, on, now)
@@ -811,7 +815,7 @@ impl Client {
     /// Opens the only one, or asks which.
     fn open_link(&mut self, account: u64, links: &[String]) {
         if let [only] = links {
-            self.hints.push(Hint::Open(only.clone()));
+            self.open_address(only);
             return;
         }
         let options = links.iter().map(|link| {
@@ -908,7 +912,7 @@ impl Client {
         let Some(services) = services.filter(is_connected) else {
             // GitHub leads from here to an issue too.
             let page = format!("https://github.com/{repository}/pull/{number}");
-            self.hints.push(Hint::Open(page));
+            self.open_address(&page);
             return;
         };
         let queue = services.github().queue().get();

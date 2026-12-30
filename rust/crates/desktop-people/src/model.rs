@@ -12,7 +12,7 @@ use aulora_api::Id;
 use aulora_api_client::News;
 use aulora_feature::Access;
 use aulora_people::{People, Say, Step};
-use aulora_storage::{DraftSave, Store};
+use aulora_storage::Store;
 use aulora_tokens::Palette;
 use gpui::{App, Context, Entity, EntityId, EventEmitter, Rgba, SharedString, Subscription, Task};
 
@@ -64,11 +64,6 @@ impl EventEmitter<Say> for Model {}
 /// The store can't be read. Then there can be some.
 pub fn has_unsaved(store: &Store, stream: &str) -> aulora_storage::Result<bool> {
     Ok(!store.draft(stream, SLOT)?.text.is_empty())
-}
-
-fn read(store: &Store, stream: &str) -> Option<(u64, String)> {
-    let draft = store.draft(stream, SLOT).ok()?;
-    Some((draft.revision, draft.text))
 }
 
 impl Model {
@@ -159,7 +154,9 @@ impl Model {
         let Some(stream) = self.stream(cx) else {
             return;
         };
-        let found = self.access.store(move |store| read(store, &stream), cx);
+        let found = self
+            .access
+            .store(move |store| store.long_draft(&stream, SLOT).ok(), cx);
         cx.spawn(async move |this, cx| {
             let found = found.await;
             let _ = this.update(cx, |this, cx| {
@@ -173,7 +170,7 @@ impl Model {
                     return;
                 }
                 this.is_open = true;
-                let text = found.flatten().map(|(_, text)| text).unwrap_or_default();
+                let text = found.flatten().unwrap_or_default();
                 if let Some(people) = this.people.as_mut().filter(|_| !text.is_empty()) {
                     people.restore(&text);
                 }
@@ -207,11 +204,7 @@ impl Model {
         self.kept = None;
         self.holds = Some(cx.entity());
         let number = self.writes;
-        let write = move |store: &mut Store| {
-            let saved = read(store, &stream)
-                .map(|(revision, _)| store.save_draft(&stream, SLOT, revision, &text));
-            matches!(saved, Some(Ok(DraftSave::Saved(_))))
-        };
+        let write = move |store: &mut Store| store.save_long_draft(&stream, SLOT, &text).is_ok();
         let written = self.access.store(write, cx);
         cx.spawn(async move |this, cx| {
             let is_saved = written.await;

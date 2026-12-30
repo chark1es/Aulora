@@ -1,5 +1,5 @@
 use crate::{
-    Account, Error, KeyProvider, MemoryBackend, Result, Unicode,
+    Account, Error, KeyProvider, MemoryBackend, Result, Risk, Unicode,
     backend::{Address, Backend, Batch, Cell, CommitError, Range, Table, Tag, Write},
     cipher::Cipher,
     clock::Clock,
@@ -143,8 +143,9 @@ pub struct Store {
     pub(crate) unpurged: BTreeSet<String>,
     /// Writes from an uncertain save that must reach disk before any others.
     pub(crate) carried: Vec<Write>,
-    /// See [`Store::refused`].
-    pub(crate) refused: BTreeSet<(String, String)>,
+    /// The drafts whose last save failed, and all drafts of a store that is only in memory, each
+    /// once for either reason. See [`Store::risks`].
+    pub(crate) risky: Vec<Risk>,
     /// The latest denial or sign-out, and the change that completed it.
     cleared: Option<(Cleared, u64)>,
 }
@@ -204,7 +205,7 @@ impl Store {
             search: Search::default(),
             unpurged: BTreeSet::new(),
             carried: vec![],
-            refused: BTreeSet::new(),
+            risky: vec![],
             cleared: None,
         };
         if store.backend.blocked() {

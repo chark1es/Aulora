@@ -20,7 +20,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::HashMap;
@@ -35,6 +35,8 @@ const MAX_LINES: usize = 200;
 const MAX_LINE_BYTES: usize = 4096;
 /// Of a full batch, with every byte escaped.
 const MAX_BATCH: usize = 8 * 1024 * 1024;
+/// Of everything else that the runner says.
+const MAX_WORDS: usize = 64 * 1024;
 const MAX_MESSAGE: usize = 500;
 const DEFAULT_LINES: u32 = 200;
 /// Shorter values would black out ordinary words.
@@ -151,16 +153,22 @@ struct Named {
     bot_id: Id,
 }
 
+/// What the runner said, or nothing if it can't be read.
+async fn said<T: DeserializeOwned>(state: &State, body: Body, most: usize) -> Result<Option<T>> {
+    let sent = read(state, "bots.host", body, most).await?;
+    Ok(sent.and_then(|sent| serde_json::from_slice(&sent.bytes).ok()))
+}
+
 /// A token for one start. The one from the last start stops working.
 pub(super) async fn credential(
     Shared(state): Shared<State>,
     headers: HeaderMap,
-    body: String,
+    body: Body,
 ) -> Result<Response> {
     if let Some(refused) = refused(&state, &headers) {
         return Ok(refused);
     }
-    let Ok(Named { bot_id }) = serde_json::from_str(&body) else {
+    let Some(Named { bot_id }) = said(&state, body, MAX_WORDS).await? else {
         return Ok(malformed());
     };
     let token = super::secret(TOKEN_PREFIX);
@@ -190,12 +198,12 @@ struct Report {
 pub(super) async fn report(
     Shared(state): Shared<State>,
     headers: HeaderMap,
-    body: String,
+    body: Body,
 ) -> Result<Response> {
     if let Some(refused) = refused(&state, &headers) {
         return Ok(refused);
     }
-    let Ok(report) = serde_json::from_str::<Report>(&body) else {
+    let Some(report) = said::<Report>(&state, body, MAX_WORDS).await? else {
         return Ok(malformed());
     };
     if store::status(&report.status).is_none() {

@@ -15,8 +15,9 @@ aulora-client-log.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 # Leaves the tables for foreign letters in domain names out of `url`, which are
-# 25 kB of the compressed client. Every address here comes from the browser, and
-# that has written such a name in ASCII already. Without this pin, `cargo update`
+# 25 kB of the compressed client. Every address that `url` reads here comes from the
+# browser, and that has written such a name in ASCII already. What others wrote is for
+# `page_of`, which doesn't need `url`. Without this pin, `cargo update`
 # would bring them back.
 idna_adapter = "=1.0.0"
 futures-channel = "0.3"
@@ -48,6 +49,7 @@ features = [
     "RequestRedirect",
     "Response",
     "Storage",
+    "Url",
     "VisibilityState",
     "WebSocket",
     "Window",

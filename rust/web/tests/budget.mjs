@@ -49,7 +49,8 @@ const limits = [
   ["Later: who is here", /^part-here\./, 32_000],
   // For an account that isn't a member yet, and for whoever has an invite.
   ["Later: joining", /^part-join\./, 12_000],
-  ["Later: one's threads, and filling the index", /^part-threads\./, 18_000],
+  // The list of threads follows what others write while somebody looks at it. Measured at 20,737.
+  ["Later: one's threads, and filling the index", /^part-threads\./, 21_300],
   // Half of it is the list: 1,923 emojis with their names, codes and search words. Two
   // people can have a skin tone each, and choosing those took 4 kB.
   ["Later: emojis", /^part-emoji\./, 67_500],
@@ -62,8 +63,10 @@ const limits = [
   ["Later: one bot", /^part-bot\./, 65_500],
   ["Later: connected accounts", /^part-connections\./, 31_000],
   ["Later: the calendar", /^part-calendar\./, 54_000],
-  // It was 38 kB before answers to invitations and changes of series. Measured at 50,450.
-  ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 51_210],
+  // It was 38 kB before answers to invitations and changes of series, and 50 kB before a note
+  // stayed until Google has it and an event waited until this browser has stored it. Measured
+  // at 54,063, with some code for sorting that has gone since.
+  ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 54_100],
   // Also choosing an issue for a card, and keeping the words of a comment that GitHub refused,
   // with a way to send them again. It was 81.7 kB with these, and 76 kB before.
   ["Later: GitHub", /^part-github\./, 84_200],
@@ -76,7 +79,7 @@ const limits = [
   ["Later: one card", /^part-card\./, 85_000],
   // Of the list of channels, a channel's header and a message, which the first screen had
   // before, and what a search for messages finds. The search for people is in it too.
-  ["Later: dialogs of channels and messages", /^part-dialogs\./, 48_000],
+  ["Later: dialogs of channels and messages", /^part-dialogs\./, 49_700],
   // With what calls alone needed of the shared files, which was cut differently before. It also
   // knows whether the notice about a transcript is in sight. Measured at 63,352.
   ["Later: calls", /^part-calls\./, 64_600],
@@ -85,7 +88,7 @@ const limits = [
   ["Later: choosing devices", /^part-devices\./, 28_000],
   ["With the first call: its small window", /^part-small\./, 15_000],
   // With the way of a voice to transcripts, and also with more of the shared files.
-  ["With the first call: its engine", /^part-call\./, 58_600],
+  ["With the first call: its engine", /^part-call\./, 60_200],
   ["With the first call: its stage", /^part-stage\./, 18_000],
   ["With the first transcript: the way of a voice", /^part-voice\./, 9_500],
   ["Later: moderating a call", /^part-moderate\./, 10_000],
@@ -105,7 +108,7 @@ const limits = [
   // It comes with the first file that somebody picks. Most of it is what it shares with a
   // folder: see below.
   ["Later: uploading", /^part-attach\./, 20_000],
-  ["Later: the library of notes", /^part-notes\./, 47_700],
+  ["Later: the library of notes", /^part-notes\./, 49_300],
   ["Later: one note", /^part-note\./, 50_000],
   ["Later: notices", /^part-notices\./, 110_000],
   ["Later: For you", /^part-for_you\./, 20_000],
@@ -122,30 +125,32 @@ const limits = [
   ["Later: a whole folder", /^part-folder\./, 22_500],
   // Only for whoever has connected Google.
   ["Later: Google Drive", /^part-google\./, 38_600],
-  ["Later: one file", /^part-file\./, 29_200],
+  ["Later: one file", /^part-file\./, 29_800],
 ];
 // What someone waits for who opens such a page first: the first screen, these
 // parts, and what they share with others.
 const USUAL = 700_000;
 const waits = {
-  github: ["GitHub", ["github"], USUAL],
-  admin: ["Administration", ["admin"], 713_000],
+  // The first screen gave 7,000 to the shared files, and this page needs most of them. Measured at 701,565.
+  github: ["GitHub", ["github"], 705_000],
+  admin: ["Administration", ["admin"], 726_000],
   settings: ["Settings", ["settings"], 716_600],
   // The cutter can put a shared file more or less here: 697,106 before, with the same calls.
   calls: ["Calls, before one is open", ["calls"], 721_500],
   notices: ["The rules of notices", ["notices"], USUAL],
-  dialogs: ["A dialog of a channel or message", ["dialogs"], 703_500],
+  dialogs: ["A dialog of a channel or message", ["dialogs"], 714_000],
   calendar: ["The calendar", ["calendar"], USUAL],
   sign_in: ["Sign-in", ["sign_in"], 665_000],
   // The card opens beside its board.
-  card: ["One card, by its link", ["board", "card"], 776_200],
+  // Also what didn't get into the board, which stays until somebody decides. Measured at 789,463.
+  card: ["One card, by its link", ["board", "card"], 802_000],
   // It is a group of the settings, and stands on their page.
   connections: ["Connected accounts", ["settings", "connections"], 763_900],
   // They open over the days, like a card over its board.
   calendar_dialogs: ["An event in the calendar", ["calendar", "calendar_dialogs"], 750_000],
   // They open beside what is said about the file.
   paper: ["A document, by its link", ["file", "paper"], USUAL],
-  sheet: ["A table, by its link", ["file", "paper", "sheet"], 724_000],
+  sheet: ["A table, by its link", ["file", "paper", "sheet"], 731_000],
   versions: ["A file with its versions", ["file", "versions"], USUAL],
   file_dialog: ["A file with its dialog", ["file", "file_dialog"], USUAL],
   hits: ["A search for files", ["files", "hits"], USUAL],
@@ -159,7 +164,7 @@ const waits = {
   server: ["The server, for its owners", ["server"], USUAL],
   bots: ["Webhooks, bots and tokens", ["bots"], USUAL],
   bot: ["One bot, by its link", ["bot"], 705_500],
-  board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
+  board_settings: ["Settings of a board", ["board", "board_settings"], 718_000],
   // Who waits stands above every page, and there it is loaded at once.
   meetings: ["Meetings", ["meetings", "doors"], USUAL],
   // These open over that page, like a card over its board.

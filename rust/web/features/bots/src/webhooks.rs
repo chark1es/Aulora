@@ -5,7 +5,7 @@ use aulora_api::{
     access::Permission,
     webhooks::{CreateWebhook, DeleteWebhook, SetWebhookToken, UpdateWebhook, Webhook, Webhooks},
 };
-use aulora_client_settings::secret;
+use aulora_client_settings::{secret, words};
 use aulora_web_identity::act;
 use aulora_web_shell::{Place, Shell};
 use aulora_web_ui::{Dialog, Show, Text, TextField, empties};
@@ -63,10 +63,13 @@ impl Page {
         let place = places.iter().find(|(id, _)| id == one.channel.as_str());
         let place = place.map_or("a channel that you can't see", |(_, name)| &**name);
         let by = workspace().name(&one.created_by);
-        let detail = format!(
+        let mut detail = format!(
             "Posts in {place} · made by {by} · {}",
             used(one.last_used_at)
         );
+        if one.lost {
+            detail = format!("{}. {detail}", words::WEBHOOK_LOST);
+        }
         let name = one.name.clone();
         let (renewed, changed, deleted) = (one.clone(), one.clone(), one);
         let renew = button("New address", name.clone(), move || {

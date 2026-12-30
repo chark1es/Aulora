@@ -20,12 +20,12 @@ use super::{
 };
 use crate::{
     Address, Caller, Ctx, Error, Result, State,
-    http::{Body, cookie},
+    http::{Body, cookie, taken},
 };
 use aulora_api::identity::{Connect, Exchange, Return, SignIn, VISIT_MS};
 use axum::{
-    Json,
-    extract::{Form, Path, Query, State as Shared},
+    Json, body,
+    extract::{Path, Query, State as Shared},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -38,6 +38,8 @@ use url::form_urlencoded;
 pub(super) const CALLBACK: &str = "/api/auth/callback/{provider}";
 pub(super) const CALLBACK_OIDC: &str = "/api/auth/oauth2/callback/oidc";
 const HANDOFF_MS: i64 = 2 * MINUTE_MS;
+/// Of the form that Apple sends: a code, the state and a name.
+const MAX_FORM: usize = 16 * 1024;
 
 pub(crate) type Params = HashMap<String, String>;
 
@@ -210,13 +212,24 @@ pub(super) async fn start(
 /// Apple comes back with a POST from its own site, and then the browser holds
 /// the cookie back. Another redirect makes it a plain visit, with the cookie.
 pub(super) async fn posted(
+    address: Address,
     Shared(state): Shared<State>,
     Path(provider): Path<String>,
-    Form(form): Form<Params>,
+    body: body::Body,
 ) -> Response {
     if provider != "apple" {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
+    let lost = |error| send_back(&state, Return::Web, None, ("error", error));
+    // Anybody can send something here, so nothing is read before this.
+    let one = limited_from(&state, "callback-form", &address, 60, 60).await;
+    if one.is_err() {
+        return lost("rate_limited");
+    }
+    let Ok(sent) = taken(&state, &address, body, MAX_FORM).await else {
+        return lost("invalid_request");
+    };
+    let form: Params = form_urlencoded::parse(&sent.bytes).into_owned().collect();
     let mut query = form_urlencoded::Serializer::new(String::new());
     for name in ["code", "state", "error", "iss"] {
         if let Some(value) = form.get(name) {

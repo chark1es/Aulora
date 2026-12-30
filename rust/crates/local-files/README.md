@@ -27,8 +27,17 @@ so with `asks`. Then ask with `WARNING`, `SEND` and `REMOVE` before any of it le
 **A saved file says that it came from somebody else,** so Windows and macOS ask before they start it.
 
 A saved file gets its name only once all of it is there. If the `Save` is dropped before, nothing is left over. Use
-`download` instead for what has to go on later: write down the place that `reserve` gives before the first part. It stays
-beside the target, as `<name>.aulora-part`, and nothing that is there is ever replaced.
+`download` instead for what has to go on later: write down the place that `reserve` gives before the first part, and the sum
+that each `write` gives. The unfinished file stays beside the target, as `<name>.<32 random digits>.aulora-part`, and nothing
+that is there is ever replaced.
+
+**An unfinished file is only touched if it is surely this download's.** The place says which file was made there, by its
+number on the disk and its time. Some sticks number their files anew, and then the bytes have to be those of the sum. A
+file with a second name isn't written into either, because that can be the finished one. Whatever isn't sure stays where it
+is, also when the download is given up. After a restart the bytes are read once more: if the computer lost its power, the disk
+can have others in their place, and then the download begins again.
 
 A finished download never takes the place of anything, also not of an empty file or of another download that is done at the
 same moment. The system gives it its name in one step that fails if the name is taken, and then it gets the next number.
+Where a disk can't do that, it gets a second name, or takes the place of an empty file that holds the name for a moment. A
+part of a file never has the final name. If the app ends in just that moment, an empty file can stay there.

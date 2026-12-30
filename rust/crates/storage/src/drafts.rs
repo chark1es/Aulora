@@ -91,7 +91,7 @@ impl Store {
         self.stored_draft(stream, slot)
     }
 
-    fn stored_draft(&self, stream: &str, slot: &str) -> Result<Draft> {
+    pub(crate) fn stored_draft(&self, stream: &str, slot: &str) -> Result<Draft> {
         let at = self.address(DRAFT, self.scope("drafts", stream)?, slot)?;
         let Some((_, record)) = self.read(&at)? else {
             return Ok(Draft::default());
@@ -126,7 +126,7 @@ impl Store {
         }
     }
 
-    fn draft_write(&self, stream: &str, slot: &str, draft: &Draft) -> Result<Write> {
+    pub(crate) fn draft_write(&self, stream: &str, slot: &str, draft: &Draft) -> Result<Write> {
         let at = self.address(DRAFT, self.scope("drafts", stream)?, slot)?;
         let mut out = Writer::default();
         out.u64(draft.revision);
@@ -146,27 +146,8 @@ impl Store {
         text: &str,
     ) -> Result<DraftSave> {
         let saved = self.write_draft(stream, slot, base, text);
-        if matches!(saved, Ok(DraftSave::Conflict(_))) {
-            // Whoever merges it saves it once more.
-            return saved;
-        }
-        // Without words there is nothing to lose. Where access has ended, the app that purges the
-        // stream offers them for copying.
-        let is_over = saved.is_ok() || saved == Err(Error::Denied) || text.trim().is_empty();
-        let place = (stream.to_owned(), slot.to_owned());
-        if is_over {
-            self.refused.remove(&place);
-        } else {
-            self.refused.insert(place);
-        }
+        self.note_draft(stream, slot, text, &saved);
         saved
-    }
-
-    /// Where the last save of a draft failed, such as on a full disk: each stream with its slot.
-    /// Only the memory has the newest words of these, so they are lost if the app ends now.
-    pub fn refused(&self) -> impl Iterator<Item = (&str, &str)> {
-        let all = self.refused.iter();
-        all.map(|(stream, slot)| (&**stream, &**slot))
     }
 
     fn write_draft(
@@ -225,8 +206,58 @@ impl Store {
         };
         let write = self.draft_write(stream, slot, &empty)?;
         self.commit(vec![write])?;
-        self.refused.remove(&(stream.to_owned(), slot.to_owned()));
+        self.forget_risk(stream, slot);
         Ok(())
+    }
+
+    /// Forgets a slot with its revision, for a name that is never used again. An old view could
+    /// bring back any other: clear those with [`Store::save_draft`].
+    pub fn forget_draft(&mut self, stream: &str, slot: &str) -> Result<()> {
+        self.readable()?;
+        let at = self.address(DRAFT, self.scope("drafts", stream)?, slot)?;
+        // Something may still wait to be written there.
+        if !self.carried.is_empty() {
+            self.commit(vec![])?;
+        }
+        self.commit(vec![Write::Delete(at)])?;
+        self.forget_risk(stream, slot);
+        Ok(())
+    }
+
+    /// Takes a draft that is still at this revision out of its slot, and writes `text` into another
+    /// one in the same step. For words that [`Store::enqueue`] had no room for, so that the next ones
+    /// don't take their place.
+    pub fn set_aside(
+        &mut self,
+        (from, old, revision): (&str, &str, u64),
+        (to, new): (&str, &str),
+        text: &str,
+    ) -> Result<()> {
+        self.readable()?;
+        let cleared = self.submitted_draft(from, old, revision)?;
+        let cleared = cleared.ok_or(Error::Invalid("draft"))?;
+        let kept = self.kept_write(to, new, text);
+        let kept = kept.ok_or(Error::Invalid("draft"))?;
+        self.commit(vec![cleared, kept])?;
+        self.forget_risk(from, old);
+        self.note_draft(to, new, text, &Ok(DraftSave::Saved(0)));
+        Ok(())
+    }
+
+    /// The write for [`Store::settle`]. Nothing if the slot can't have this.
+    pub(crate) fn kept_write(&mut self, stream: &str, slot: &str, text: &str) -> Option<Write> {
+        if text.len() > MAX_DRAFT || slot.len() > 256 {
+            return None;
+        }
+        self.known_stream(stream).ok()?;
+        let revision = self
+            .stored_draft(stream, slot)
+            .map_or(0, |old| old.revision);
+        let next = Draft {
+            revision: revision + 1,
+            text: text.into(),
+        };
+        self.draft_write(stream, slot, &next).ok()
     }
 
     /// The write that clears a submitted draft, if no other view changed it.

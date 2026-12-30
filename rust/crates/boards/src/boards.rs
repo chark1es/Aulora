@@ -5,14 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_api::{
     Failure, Id,
-    access::Me,
+    access::{Me, Permission, Section, SectionState},
     attachments::{Attachment, Get, MAX_IDS, Progress},
     board::{
         Activity, Board, BoardChange, BoardSnapshot, BoardSummary, Card, CardChange, CardPage,
         CardSnapshot, ColumnOrder, CommentChange, CommentPage, Comments, SearchCards,
     },
 };
-use aulora_api_client::{Link, News};
+use aulora_api_client::{Again, Link, News};
 use aulora_client_board::{Refusal, Rights, received, rights};
 use aulora_client_files::Trouble;
 use aulora_conversation::Added;
@@ -37,6 +37,10 @@ const WORKSPACE: &str = "workspace";
 
 /// How long the store has after it failed for the first time. It is twice as long each time.
 const AGAIN: u64 = 1_000;
+
+/// The same for what a file is. After so many times only a person asks, or a new connection.
+const FILES_AGAIN: u64 = 5_000;
+const FILES_TRIES: u32 = 6;
 
 /// Whose answer it is.
 pub(crate) enum Asked {
@@ -90,6 +94,8 @@ pub struct Boards {
     pub(crate) online: bool,
     list: Vec<BoardSummary>,
     fresh: Fresh,
+    /// When to ask for the list again, if it is gone.
+    again: Again,
     /// The last event that is in the list. The same one can come twice.
     seq: i64,
     pub(crate) boards: BTreeMap<Id, Open>,
@@ -100,6 +106,8 @@ pub struct Boards {
     pub(crate) uploads: Vec<Sending>,
     /// New cards and comments that the server doesn't have yet.
     pub(crate) mail: Vec<Mail>,
+    /// Those that the outbox was told to forget and may still have.
+    pub(crate) given_up: BTreeSet<Id>,
     /// Every text that someone hasn't finished, as the store keeps it, also on boards and cards
     /// that nobody has open. When access ends, the store is empty before anyone can ask it.
     left: BTreeMap<(Id, Words), String>,
@@ -137,6 +145,7 @@ impl Boards {
             online: false,
             list: vec![],
             fresh: Fresh::Loading,
+            again: Again::default(),
             seq: 0,
             boards: BTreeMap::new(),
             cards: BTreeMap::new(),
@@ -144,6 +153,7 @@ impl Boards {
             searches: BTreeMap::new(),
             uploads: vec![],
             mail: vec![],
+            given_up: BTreeSet::new(),
             left: BTreeMap::new(),
             unkept: BTreeMap::new(),
             warned: false,
@@ -435,7 +445,8 @@ impl Boards {
             _ => false,
         };
         self.rights = me.cloned();
-        if other || (me.is_some() && self.fresh.is_gone()) {
+        // Whoever may not see any isn't sent one. If they lose that, the stream ends.
+        if self.may_look() && (other || self.fresh.is_gone()) {
             self.out.wants.push(Want::Leave(LIST.to_owned()));
             self.fresh = match self.fresh {
                 Fresh::Gone(_) => Fresh::Loading,
@@ -488,9 +499,24 @@ impl Boards {
             News::Delayed { stream, .. } => self.late(stream, now),
             News::Closed { stream, .. } if stream == WORKSPACE => self.lose_all(),
             News::Closed { stream, .. } => match Of::stream(stream) {
-                Some(Of::List) => self.lose_all(),
-                Some(Of::Board(board)) => self.lose_board(&board),
-                Some(Of::Card(card)) => self.lose_card(&card),
+                Some(Of::List) => {
+                    if !self.fresh.is_gone() {
+                        self.lose_all();
+                    }
+                    self.again.ended(now.ticks);
+                }
+                Some(Of::Board(board)) => {
+                    self.lose_board(&board);
+                    if let Some(open) = self.boards.get_mut(&board) {
+                        open.again.ended(now.ticks);
+                    }
+                }
+                Some(Of::Card(card)) => {
+                    self.lose_card(&card, now);
+                    if let Some(sheet) = self.cards.get_mut(&card) {
+                        sheet.again.ended(now.ticks);
+                    }
+                }
                 None => {}
             },
             _ => {}
@@ -506,6 +532,9 @@ impl Boards {
         if online {
             for upload in &mut self.uploads {
                 upload.go_on();
+            }
+            for sheet in self.cards.values_mut() {
+                sheet.ask_again(now.ticks);
             }
         } else {
             let current = self.current();
@@ -566,7 +595,6 @@ impl Boards {
                 if let Some(open) = self.boards.get_mut(board) {
                     open.meet(now.ticks);
                 }
-                self.hand_back_homeless();
             }
             Of::Card(card) => self.meet_card(card, now),
         }
@@ -611,6 +639,10 @@ impl Boards {
         let Ok(found) = Vec::<BoardSummary>::deserialize(data) else {
             return;
         };
+        if self.fresh.is_gone() && !self.again.is_asked() {
+            return;
+        }
+        self.again = Again::default();
         self.store(Work::Snapshot {
             stream: LIST.to_owned(),
             head,
@@ -632,6 +664,11 @@ impl Boards {
         self.out.say(Say::List);
         for board in self.boards.keys().cloned().collect::<Vec<_>>() {
             self.back_again(&board);
+        }
+        // Nobody ever knew the board of these.
+        let lost = self.cards.values().filter(|sheet| sheet.board.is_none());
+        for card in lost.map(|sheet| sheet.id.clone()).collect::<Vec<_>>() {
+            self.ask_card(&card);
         }
     }
 
@@ -662,7 +699,8 @@ impl Boards {
         }
     }
 
-    /// Someone still looks at a board that was gone, and it is in the list again.
+    /// Someone still looks at a board that was gone, and it is in the list again. It stays gone
+    /// until the server sends it.
     fn back_again(&mut self, board: &Id) {
         if self.listed(board).is_none() {
             return;
@@ -671,9 +709,60 @@ impl Boards {
             return;
         };
         if open.fresh.is_gone() {
-            open.fresh = Fresh::Loading;
+            open.again.asks();
             self.follow(&board_stream(board), None);
-            self.out.say(Say::Board(board.clone()));
+        }
+    }
+
+    /// The same for a card that is on its board again.
+    fn card_is_back(&mut self, card: &Id) {
+        let board = self.cards.get(card).and_then(|sheet| sheet.board.as_ref());
+        let open = board.and_then(|board| self.boards.get(board));
+        if open.is_some_and(|open| open.card(card).is_some()) {
+            self.ask_card(card);
+        }
+    }
+
+    fn ask_card(&mut self, card: &Id) {
+        let sheet = self.cards.get_mut(card);
+        if let Some(sheet) = sheet.filter(|sheet| sheet.fresh.is_gone()) {
+            sheet.again.asks();
+            self.follow(&card_stream(card), None);
+        }
+    }
+
+    /// Whether this person may see boards at all, so that asking can help.
+    fn may_look(&self) -> bool {
+        self.rights.as_ref().is_some_and(|me| {
+            let mut sections = me.sections.iter();
+            let own = sections.find(|(section, _)| *section == Section::Board);
+            let is_on = own.is_none_or(|(_, state)| *state == SectionState::Available);
+            is_on && me.permissions.has(Permission::ViewKanban)
+        })
+    }
+
+    /// The server says nothing when something is there again, and its end can come later than
+    /// that. So whatever is still open is asked for once more.
+    fn look_for_lost(&mut self, now: Now) {
+        if self.again.is_due(now.ticks) && self.fresh.is_gone() && self.may_look() {
+            self.again.asks();
+            self.follow(LIST, None);
+        }
+        let boards = self.boards.values_mut();
+        let boards = boards.filter_map(|open| {
+            let is_due = open.holds > 0 && open.again.is_due(now.ticks);
+            is_due.then(|| open.id.clone())
+        });
+        for board in boards.collect::<Vec<_>>() {
+            self.back_again(&board);
+        }
+        let cards = self.cards.values_mut();
+        let cards = cards.filter_map(|sheet| {
+            let is_due = sheet.holds > 0 && sheet.again.is_due(now.ticks);
+            is_due.then(|| sheet.id.clone())
+        });
+        for card in cards.collect::<Vec<_>>() {
+            self.card_is_back(&card);
         }
     }
 
@@ -683,32 +772,34 @@ impl Boards {
         let Ok(found) = BoardSnapshot::deserialize(data) else {
             return;
         };
-        if !self.boards.contains_key(board) {
+        let Some(open) = self.boards.get_mut(board) else {
             return;
+        };
+        if open.fresh.is_gone() {
+            if !open.again.is_asked() {
+                return;
+            }
+            // Nothing of it was left on this device.
+            open.loaded = true;
         }
+        open.again = Again::default();
         self.store(Work::Snapshot {
             stream: board_stream(board),
             head,
             at: now.server,
             pieces: pieces(&found),
         });
-        // Cards that went while nobody looked.
-        let here = |card: &Id| found.cards.iter().any(|own| own.id == *card);
-        let left = self.left.keys().filter(|(own, _)| own == board);
-        let gone = left.filter_map(|(_, of)| match of {
-            Words::Card(card) if !here(card) => Some(card.clone()),
-            _ => None,
-        });
-        let gone: Vec<Id> = gone.collect();
         self.show_board(board, found, (Fresh::Now, head), now);
-        for card in gone {
-            self.lose_left(board, &card);
-        }
         // The snapshot took the whole cards with it.
         for sheet in self.cards.values_mut() {
             if sheet.board.as_ref() == Some(board) && sheet.detail.is_some() {
                 sheet.due = Some(now.ticks);
             }
+        }
+        let own = self.cards.values();
+        let own = own.filter(|sheet| sheet.board.as_ref() == Some(board));
+        for card in own.map(|sheet| sheet.id.clone()).collect::<Vec<_>>() {
+            self.card_is_back(&card);
         }
     }
 
@@ -718,11 +809,10 @@ impl Boards {
         let Some(open) = self.boards.get_mut(board) else {
             return;
         };
-        open.replace(found);
+        open.replace(found, as_of.1);
         (open.fresh, open.seq) = as_of;
         open.meet(now.ticks);
         self.out.say(Say::Board(board.clone()));
-        self.hand_back_homeless();
         self.go_settings(board, now);
     }
 
@@ -736,7 +826,6 @@ impl Boards {
         open.seq = seq;
         let mut people: Vec<Id> = vec![];
         let mut edit = Edit::Nothing;
-        let mut deleted = None;
         if let Some(live) = &mut open.live {
             match (kind, data) {
                 ("board", Some(data)) => {
@@ -752,7 +841,6 @@ impl Boards {
                     if let Ok(change) = CardChange::deserialize(data) {
                         edit = Edit::from(&change);
                         let card = change.id.clone();
-                        deleted = change.card.is_none().then(|| card.clone());
                         people.extend(change.card.iter().flat_map(|c| c.assignees.clone()));
                         live.card_changed(change);
                         open.touch(&card);
@@ -761,7 +849,7 @@ impl Boards {
                 ("column", Some(data)) => {
                     if let Ok(change) = ColumnOrder::deserialize(data) {
                         edit = Edit::Put(Piece::Order(change.clone()));
-                        live.column_changed(change);
+                        live.column_changed(change, seq);
                     }
                 }
                 _ => {}
@@ -772,15 +860,8 @@ impl Boards {
             seq,
             edit,
         });
-        // One that is open hands its words back when its own stream closes.
-        if let Some(card) = deleted {
-            self.lose_left(board, &card);
-        }
         self.name_all(people.iter());
         self.out.say(Say::Board(board.clone()));
-        if kind == "board" {
-            self.hand_back_homeless();
-        }
         self.go_settings(board, now);
     }
 
@@ -852,6 +933,8 @@ impl Boards {
         };
         let open = self.boards.get(board);
         match of {
+            // The mail itself comes back.
+            Words::Mail => vec![],
             Words::Board => {
                 if open.is_some_and(|open| open.loaded) {
                     return vec![];
@@ -864,7 +947,7 @@ impl Boards {
                 texts.collect()
             }
             Words::Card(card) => {
-                if self.cards.get(card).is_some_and(|sheet| sheet.loaded) {
+                if self.has_fields(card) {
                     return vec![];
                 }
                 let title = open.and_then(|open| open.card(card));
@@ -879,17 +962,16 @@ impl Boards {
         }
     }
 
-    /// A card is deleted that nobody has open. What someone was writing there comes back too.
-    fn lose_left(&mut self, board: &Id, card: &Id) {
-        let of = Words::Card(card.clone());
-        let rescued = self.take_left(board, &of);
-        if !rescued.is_empty() {
-            self.keep_words(board.clone(), of, String::new());
-            self.rescue(rescued);
-        }
-        if !self.cards.contains_key(card) {
-            self.hand_back_card(card);
-        }
+    /// Whether the fields of this card have its texts, so that the store can have older ones.
+    pub(crate) fn has_fields(&self, card: &Id) -> bool {
+        let sheet = self.cards.get(card);
+        sheet.is_some_and(|sheet| sheet.loaded && !sheet.fresh.is_gone())
+    }
+
+    /// What the store has in this place. Empty if there is nothing.
+    pub(crate) fn left_of(&self, board: &Id, of: &Words) -> &str {
+        let kept = self.left.get(&(board.clone(), of.clone()));
+        kept.map(String::as_str).unwrap_or_default()
     }
 
     /// Every text that someone hasn't finished, as the store has it, and on which board.
@@ -898,7 +980,7 @@ impl Boards {
         all.map(|((board, of), words)| (board, of, words.as_str()))
     }
 
-    fn keep_words(&mut self, board: Id, of: Words, text: String) {
+    pub(crate) fn keep_words(&mut self, board: Id, of: Words, text: String) {
         let place = (board, of);
         if text.is_empty() {
             self.left.remove(&place);
@@ -990,10 +1072,23 @@ impl Boards {
         let Ok(found) = CardSnapshot::deserialize(data) else {
             return;
         };
-        if !self.cards.contains_key(card) {
+        let Some(sheet) = self.cards.get_mut(card) else {
+            return;
+        };
+        let was_gone = sheet.fresh.is_gone();
+        if was_gone && !sheet.again.is_asked() {
             return;
         }
+        sheet.again = Again::default();
         let board = found.card.board.clone();
+        if was_gone {
+            // What someone wrote here can still be on this device.
+            let kept = self.left_of(&board, &Words::Card(card.clone())).to_owned();
+            if let Some(sheet) = self.cards.get_mut(card) {
+                sheet.loaded = true;
+                sheet.forms.found(kept);
+            }
+        }
         self.show_card(card, found, Fresh::Now);
         self.place(card, &board);
         self.meet_card(card, now);
@@ -1071,8 +1166,24 @@ impl Boards {
     }
 
     /// It is deleted, or its board isn't for this person any more.
-    fn lose_card(&mut self, card: &Id) {
+    fn lose_card(&mut self, card: &Id, now: Now) {
         let board = self.cards.get(card).and_then(|sheet| sheet.board.clone());
+        let is_open = |board: &Id| {
+            let open = self.boards.get(board);
+            open.is_some_and(|open| !open.fresh.is_gone())
+        };
+        if let Some(board) = board.clone().filter(is_open) {
+            // The store has the last words too then, and the board shows them. If that goes as
+            // well, they are handed back with it.
+            let fields = self.has_fields(card);
+            let sheet = self.cards.get_mut(card).filter(|_| fields);
+            if let Some(text) = sheet.and_then(|sheet| sheet.forms.keep(now.ticks, true)) {
+                self.keep_words(board, Words::Card(card.clone()), text);
+            }
+            let _ = self.empty_card(card, words::CARD_GONE);
+            self.stop_uploads(|upload| upload.card == *card);
+            return;
+        }
         let rescued = self.empty_card(card, words::CARD_GONE);
         if let Some(board) = board {
             // If the board went too, this does nothing any more.
@@ -1080,7 +1191,6 @@ impl Boards {
         }
         self.stop_uploads(|upload| upload.card == *card);
         self.rescue(rescued);
-        self.hand_back_card(card);
     }
 
     fn empty_card(&mut self, card: &Id, why: &str) -> Vec<Rescued> {
@@ -1134,6 +1244,27 @@ impl Boards {
         }
     }
 
+    /// Asks once more what the files of this card are.
+    pub fn look_again(&mut self, card: &Id, now: Now) -> Out {
+        if let Some(sheet) = self.cards.get_mut(card) {
+            sheet.ask_again(now.ticks);
+        }
+        self.finish(now)
+    }
+
+    fn files_due(&mut self, now: Now) {
+        let due = self.cards.values_mut().filter_map(|sheet| {
+            let at = sheet.files_at.filter(|_| sheet.holds > 0)?;
+            (at <= now.ticks).then(|| {
+                sheet.files_at = None;
+                sheet.id.clone()
+            })
+        });
+        for card in due.collect::<Vec<_>>() {
+            self.ask_files(&card);
+        }
+    }
+
     // Answers.
 
     /// The answer to a [`Want::Ask`].
@@ -1169,14 +1300,29 @@ impl Boards {
                 let found = parse::<Vec<Attachment>>(answer);
                 let sheet = self.cards.get_mut(&card);
                 let sheet = sheet.filter(|sheet| !sheet.fresh.is_gone());
-                if let (Some(sheet), Ok(found)) = (sheet, found) {
-                    let mut found: BTreeMap<Id, Attachment> =
-                        found.into_iter().map(|one| (one.id.clone(), one)).collect();
-                    for id in ids {
-                        let about = found.remove(&id).map(Into::into);
-                        sheet.files.insert(id, about);
+                if let Some(sheet) = sheet {
+                    match found {
+                        Ok(found) => {
+                            let found = found.into_iter().map(|one| (one.id.clone(), one));
+                            let mut found: BTreeMap<Id, Attachment> = found.collect();
+                            for id in ids {
+                                let about = found.remove(&id).map(Into::into);
+                                sheet.files.insert(id, about);
+                            }
+                            (sheet.unknown, sheet.files_tries) = (None, 0);
+                            sheet.touch(now.ticks);
+                            // One question has room for only so many.
+                            self.ask_files(&card);
+                        }
+                        Err(failure) => {
+                            let pause = FILES_AGAIN << sheet.files_tries;
+                            let pause = pause.max(failure.retry_after_ms.unwrap_or(0));
+                            sheet.files_tries += 1;
+                            let again = sheet.files_tries < FILES_TRIES;
+                            sheet.files_at = again.then_some(now.ticks + pause);
+                            sheet.unknown = Some(failure.message);
+                        }
                     }
-                    sheet.touch(now.ticks);
                     self.out.say(Say::Card(card));
                 }
             }
@@ -1206,12 +1352,19 @@ impl Boards {
                 self.knows_left = true;
                 // Also if nothing was there: until now nobody knew.
                 self.out.say(Say::List);
+                let mut loose = vec![];
                 for (board, of, text) in words {
+                    if of == Words::Mail {
+                        loose.push((board.clone(), text.clone()));
+                    }
                     let place = (board, of);
                     // Someone can have thrown it away since.
                     if !self.unkept.contains_key(&place) {
                         self.left.entry(place).or_insert(text);
                     }
+                }
+                for (board, kept) in loose {
+                    self.found_loose(&board, &kept);
                 }
                 if let Some(kept) = kept
                     && self.fresh == Fresh::Loading
@@ -1437,8 +1590,13 @@ impl Boards {
     pub(crate) fn finish(&mut self, now: Now) -> Out {
         self.go_uploads(now);
         self.give_up_settings(now);
+        if self.online {
+            self.files_due(now);
+            self.look_for_lost(now);
+        }
         self.write_down(now, false);
         self.write_again(now, false);
+        self.look_for_strays();
         self.sweep(now);
         let boards = self.boards.values().flat_map(|open| {
             let beaten = match &open.sent {
@@ -1455,7 +1613,18 @@ impl Boards {
         let uploads = self.uploads.iter().filter(|_| self.online);
         let uploads = uploads.map(Sending::wake);
         let again = self.unkept.values().map(|own| own.again);
-        let next = boards.chain(cards).chain(uploads).chain(again);
+        let files = self
+            .cards
+            .values()
+            .filter(|own| self.online && own.holds > 0);
+        let files = files.map(|sheet| sheet.files_at);
+        let lost = self.boards.values().filter(|open| open.holds > 0);
+        let lost = lost.map(|open| open.again.wake());
+        let own = self.cards.values().filter(|sheet| sheet.holds > 0);
+        let lost = lost.chain(own.map(|sheet| sheet.again.wake()));
+        let lost = lost.chain([self.again.wake()]).filter(|_| self.online);
+        let next = boards.chain(cards).chain(uploads).chain(again).chain(files);
+        let next = next.chain(lost);
         let next = next.flatten().min();
         let mut out = std::mem::take(&mut self.out);
         out.wake = next.map(|at| at.saturating_sub(now.ticks));

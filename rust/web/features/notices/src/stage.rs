@@ -61,6 +61,19 @@ fn words(notice: &Notice) -> String {
     all.join("\n")
 }
 
+/// Said after the address of a channel whose messages aren't on screen. No address has a blank.
+const COVERED: &str = " covered";
+
+/// Whether something takes the place of the messages in the channel on screen, as a thread does
+/// on a narrow page. The stylesheet decides that, so this looks.
+fn is_covered() -> bool {
+    let list =
+        document().query_selector("[data-view]:not([inert]) .conversation:not(.thread) .timeline");
+    list.ok()
+        .flatten()
+        .is_some_and(|list| list.client_height() == 0)
+}
+
 impl Stage {
     pub fn new(shell: Shell) -> Self {
         Self {
@@ -119,21 +132,28 @@ impl Stage {
 
     fn say(&self, what: &Value) {
         if let Some(others) = &self.others {
-            let _ = others.post_message(&JsValue::from_str(&what.to_string()));
+            let what = serde_json::to_string(what).unwrap_or_default();
+            let _ = others.post_message(&JsValue::from_str(&what));
         }
     }
 
     // What is in front of someone.
 
-    /// Notes what this tab shows, if it has the focus, and tells the others.
-    pub fn is_front(&self, route: Option<&Route>) {
+    /// Notes what this tab shows, if it has the focus, and tells the others. True if that is
+    /// something else than before.
+    pub fn is_front(&self, route: Option<&Route>) -> bool {
         let focused = document().has_focus().unwrap_or(false);
-        let route = route.filter(|_| focused).map(Route::to_string);
+        let route = route.filter(|_| focused).map(|route| {
+            let covered = if is_covered() { COVERED } else { "" };
+            format!("{route}{covered}")
+        });
         // Also a page such as the settings counts, because someone is there.
         let now: Vec<String> = route.into_iter().collect();
-        if self.own.replace(now.clone()) != now {
+        let is_new = self.own.replace(now.clone()) != now;
+        if is_new {
             self.say(&json!({"is": "front", "tab": self.me, "front": now}));
         }
+        is_new
     }
 
     /// The page goes away.
@@ -147,9 +167,13 @@ impl Stage {
         let theirs = theirs.iter().flat_map(|(_, front)| front);
         let own = self.own.borrow();
         let all = own.iter().chain(theirs);
-        all.filter_map(|path| Route::parse(path))
-            .flat_map(|route| goal::places(&route))
-            .collect()
+        all.filter_map(|said| {
+            let path = said.strip_suffix(COVERED);
+            let route = Route::parse(path.unwrap_or(said))?;
+            Some(goal::places(&route, path.is_some()))
+        })
+        .flatten()
+        .collect()
     }
 
     // Showing.

@@ -1,7 +1,7 @@
 use std::cell::Cell;
 
 use aulora_account::{
-    Kept, Saved, Unopened,
+    Departed, Kept, Saved, Unopened,
     fixtures::{access, channel, direct, person, user, workspace},
 };
 use aulora_api::{
@@ -390,6 +390,7 @@ fn a_visit_is_saved_before_the_browser_opens_and_survives_the_app() {
         Event::Saved {
             ticket: *ticket,
             kept: true,
+            gone: Departed::Gone,
         },
         NOW,
     );
@@ -612,9 +613,32 @@ fn a_sign_in_that_wont_last_is_said() {
     let event = Event::Saved {
         ticket: ticket.expect("something to keep"),
         kept: false,
+        gone: Departed::Gone,
     };
+    // A phone gives up its whole file then, so that nobody comes back who has left.
     assert!(client.handle(event, NOW).is_empty());
     assert_eq!(status(&mut client), UNSAVED);
+}
+
+#[test]
+fn a_sign_in_that_is_still_there_is_said_too() {
+    let (mut client, _) = started(Ok(Saved {
+        accounts: vec![kept("mira"), kept("theo")],
+        visit: None,
+    }));
+    let number = client.accounts.all()[1].number;
+    let out = client.act(&Action::SignOut(number), &Typed::default(), NOW);
+    let ticket = out.iter().find_map(|one| match one {
+        Do::Keep { ticket, .. } => Some(*ticket),
+        _ => None,
+    });
+    let event = Event::Saved {
+        ticket: ticket.expect("something to keep"),
+        kept: true,
+        gone: Departed::Noted,
+    };
+    client.handle(event, NOW);
+    assert_eq!(status(&mut client), UNDELETED);
 }
 
 #[test]

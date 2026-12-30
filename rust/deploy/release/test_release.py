@@ -49,7 +49,7 @@ def facts(**changes):
         "confirmed": "aulora-2.0.0", "strays": [], "stores": STORES,
         "old_stores": OLD,
         "on_main": True, "published": ["aulora-2.0.0-rc.1"], "notes": True, "offer": True,
-        "checks": dict.fromkeys(release.WORKFLOWS, "success"), "reviewers": [1], "keys": KEYS,
+        "checks": dict.fromkeys(release.WORKFLOWS, "success"), "unguarded": [], "signed": False, "keys": KEYS,
         "parts": parts_with(*release.APPS), **changes,
     }
 
@@ -76,8 +76,9 @@ class Plan(unittest.TestCase):
             ({"checks": {**checks, "rust-deploy.yml": "failure"}}, "rust-deploy.yml is failure"),
             ({"checks": {}}, "ci.yml is missing"),
             ({"offer": False}, "source-offer.txt"),
-            ({"reviewers": []}, "asks nobody"),
-            ({"keys": ""}, "AULORA_RELEASE_KEYS"),
+            ({"unguarded": ["rust-release"]}, "the environment rust-release asks nobody"),
+            ({"unguarded": ["release-signing"]}, "the environment release-signing asks nobody"),
+            ({"keys": ""}, "keys.txt has no key"),
             ({"keys": KEYS.split(",")[0]}, "needs two different keys"),
             ({"keys": f"{KEYS.split(',')[0]} {KEYS.split(',')[0]}"}, "needs two different keys"),
             ({"keys": KEYS[:-6]}, "something else than a public key in place 2"),
@@ -90,6 +91,52 @@ class Plan(unittest.TestCase):
             plan, why = release.decide(facts(**{**change, "confirmed": ""}))
             self.assertFalse(plan["publish"])
             self.assertTrue(word == "typed out" or word in "\n".join(why), word)
+
+    def test_nothing_is_signed_before_somebody_has_to_agree(self):
+        """Not even in a dry run, whose packages are real ones."""
+        dry = {"confirmed": "", "signed": True}
+        with self.assertRaisesRegex(Refused, "nothing is signed.*\n- the environment release-signing"):
+            release.decide(facts(**dry, unguarded=["release-signing"]))
+        plan, why = release.decide(facts(**dry, unguarded=["rust-release"]))
+        self.assertFalse(plan["publish"])
+        # A dry run goes on, and says what a release would need: nobody typed the tag out either.
+        self.assertEqual(len(why), 2, why)
+        self.assertIn("typed out", why[0])
+        self.assertIn("the environment rust-release asks nobody", why[1])
+        environments = {
+            "guarded": {"protection_rules": [
+                {"type": "branch_policy"}, {"type": "required_reviewers", "reviewers": [{"type": "User"}]}]},
+            "nobody": {"protection_rules": [{"type": "required_reviewers", "reviewers": []}]},
+            "branches": {"protection_rules": [{"type": "branch_policy"}]},
+        }
+        with mock.patch.object(release, "gh", lambda path, missing: environments.get(path.split("/")[-1], missing)):
+            found = [name for name in (*environments, "missing") if release.is_guarded("o/r", name)]
+        self.assertEqual(found, ["guarded"])
+        plan = next(job for file, name, job in jobs() if (file, name) == ("rust-release.yml", "plan"))
+        self.assertIn("          SIGNED: ${{ inputs.signed }}\n", plan)
+
+    def test_the_trusted_keys_are_only_in_a_file(self):
+        """In a setting of the repository, one more key would go unnoticed."""
+        text = release.KEYS.read_text()
+        keys = release.read_keys(text)
+        self.assertIsNone(release.bad_keys(keys) if keys else None)
+        one, two = KEYS.split(",")
+        self.assertEqual(release.read_keys(f"# Words\n{one}  # in use\n\n {two}\n"), KEYS)
+        for file in (release.ROOT / ".github/workflows").glob("*.yml"):
+            self.assertNotIn("vars.AULORA_RELEASE_KEYS", file.read_text(), file.name)
+        ours = {name: job for file, name, job in jobs() if file == "rust-release.yml"}
+        takes = [name for name in ours if "${{ needs.plan.outputs.keys }}" in ours[name]]
+        self.assertEqual(takes, ["images", "programs", "signed", "publish"])
+        for name in takes:
+            self.assertRegex(ours[name], r"\n    needs: (plan|\[plan, .*\])\n")
+
+    def test_whoever_approves_sees_each_new_key(self):
+        one, two = KEYS.split(",")
+        self.assertEqual(release.trusted(KEYS, None, ""), [f"- `{one}`", f"- `{two}`"])
+        self.assertEqual(release.trusted("", None, ""), ["- nobody yet"])
+        self.assertEqual(release.trusted(KEYS, TAG, KEYS), [f"- `{one}`", f"- `{two}`"])
+        self.assertEqual(release.trusted(f"{one},another", TAG, KEYS), [
+            f"- `{one}`", f"- `another`: **new since {TAG}**", f"- `{two}`: **no longer, but in {TAG}**"])
 
     def test_nothing_gives_2x_the_old_channels(self):
         stores = {**STORES, "AULORA_ANDROID_TRACK": "alpha", "AULORA_IOS_PAGE": release.OLD_INVITATION}
@@ -119,11 +166,21 @@ class Plan(unittest.TestCase):
             ({"AULORA_IOS_GROUP": "Testers"}, {}, "need the IDs of groups, and not testers"),
             ({}, {"AULORA_1X_IOS_GROUP": "Friends"}, "need the IDs of groups, and not friends"),
             ({"AULORA_IOS_GROUP": "none"}, {}, "need the IDs of groups, and not none"),
+            # Both can't be true.
+            ({}, {"AULORA_1X_ANDROID_TRACK": "none"}, "1.x is in alpha. PLAY_TRACK uploads it there"),
+            ({}, {"AULORA_1X_IOS_GROUP": f"none, {group}"}, f"1.x is in {group}"),
         ]:
             with self.subTest(word=word, new=new, old=old):
                 why = release.channels({**STORES, **new}, {**OLD, **old})
                 self.assertEqual(len(why), 1, why)
                 self.assertIn(word, why[0])
+        # What uploads 1.x counts, also if the owner wrote that it is nowhere.
+        for track, word in (("beta", "in the channel of 1.x"), ("production", "in production")):
+            why = release.channels(
+                {**STORES, "AULORA_ANDROID_TRACK": track},
+                {**OLD, "AULORA_1X_ANDROID_TRACK": "none", "PLAY_TRACK": "beta"})
+            self.assertEqual(len(why), 2, why)
+            self.assertIn(f"android would get 2.x {word}", why[1])
         # An answer, and not only something left out.
         nowhere = {"AULORA_1X_ANDROID_TRACK": "none", "AULORA_1X_IOS_GROUP": "none"}
         self.assertEqual(release.channels({**STORES, "AULORA_ANDROID_TRACK": "production"}, nowhere), [])
@@ -341,6 +398,15 @@ class Keys(unittest.TestCase):
         self.assertIn("    needs: [plan, sign, signed]\n", ours["publish"])
         self.assertIn("needs.signed.result == 'success'", ours["publish"])
 
+    def test_every_action_is_pinned(self):
+        """Those of GitHub too, and in every workflow: several have to pass before a release."""
+        folder, found = release.ROOT / ".github", 0
+        for file in [*folder.glob("workflows/*.yml"), *folder.glob("actions/*/action.yml")]:
+            for used in re.findall(r"(?m)^ *(?:- )?uses: *(\S+)", file.read_text()):
+                found += 1
+                self.assertRegex(used, r"^(\./.*|docker://\S+@sha256:[0-9a-f]{64}|[^@]+@[0-9a-f]{40})$", file.name)
+        self.assertGreater(found, 100)
+
     def test_a_cache_or_a_moving_action_is_found(self):
         pinned = "a" * 40
         for step, said in [
@@ -512,6 +578,26 @@ if file and out != "/dev/null":
 OPERATOR = """#!/bin/sh
 if [ "$2" = show ]; then echo AULORA_VERSION=2.0.0; else exit 1; fi
 """
+# A registry whose tags are files. In REGISTRY stands how it answers for what it doesn't have.
+SKOPEO = """#!/usr/bin/env python3
+import hashlib, os, pathlib, sys
+images, args = pathlib.Path(os.environ["STORE"]) / "images", sys.argv[1:]
+if args[0] == "inspect":
+    if os.environ["REGISTRY"] == "away":
+        sys.exit("reading manifest: received unexpected HTTP status: 503 Service Unavailable")
+    name = args[-1].split("/")[-1]
+    image, _, digest = name.partition("@")
+    for file in images.iterdir():
+        content = file.read_text()
+        if file.name == name or (file.name.startswith(image + ":") and digest
+                                 and digest == "sha256:" + hashlib.sha256(content.encode()).hexdigest()):
+            print(content, end="")
+            sys.exit()
+    sys.exit(os.environ["REGISTRY"] or "reading manifest: manifest unknown")
+if args[0] == "copy":
+    source, target = args[-2:]
+    (images / target.split("/")[-1]).write_text("image of " + source.split("/")[-1].split(":")[0])
+"""
 # Those that the steps have, each with what it means here.
 CONDITIONS = {
     None: lambda failed, out: not failed,
@@ -542,7 +628,7 @@ class Publish(unittest.TestCase):
         self.place = pathlib.Path(place.name)
         tools = self.place / "tools"
         tools.mkdir()
-        for name, text in {"gh": GH, "curl": CURL, "skopeo": "#!/bin/sh\n"}.items():
+        for name, text in {"gh": GH, "curl": CURL, "skopeo": SKOPEO, "sleep": "#!/bin/sh\n"}.items():
             (tools / name).write_text(text)
             (tools / name).chmod(0o755)
         self.approved = self.place / "approved"
@@ -562,7 +648,9 @@ class Publish(unittest.TestCase):
         release.sums(self.approved)
         self.private, public = key_pair(3)
         self.public = f"{public},{key_pair(4)[1]}"
-        digests = json.dumps(dict.fromkeys(release.IMAGES, "sha256:0")).encode()
+        digests = json.dumps({
+            name: "sha256:" + hashlib.sha256(f"image of {name}".encode()).hexdigest() for name in release.IMAGES
+        }).encode()
         with tarfile.open(self.place / "images.tar", "w") as tar:
             entry = tarfile.TarInfo("digests.json")
             entry.size = len(digests)
@@ -573,7 +661,7 @@ class Publish(unittest.TestCase):
         """A GitHub without any release of 2.x."""
         self.store = self.place / "store"
         shutil.rmtree(self.store, ignore_errors=True)
-        for name in ("releases", "drafts"):
+        for name in ("releases", "drafts", "images"):
             (self.store / name).mkdir(parents=True)
         # What the job `sign` hands on. Whoever repeats what failed gets it once more.
         shutil.rmtree(self.place / "signature", ignore_errors=True)
@@ -582,7 +670,7 @@ class Publish(unittest.TestCase):
         folder = self.store / "releases" / tag
         return {path.name: path.read_bytes() for path in folder.iterdir()} if folder.exists() else {}
 
-    def attempt(self, broken="", hidden="", swapped=""):
+    def attempt(self, broken="", hidden="", swapped="", registry=""):
         """Runs the jobs once, and those that worked not again. Uploads to the release `broken`
         fail."""
         temp = self.place / "temp"
@@ -598,7 +686,7 @@ class Publish(unittest.TestCase):
         env = {
             **os.environ, "PATH": f"{self.place / 'tools'}:{os.environ['PATH']}",
             "STORE": str(self.store), "BROKEN": broken, "RUNNER_TEMP": str(temp),
-            "HIDDEN": hidden, "SWAPPED": swapped, "AULORA_RELEASE_KEYS": self.public,
+            "HIDDEN": hidden, "SWAPPED": swapped, "REGISTRY": registry, "AULORA_RELEASE_KEYS": self.public,
             "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(release.ROOT),
             "GITHUB_REPOSITORY": "owner/Aulora", "GH_REPO": "owner/Aulora",
             "GITHUB_REPOSITORY_OWNER": "owner", "GITHUB_ACTOR": "owner", "GITHUB_SHA": "c" * 40,
@@ -723,6 +811,34 @@ class Publish(unittest.TestCase):
         self.assertEqual((self.files("apps-stable"), self.files("server-stable")), ({}, {}))
         ran, failed, said = self.attempt()
         self.assertFalse(failed, said)
+
+    def test_no_image_is_replaced(self):
+        tag = "aulora-push:2.0.0"
+        images = self.store / "images"
+        (images / tag).write_text("What an earlier attempt pushed")
+        before = "What an earlier attempt pushed"
+        for registry, word in (("", "is another image already"), ("away", "doesn't say whether")):
+            with self.subTest(word):
+                ran, failed, said = self.attempt(registry=registry)
+                self.assertTrue(failed)
+                self.assertIn(word, said)
+                # Not even one of the others.
+                self.assertEqual({one.name: one.read_text() for one in images.iterdir()}, {tag: before})
+                self.assertEqual(self.files(TAG), {})
+        # Without an answer nobody knows that there is none either.
+        (images / tag).unlink()
+        self.assertTrue(self.attempt(registry="away")[1])
+        self.assertEqual([*images.iterdir()], [])
+
+    def test_the_first_images_make_their_packages(self):
+        # What a registry says about a package that nobody has made yet.
+        for registry in ("", "name unknown", "requested access to the resource is denied"):
+            with self.subTest(registry):
+                self.fresh()
+                ran, failed, said = self.attempt(registry=registry)
+                self.assertFalse(failed, said)
+                images = {one.name: one.read_text() for one in (self.store / "images").iterdir()}
+                self.assertEqual(images, {f"aulora-{name}:2.0.0": f"image of {name}" for name in release.IMAGES})
 
     def test_nothing_is_uploaded_over_a_public_version(self):
         there = self.store / "releases" / TAG

@@ -7,7 +7,7 @@ use aulora_api::{
 };
 use aulora_client_chat::{
     ById,
-    unread::{Total, keep, total},
+    unread::{Total, Turns, total},
 };
 use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_shell::Shared;
@@ -25,6 +25,8 @@ const SOON: Duration = Duration::from_millis(300);
 pub struct Counts {
     workspace: Workspace,
     unread: Shared<ById<Unread>>,
+    /// Which of two counts is the newer one.
+    turns: StoredValue<Turns>,
     /// Grows when this account saw or followed a thread somewhere.
     threads: Shared<u32>,
     following: StoredValue<ById<Subscription>, LocalStorage>,
@@ -44,6 +46,7 @@ pub(crate) fn begin() {
     let counts = Counts {
         workspace,
         unread: Shared::new(ById::new()),
+        turns: StoredValue::new(Turns::default()),
         threads: Shared::new(0),
         following: StoredValue::new_local(ById::new()),
         asking: StoredValue::new(false),
@@ -97,6 +100,25 @@ impl Counts {
         self.unread.with(|unread| unread.get(channel).cloned())
     }
 
+    /// Something else whenever a channel has moved on: by a new message, one that was
+    /// deleted, or a change of one that has replies.
+    pub fn activity(&self) -> (usize, i64) {
+        self.unread.with(|unread| {
+            let places = unread.values().map(|one| one.cursor);
+            (unread.len(), places.sum::<i64>())
+        })
+    }
+
+    fn take(&self, all: &mut ById<Unread>, one: Unread, turn: u64) {
+        let known = all.get(&one.channel);
+        let taken = self
+            .turns
+            .try_update_value(|turns| turns.takes(&one, turn, known));
+        if taken == Some(true) {
+            all.insert(one.channel.clone(), one);
+        }
+    }
+
     /// Ask for the list of threads again when this changes.
     pub fn threads_changed(&self) -> Signal<u32> {
         self.threads.signal()
@@ -145,6 +167,8 @@ impl Counts {
                     channels: some.to_vec(),
                 };
                 let http = counts.workspace.shell().http();
+                let turn = counts.turns.try_update_value(Turns::ask);
+                let turn = turn.unwrap_or_default();
                 // The next connection asks again.
                 let Ok(found) = http.ask(&question).await else {
                     return;
@@ -161,7 +185,7 @@ impl Counts {
                     for one in found {
                         // It can be gone since the question.
                         if visible.with_untracked(|c| c.contains_key(&one.channel)) {
-                            keep(unread, one);
+                            counts.take(unread, one, turn);
                         }
                     }
                 });
@@ -188,7 +212,9 @@ impl Counts {
                 _ => return,
             };
             if let Some(one) = read::<Unread>(data) {
-                counts.unread.update(|unread| keep(unread, one));
+                counts
+                    .unread
+                    .update(|unread| counts.take(unread, one, Turns::EVENT));
             }
         });
         self.following.update_value(|following| {

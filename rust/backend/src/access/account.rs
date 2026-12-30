@@ -1,6 +1,6 @@
 //! What identity and bots report about accounts, and how anyone becomes a member.
 use super::{
-    Permissions, audit, audit_as, conversations_changed, marks, member_changed, settings,
+    Permissions, audit, audit_as, conversations_changed, invites, marks, member_changed, settings,
     someone_changed,
     store::{self, bits, change},
     views,
@@ -283,7 +283,8 @@ pub(crate) async fn account_deleted(ctx: &mut Ctx, user: &Id) -> Result<()> {
 }
 
 /// Removes the member with their roles and channels. Conversations stay: they
-/// also belong to the others, and nobody outside the workspace can read them.
+/// also belong to the others, and nobody outside the workspace can read them. What they
+/// could go on using from outside ends here too, see [`Cleanup::left`].
 pub(super) async fn end_membership(ctx: &mut Ctx, user: &Id) -> Result<()> {
     sqlx::query(
         "DELETE FROM channel_members m USING channels c
@@ -297,6 +298,8 @@ pub(super) async fn end_membership(ctx: &mut Ctx, user: &Id) -> Result<()> {
         .bind(user.as_str())
         .execute(ctx.db())
         .await?;
+    invites::left(ctx, user).await?;
+    ctx.member_left(user).await?;
     member_changed(ctx, user);
     someone_changed(ctx, user);
     Ok(())

@@ -119,7 +119,7 @@ impl Rooms {
             | Told::Version { .. }
             | Told::Unsaved
             | Told::Untold
-            | Told::Undeleted => vec![],
+            | Told::Undeleted { .. } => vec![],
         }
     }
 

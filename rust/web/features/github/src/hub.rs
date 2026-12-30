@@ -44,7 +44,7 @@ pub struct Hub {
     pub sent: RwSignal<Option<(Id, Sent)>>,
     /// Comments that a view waits for.
     waits: StoredValue<BTreeSet<Id>>,
-    /// Comments that wait for the server's answer.
+    /// Comments that wait for the server's answer, or first for this browser.
     leaving: StoredValue<BTreeSet<Id>>,
     /// Somebody looks again in a moment, and how often that was so.
     sleeps: StoredValue<bool>,
@@ -241,12 +241,33 @@ impl Hub {
     }
 
     /// A view wants this sent, and says by itself what came of it.
-    pub fn send(self, one: Going) {
-        self.waits.update_value(|waits| {
-            waits.insert(one.id.clone());
+    ///
+    /// Nothing leaves before this browser has it. Otherwise nobody would know after a crash that
+    /// it was sent, and somebody would send it twice. If this is false, nothing was sent, and the
+    /// words are still the view's.
+    pub async fn send(self, one: Going) -> bool {
+        let (id, round) = (one.id.clone(), self.round.get_value());
+        self.leaving.update_value(|leaving| {
+            leaving.insert(id.clone());
         });
-        change(self.shell, self.going, &|all| all.push(one.clone()));
+        let is_taken = change(self.shell, self.going, &|all| all.push(one.clone()));
+        let is_kept = is_taken && settled(self.shell).await;
+        // Somebody else is here now. What is stored goes on when they are back.
+        if self.round.get_value() != round {
+            return is_kept;
+        }
+        self.leaving.update_value(|leaving| {
+            leaving.remove(&id);
+        });
+        if !is_kept {
+            self.forget(&id);
+            return false;
+        }
+        self.waits.update_value(|waits| {
+            waits.insert(id);
+        });
         self.leave(one);
+        true
     }
 
     /// Its words are somewhere else now, or nobody wants them any more.
@@ -263,7 +284,7 @@ impl Hub {
     }
 
     /// Gives it to the server, also after the page was loaded again. The server takes the same one
-    /// only once.
+    /// only once. This browser has it by then: see [`Hub::send`].
     fn leave(self, one: Going) {
         let (id, round) = (one.id, self.round.get_value());
         let Some(once) = one.once else {
@@ -279,7 +300,6 @@ impl Hub {
             return;
         }
         spawn_local(async move {
-            settled(self.shell).await;
             let end = once.run(self.shell).await;
             // The next round goes on with it.
             if self.round.get_value() != round {

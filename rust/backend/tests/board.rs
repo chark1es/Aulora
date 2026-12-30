@@ -440,7 +440,7 @@ async fn limits_hold_when_two_people_act_at_once() {
             run(&server, "theo", to(&two, "doing", None))
         );
         let refused = match (a, b) {
-            (Ok(()), Err(e)) | (Err(e), Ok(())) => e.code(),
+            (Ok(_), Err(e)) | (Err(e), Ok(_)) => e.code(),
             other => panic!("{other:?}"),
         };
         assert_eq!(refused, Code::Conflict);
@@ -1113,7 +1113,8 @@ async fn a_board_is_followed_and_resumed_without_a_gap() {
     drop(vera);
 
     // While away: a move, a new card, a comment and a rename.
-    run(&server, "mira", to(&one, "done", None)).await.unwrap();
+    let moved = run(&server, "mira", to(&one, "done", None)).await.unwrap();
+    assert_eq!(moved, cursor, "whatever comes after that has the move");
     let two = card(&server, &board, "todo", "Two").await;
     run(&server, "mira", say(&two, "Hello")).await.unwrap();
     let rename = UpdateBoard {

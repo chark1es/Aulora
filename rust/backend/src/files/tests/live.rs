@@ -775,10 +775,16 @@ async fn an_edit_takes_away_no_name_that_somebody_needs() {
     let Some(rig) = Rig::new(&["one"]).await else {
         return;
     };
-    // Another program's, another person's, and one that only looks like this server's.
+    // Another program's, another person's, and two that only look like this server's.
     let other = format!("aulora-{}-{}", "0".repeat(32), "a".repeat(24));
     let short = format!("aulora-{}-total", rig.doc.id);
-    let theirs = ["aulora-total", other.as_str(), short.as_str()];
+    let alike = format!("aulora-{}-{}", rig.doc.id, "b".repeat(24));
+    let theirs = [
+        "aulora-total",
+        other.as_str(),
+        short.as_str(),
+        alike.as_str(),
+    ];
     for name in theirs {
         let range = json!({"startIndex": 1, "endIndex": 2, "tabId": "t.0"});
         rig.theirs(json!([{"createNamedRange": {"name": name, "range": range}}]));
@@ -803,7 +809,7 @@ async fn an_edit_takes_away_no_name_that_somebody_needs() {
     }
     assert_eq!(
         names().len(),
-        5,
+        6,
         "theirs, the lost one's and the last one's"
     );
     let answer = rig.send(&lost).await.unwrap();
@@ -815,7 +821,7 @@ async fn an_edit_takes_away_no_name_that_somebody_needs() {
     let last = rig.steps("d", &seen, vec![typed(0, "one!!!", 0, 0, "x")]);
     rig.send(&last).await.unwrap();
     let left = names();
-    assert_eq!(left.len(), 4, "{left:?}");
+    assert_eq!(left.len(), 5, "{left:?}");
     for name in theirs {
         assert!(left.iter().any(|one| one == name), "{name}: {left:?}");
     }

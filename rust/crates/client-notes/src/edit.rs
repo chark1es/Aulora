@@ -1,5 +1,6 @@
 //! Writing in a note while others may do the same. Nothing that was typed is
 //! lost: it is a draft until the server has it.
+use crate::diff::{Kind, lines};
 use aulora_api::{
     Id, decode,
     notes::{Note, UpdateNote},
@@ -71,6 +72,19 @@ fn same_title(one: &str, other: &str) -> bool {
 fn same_body(one: &str, other: &str) -> bool {
     one == other
 }
+
+/// A stored edit with the words that belong to its author: see [`Editing::stored_with_words`].
+#[derive(Serialize)]
+struct WithWords<'a> {
+    base: &'a Text,
+    text: &'a Text,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sent: Option<&'a Sent>,
+    words: String,
+}
+
+/// A store takes no longer draft.
+const LONGEST: usize = 1024 * 1024;
 
 type Same = fn(&str, &str) -> bool;
 
@@ -153,6 +167,42 @@ impl Editing {
             kept.sent = None;
         }
         serde_json::to_string(&kept).unwrap_or_default()
+    }
+
+    /// The same with [`Editing::own_words`] in the field `words`, for a client that gives them back
+    /// from the draft alone once nobody may read the note any more.
+    pub fn stored_with_words(&self) -> String {
+        let stored = self.stored();
+        if stored.is_empty() {
+            return stored;
+        }
+        let whole = WithWords {
+            base: &self.base,
+            text: &self.text,
+            // The text says it already otherwise.
+            sent: self.sent.as_ref().filter(|_| self.is_newer()),
+            words: self.own_words(),
+        };
+        let whole = serde_json::to_string(&whole).unwrap_or_default();
+        // The edit itself matters more.
+        if whole.is_empty() || whole.len() > LONGEST {
+            stored
+        } else {
+            whole
+        }
+    }
+
+    /// The lines that this person wrote and that aren't saved, without anything that was there
+    /// before. Empty if there are none.
+    pub fn own_words(&self) -> String {
+        let mut own = vec![];
+        if !same_title(&self.text.title, &self.base.title) {
+            own.push(self.text.title.trim());
+        }
+        let changes = lines(&self.base.body, &self.text.body);
+        let added = changes.iter().filter(|line| line.kind == Kind::Added);
+        own.extend(added.map(|line| line.text));
+        own.join("\n").trim().to_owned()
     }
 
     pub fn restored(draft: &str) -> Option<Self> {
@@ -319,6 +369,25 @@ pub(crate) mod tests {
             Next::Send(command) => *command,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_draft_has_the_words_of_its_author_and_nobody_elses() {
+        let mut own = Editing::new(&note("Trip", "Bring a map\nMeet at six", 1));
+        assert_eq!(own.stored_with_words(), "");
+        own.text.body = "Bring a map\nBring a rope\nMeet at six".into();
+        assert_eq!(own.own_words(), "Bring a rope");
+        let stored = own.stored_with_words();
+        let whole: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(whole["words"], "Bring a rope");
+        assert_eq!(Editing::restored(&stored), Some(own.clone()));
+        own.text.title = "Long trip".into();
+        assert_eq!(own.own_words(), "Long trip\nBring a rope");
+        // Whoever only took something out has nothing to copy.
+        let mut less = Editing::new(&note("Trip", "one\ntwo", 1));
+        less.text.body = "one".into();
+        assert_eq!(less.own_words(), "");
+        assert!(!less.stored_with_words().is_empty());
     }
 
     #[test]
