@@ -177,7 +177,8 @@ pub(super) async fn claim(ctx: &mut Ctx, meeting: &mut Row, call: &Id) -> Result
     set_call(ctx.db(), &meeting.id, Some(call)).await?;
     meeting.call = Some(call.clone());
     plan::changed(ctx, &meeting.id);
-    Ok(())
+    // Its guests are now the business of those who may join the meeting.
+    guests::tell_again(ctx, None, Some(call)).await
 }
 
 impl Handle for JoinMeeting {

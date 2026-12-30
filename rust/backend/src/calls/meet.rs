@@ -207,6 +207,12 @@ pub(crate) async fn people_in(db: &mut PgConnection, call: &Id) -> Result<Vec<(I
         .collect())
 }
 
+/// Whether a moderator has put this person out of a call and hasn't let them in again.
+pub(crate) async fn is_removed(db: &mut PgConnection, call: &Id, user: &Id) -> Result<bool> {
+    let (_, removed) = store::limits(db, call, user).await?;
+    Ok(removed)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Seating {
     Seated,

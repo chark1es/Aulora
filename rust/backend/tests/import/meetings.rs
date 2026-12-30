@@ -44,7 +44,11 @@ async fn what_was_planned_and_said_in_1x_is_still_there() {
     world
         .sql(
             "UPDATE workspace SET settings = jsonb_set(settings, '{addons}',
-                '[\"scheduledCalls\", \"guestCalls\", \"transcription\"]')",
+                '[\"scheduledCalls\", \"guestCalls\", \"transcription\"]');
+             -- A link works while whoever made it may join: here nobody could, and mira was in a
+             -- timeout.
+             UPDATE roles SET permissions = permissions | (1 << 23) WHERE id = 'everyone';
+             UPDATE members SET timeout_until = NULL WHERE user_id = 'mira';",
         )
         .await;
     let server = world.serve().await.unwrap();

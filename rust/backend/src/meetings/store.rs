@@ -288,6 +288,8 @@ pub(super) struct Standing {
     pub administrator: bool,
     /// A host has let them in.
     pub admitted: bool,
+    /// Belongs there, also while the door is closed.
+    pub named: bool,
     /// May join without asking, whatever the time is.
     pub allowed: bool,
 }
@@ -314,15 +316,67 @@ pub(super) async fn standing(
     .fetch_one(&mut *db)
     .await?;
     let administrator = viewer.is_administrator();
-    let named = administrator
+    let named = admitted
+        || administrator
         || !meeting.invite_only
         || viewer.is_listed(meeting, &invited_to(db, &meeting.id).await?);
     let passes = !meeting.locked || administrator || viewer.hosts(meeting);
     Ok(Standing {
         administrator,
         admitted,
+        named,
         allowed: admitted || (named && passes),
     })
+}
+
+/// Whether this person may be in a call of this channel, or without one in a room of its own, and
+/// no moderator has put them out of `call`. For a meeting ask [`is_invited`] too.
+pub(super) async fn connects(
+    db: &mut PgConnection,
+    user: &Id,
+    channel: Option<&Id>,
+    call: Option<&Id>,
+    now: i64,
+) -> Result<bool> {
+    let scope = channel.map_or(Scope::Workspace, |channel| Scope::Channel(channel.clone()));
+    match access::allowed(&mut *db, user, Permission::Connect, &scope, now).await {
+        Ok(_) => {}
+        Err(Error::Failure(_)) => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    Ok(match call {
+        Some(call) => !calls::is_removed(db, call, user).await?,
+        None => true,
+    })
+}
+
+/// Whether this person belongs in a meeting. A door that is closed or not open yet changes
+/// nothing about that.
+pub(super) async fn is_invited(
+    db: &mut PgConnection,
+    user: &Id,
+    meeting: &Row,
+    now: i64,
+) -> Result<bool> {
+    let viewer = match viewer(&mut *db, user, now).await {
+        Ok(viewer) => viewer,
+        Err(Error::Failure(_)) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    // Hosts write the list.
+    Ok(viewer.hosts(meeting) || standing(db, &viewer, meeting, now).await?.named)
+}
+
+/// Whether this person may join a meeting, now or once its door is open.
+pub(super) async fn may_join(
+    db: &mut PgConnection,
+    user: &Id,
+    meeting: &Row,
+    now: i64,
+) -> Result<bool> {
+    let (channel, call) = (meeting.channel.as_ref(), meeting.call.as_ref());
+    Ok(connects(&mut *db, user, channel, call, now).await?
+        && is_invited(db, user, meeting, now).await?)
 }
 
 /// Turns rows into what this viewer sees, and leaves out what they may not know

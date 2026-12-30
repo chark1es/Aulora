@@ -87,7 +87,7 @@ passed on as stored, so send only IDs.
   longer mailed.
 - **What somebody made to come in from outside ends with their membership:** links and codes for invites, except
   those for an address, links for guests, tokens of bots and addresses of webhooks. A feature with something like
-  that ends it in `Cleanup::left`.
+  that ends it in `Cleanup::left`. A link for guests also lets nobody in while whoever made it can't join there.
 - **Kicked people keep their conversations.** They can't read them until they return. In 1.x they
   got the same conversation back without being in it.
 - **Before anybody signs in,** `GET /v2/setup` says the workspace's name, its description and the text behind

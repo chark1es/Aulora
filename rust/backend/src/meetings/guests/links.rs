@@ -68,7 +68,7 @@ impl Link {
     pub fn works(&self, now: i64) -> bool {
         !self.revoked && self.expires_at > now && self.uses < self.max_uses
     }
-    fn wire(self) -> GuestLink {
+    fn wire(self, paused: bool) -> GuestLink {
         GuestLink {
             id: self.id,
             created_by: self.created_by,
@@ -77,8 +77,30 @@ impl Link {
             max_uses: self.max_uses,
             uses: self.uses,
             revoked: self.revoked,
+            paused,
             label: self.label,
         }
+    }
+}
+
+/// Whether whoever made this link may join there themselves. Otherwise somebody who has lost a
+/// channel could come back as their own guest.
+///
+/// It is asked at the door each time, and nothing is stored. So it holds for every way in which
+/// somebody can lose a place, and the link works again when they come back. The token of a bot
+/// ends for good instead, because it opens what it opens without anybody who answers.
+pub(super) async fn is_backed(db: &mut PgConnection, link: &Link, now: i64) -> Result<bool> {
+    let maker = &link.created_by;
+    if let Some(channel) = &link.channel {
+        let call = calls::call_in(&mut *db, channel).await?;
+        return meetings::connects(db, maker, Some(channel), call.as_ref(), now).await;
+    }
+    let Some(meeting) = &link.meeting else {
+        return Ok(false);
+    };
+    match meetings::find(&mut *db, meeting).await? {
+        Some(meeting) => meetings::may_join(db, maker, &meeting, now).await,
+        None => Ok(false),
     }
 }
 
@@ -106,10 +128,14 @@ pub(super) async fn by_code(
         "{LINK} WHERE l.code_hash = $1{suffix}"
     )))
     .bind(hash(code))
-    .fetch_optional(db)
+    .fetch_optional(&mut *db)
     .await?;
     let found = found.map(link).transpose()?;
-    found.filter(|link| link.works(now)).ok_or_else(unusable)
+    let found = found.filter(|link| link.works(now)).ok_or_else(unusable)?;
+    match is_backed(db, &found, now).await? {
+        true => Ok(found),
+        false => Err(unusable()),
+    }
 }
 
 /// The link that a guest came with, locked.
@@ -161,6 +187,13 @@ impl Handle for CreateGuestLink {
                 let end = meeting.ends_at() + GRACE_MS;
                 if !meeting.is_live() || end <= now {
                     return Err(Error::conflict("This meeting is over."));
+                }
+                // Seeing it isn't enough. Such a link would let nobody in.
+                if !meetings::may_join(ctx.db(), &user, &meeting, now).await? {
+                    return Err(Error::new(
+                        aulora_api::Code::Denied,
+                        "Only people who may join this meeting can invite guests to it.",
+                    ));
                 }
                 expires_at = expires_at.min(end);
             }
@@ -221,7 +254,7 @@ impl Handle for CreateGuestLink {
         }
         let about = json!({"maxUses": made.max_uses, "expiresAt": expires_at});
         access::audit(ctx, "guestCall.createLink", Some(&made.id), about).await?;
-        Ok(made.wire())
+        Ok(made.wire(false))
     }
 }
 
@@ -229,7 +262,8 @@ impl Handle for RevokeGuestLink {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let (user, now) = (ctx.user()?, ctx.now);
         access::require_addon(ctx.db(), Addon::GuestCalls).await?;
-        // Whoever manages all links, or made this one and may still make some.
+        // Whoever manages all links, or made this one and may still make some. Neither has to see
+        // where it leads: ending a link opens nothing, and the log names every link.
         let workspace = Scope::Workspace;
         let manage = Permission::ManageGuestAccess;
         let manages = match access::require(ctx.db(), &user, manage, &workspace, now).await {
@@ -306,10 +340,14 @@ impl Answer for GuestLinks {
         .bind(everyone)
         .bind(user.as_str())
         .bind(PAGE)
-        .fetch_all(db)
+        .fetch_all(&mut *db)
         .await?;
-        rows.into_iter()
-            .map(|raw| link(raw).map(Link::wire))
-            .collect()
+        let mut links = Vec::with_capacity(rows.len());
+        for raw in rows {
+            let one = link(raw)?;
+            let paused = one.works(now) && !is_backed(db, &one, now).await?;
+            links.push(one.wire(paused));
+        }
+        Ok(links)
     }
 }

@@ -15,10 +15,14 @@ pub(super) fn welcomes(meeting: &store::Row, standing: store::Standing, now: i64
 impl CallWatch for Gate {
     async fn moment(ctx: &mut Ctx, call: &CallInfo, moment: &CallMoment) -> Result<()> {
         match moment {
-            CallMoment::Joined(who) => transcripts::arrived(ctx, &call.id, who).await,
+            CallMoment::Joined(who) => {
+                transcripts::arrived(ctx, &call.id, who).await?;
+                guests::tell_again(ctx, Some(who), Some(&call.id)).await
+            }
             CallMoment::Left(who) => {
                 transcripts::departed(ctx, &call.id, who).await?;
-                guests::left(ctx, who).await
+                guests::left(ctx, who).await?;
+                guests::tell_again(ctx, Some(who), Some(&call.id)).await
             }
             CallMoment::Ended { .. } => {
                 transcripts::call_ended(ctx, &call.id).await?;
