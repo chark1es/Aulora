@@ -196,12 +196,19 @@ fn Write(whole: Whole) -> impl IntoView {
             mentions: names.with_untracked(|names| names.resolve(&body).users),
             body: body.clone(),
         };
+        let forgets = draft.forgets();
         spawn_local(async move {
             let sent = act(shell, &command).await.is_some();
             busy.try_set_value(false);
+            if !sent {
+                return;
+            }
             // It stays until the server has it. More can be written by now.
-            if sent && draft.text.try_with_untracked(|text| *text == typed) == Some(true) {
-                draft.text.set(String::new());
+            match draft.text.try_with_untracked(|text| *text == typed) {
+                Some(true) => draft.text.set(String::new()),
+                Some(false) => {}
+                // The card was closed meanwhile, and can be open again.
+                None => forgets(),
             }
         });
     };

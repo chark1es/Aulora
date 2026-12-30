@@ -166,6 +166,7 @@ fn NewItem(whole: Whole, items: Memo<Vec<ChecklistItem>>) -> impl IntoView {
     let drop = move |id: &str| lines.update(|lines| lines.retain(|own| own.id != id));
     let shell = whole.open.shell;
     let add = move |id: String, line: String| {
+        let user = shell.user().get_untracked();
         spawn_local(async move {
             let change = ItemChange::Add {
                 id: id.clone(),
@@ -191,7 +192,11 @@ fn NewItem(whole: Whole, items: Memo<Vec<ChecklistItem>>) -> impl IntoView {
                     }
                 }),
                 // The card is closed, and this with it.
-                None => shell.tell(format!("“{line}” wasn't added to the checklist. {why}")),
+                None if shell.user().get_untracked() == user => {
+                    shell.tell(format!("“{line}” wasn't added to the checklist. {why}"));
+                }
+                // Somebody else is here now.
+                None => {}
             }
         });
     };
