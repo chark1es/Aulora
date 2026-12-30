@@ -39,6 +39,10 @@ fn letters(text: &str) -> Option<u32> {
     (number > 0).then_some(number)
 }
 
+const DAYS: &str = "the file counts its days from another year now, so a date would be another one";
+/// What any formula counts as where rows are compared.
+const FORMULA: &str = "=";
+
 /// The cells of one row or column that hold something, in order.
 type Line = Vec<(u32, String)>;
 
@@ -52,7 +56,7 @@ fn lines(sheet: &Sheet, rows: bool) -> BTreeMap<u32, Line> {
         };
         let holds = match &cell.content {
             CellContent::Empty => continue,
-            CellContent::Formula(_) | CellContent::Unreadable => "=".to_owned(),
+            CellContent::Formula(_) | CellContent::Unreadable => FORMULA.to_owned(),
             other => format!("{other:?}"),
         };
         let (line, across) = if rows { (row, column) } else { (column, row) };
@@ -63,8 +67,20 @@ fn lines(sheet: &Sheet, rows: bool) -> BTreeMap<u32, Line> {
 
 /// Whether every row and column is certainly where it was, and it is the sheet that it was:
 /// other programs give the number of a removed one to the next.
+///
+/// If others hold something than before, only the last one shows that none came in between. Any
+/// formula looks like any other, and one that was filled down reads the same in the next row. So the
+/// last one has to be the very same, and hold something besides formulas.
 fn stands(own: &Sheet, theirs: &Sheet) -> bool {
-    let still = |rows| in_place(&lines(own, rows), &lines(theirs, rows));
+    let still = |rows: bool| {
+        let (old, new) = (lines(own, rows), lines(theirs, rows));
+        let is_told = |(at, line): (&u32, &Line)| {
+            let is_in = |row: u32, column: u32| *at == if rows { row } else { column };
+            line.iter().any(|(_, holds)| holds != FORMULA) && alike(own, theirs, is_in)
+        };
+        in_place(&old, &new)
+            && (old.keys().eq(new.keys()) || old.last_key_value().is_none_or(is_told))
+    };
     still(true) && still(false) && is_same(own, theirs)
 }
 
@@ -432,6 +448,10 @@ pub(super) fn fit(
                     || read.get(at).is_some_and(Option::is_some);
                 if counts && books.own.number(cell)? != books.theirs.number(cell)? {
                     return moved(NUMBER);
+                }
+                // A day is a number, too, and nobody says which of them is one.
+                if counts && books.own.model()?.from_1904 != books.theirs.model()?.from_1904 {
+                    return moved(DAYS);
                 }
             }
             Edit::SheetStructure(change) => books.fit(change)?,
