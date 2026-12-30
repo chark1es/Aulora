@@ -7,7 +7,7 @@
 use super::{
     KEPT, KEPT_MS, MARK, READ_MS, Trip, VIEW_MS, WRITE_MS, call,
     deck::{self, Deck, Shape, Slide},
-    doc::Par,
+    doc::{Par, same_looks},
     expired,
     journal::Known,
     on_its_way,
@@ -33,7 +33,7 @@ use aulora_drive_sync::DriveError;
 use aulora_google_drive::undone;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 /// How often an edit is fitted into what others have just written.
 const TRIES: usize = 3;
@@ -247,6 +247,20 @@ impl Decks<'_> {
         }
     }
 
+    /// The same for these letters and how each of them looks.
+    fn agree_in(
+        &self,
+        own: (usize, usize, usize),
+        theirs: (usize, usize, usize),
+        range: Range<usize>,
+    ) -> Result<(), Refusal> {
+        self.agree(own, theirs, |deck, par| {
+            let units = par.units.get(range.clone()).unwrap_or_default().iter();
+            let looks = units.map(|unit| deck.looks.get(unit.look as usize).cloned());
+            looks.collect::<Vec<_>>()
+        })
+    }
+
     fn fit(&self, edit: &mut SlideEdit) -> Result<(), Refusal> {
         let count = self.theirs.slides.len();
         match edit {
@@ -320,7 +334,16 @@ impl Decks<'_> {
                 // The look of the second goes, and its text stays.
                 self.agree(was, now, |_, par| (par.align, par.list, par.right_to_left))?;
             }
+            // Letters that are typed over go, with their look. If there are none, nothing goes.
             SlideEdit::FormatText {
+                slide,
+                text,
+                paragraph,
+                start,
+                end,
+                ..
+            }
+            | SlideEdit::Type {
                 slide,
                 text,
                 paragraph,
@@ -330,12 +353,7 @@ impl Decks<'_> {
             } => {
                 let was = (*slide, *text, *paragraph);
                 self.text(slide, text, paragraph, false)?;
-                let range = *start..*end;
-                self.agree(was, (*slide, *text, *paragraph), |deck, par| {
-                    let units = par.units.get(range.clone()).unwrap_or_default().iter();
-                    let looks = units.map(|unit| deck.looks.get(unit.look as usize).cloned());
-                    looks.collect::<Vec<_>>()
-                })?;
+                self.agree_in(was, (*slide, *text, *paragraph), *start..*end)?;
             }
             SlideEdit::FormatParagraph {
                 slide,
@@ -355,13 +373,7 @@ impl Decks<'_> {
                     (align.then_some(par.align), lists.then_some(par.list))
                 })?;
             }
-            SlideEdit::Type {
-                slide,
-                text,
-                paragraph,
-                ..
-            }
-            | SlideEdit::SplitParagraph {
+            SlideEdit::SplitParagraph {
                 slide,
                 text,
                 paragraph,
@@ -495,6 +507,20 @@ fn order(deck: &Deck) -> Vec<&str> {
     deck.slides.iter().map(|slide| slide.id.as_str()).collect()
 }
 
+/// Whether nobody has given anything on a slide another look than it should have after an edit. Both
+/// read alike.
+fn dressed_alike(expected: (&Deck, &Slide), now: (&Deck, &Slide)) -> bool {
+    let mut shapes = expected.1.shapes.iter().zip(&now.1.shapes);
+    shapes.all(|(a, b)| {
+        let mut pars = a.text.iter().flatten().zip(b.text.iter().flatten());
+        (&a.fill, &a.line.paint) == (&b.fill, &b.line.paint)
+            && pars.all(|(one, other)| {
+                same_looks((one, &expected.0.looks), (other, &now.0.looks))
+                    && (one.touched || (one.align, one.list) == (other.align, other.list))
+            })
+    })
+}
+
 /// Whether both read alike, as far as an edit here can change it.
 fn alike(expected: &Deck, now: &Deck) -> bool {
     let shapes = |slide: &Slide| -> Vec<(String, Vec<String>)> {
@@ -507,7 +533,8 @@ fn alike(expected: &Deck, now: &Deck) -> bool {
         && slides.into_iter().all(|(a, b)| {
             a.fresh
                 || (shapes(a) == shapes(b)
-                    && a.shapes.iter().zip(&b.shapes).all(|(a, b)| close(a, b)))
+                    && a.shapes.iter().zip(&b.shapes).all(|(a, b)| close(a, b))
+                    && dressed_alike((expected, a), (now, b)))
         })
 }
 

@@ -266,6 +266,11 @@ run of `ordinary.rs` has to say how long those last.
 - After a takeover, the tests' Drive forgives an upload that is sent again without asking what arrived, if both sends
   have the same millisecond. It can't tell it from the first worker's late bytes there, and would accuse a right engine.
   Without a takeover it notices.
+- Somebody formats the same cells twice, or changes the same width twice, before the first save is back. If others have
+  changed the spreadsheet meanwhile, wherever that was, the second time asks, although nobody else was there. The server
+  keeps what they have typed since they looked, and not which looks they have set. Values just go in.
+- `disk::Save::beside` holds a free name with an empty file until all of a file is there, so that can stay if the app ends.
+  Nothing calls it any more: downloads have `download`. Whoever needs it has to do it like that.
 - In a Google spreadsheet, old marks are known by the entry in their value, and not by the journal as in a Doc. They carry
   random IDs under a key of our own, so only somebody who copies one on purpose could lose their copy. The journal forgets
   after a month, and up to 130 marks could then stay in a spreadsheet for good.

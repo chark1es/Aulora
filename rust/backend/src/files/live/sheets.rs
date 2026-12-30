@@ -8,7 +8,7 @@ use super::{
     KEPT, KEPT_MS, READ_MS, Trip, WRITE_MS, call,
     cells::{Needs, Plan, Tab, Tabs, Written},
     expired,
-    grid::{self, Area, Book, Window},
+    grid::{self, Area, Book, Lines, Window},
     journal::Known,
     on_its_way,
     plan::STEPS,
@@ -33,10 +33,7 @@ use aulora_api::{
 use aulora_drive_sync::DriveError;
 use aulora_google_drive::undone;
 use serde_json::json;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeSet, sync::Arc};
 
 /// The largest window that is read at once.
 const CELLS: u64 = 50_000;
@@ -46,6 +43,10 @@ const FIRST: (u32, u32) = (200, 26);
 const LATE_MS: i64 = 2 * WRITE_MS;
 /// How long the numbers of edits stay in the document.
 const STALE_MS: i64 = 10 * 60 * 1000;
+/// At the end of a revision: somebody else has changed the spreadsheet before the edit that made it,
+/// maybe where the person hasn't looked. Whoever goes on from there without a new look can set plain
+/// values, which are compared, and nothing that needs the [very version](Needs::exact).
+const UNSEEN: char = '+';
 
 const SHIFTED: &str = "somebody added or removed rows or columns there";
 const CHANGED: &str = "somebody changed what one of the cells holds";
@@ -265,17 +266,39 @@ fn content(windows: &[Window], sheet: i64, row: u32, column: u32) -> Option<Cell
     found.map(|window| window.content(row, column))
 }
 
-/// Each window that they saw of a sheet, and the same part of it now.
-fn pairs<'a>(
-    seen: &'a [Arc<Window>],
-    now: &'a [Window],
-    sheet: i64,
-) -> impl Iterator<Item = (&'a Window, &'a Window)> {
-    let own = seen.iter().filter(move |old| old.sheet == sheet);
-    own.filter_map(move |old| {
+/// A window that they saw of a sheet, and the same part of it now. A window can have 50,000 cells and
+/// an edit 100 steps, so what the lines hold is worked out once.
+struct Pair<'a> {
+    old: &'a Window,
+    new: &'a Window,
+    /// What the rows hold, then and now, and what the columns hold.
+    rows: (Lines, Lines),
+    columns: (Lines, Lines),
+}
+
+impl Pair<'_> {
+    fn lines(&self, columns: bool) -> (&Lines, &Lines) {
+        let (was, is) = if columns { &self.columns } else { &self.rows };
+        (was, is)
+    }
+}
+
+fn pairs<'a>(seen: &'a [Arc<Window>], now: &'a [Window]) -> Vec<Pair<'a>> {
+    let each = seen.iter().filter_map(|old| {
         let same = |new: &&Window| new.sheet == old.sheet && new.area == old.area;
-        Some((old.as_ref(), now.iter().find(same)?))
-    })
+        let (old, new) = (old.as_ref(), now.iter().find(same)?);
+        Some(Pair {
+            old,
+            new,
+            rows: (old.lines(false), new.lines(false)),
+            columns: (old.lines(true), new.lines(true)),
+        })
+    });
+    each.collect()
+}
+
+fn of<'a>(pairs: &'a [Pair<'a>], sheet: i64) -> impl Iterator<Item = &'a Pair<'a>> {
+    pairs.iter().filter(move |pair| pair.old.sheet == sheet)
 }
 
 /// Whether these stretches cover everything up to `end`.
@@ -292,18 +315,13 @@ fn covers(mut stretches: Vec<(u32, u32)>, end: u32) -> bool {
 
 /// Whatever goes has to be what the person saw, all of it. False if they didn't see all of
 /// it, or if there is more to it than a window shows.
-fn stays(
-    book: &Book,
-    needs: &Needs,
-    seen: &[Arc<Window>],
-    now: &[Window],
-) -> Result<bool, Refusal> {
+fn stays(book: &Book, needs: &Needs, pairs: &[Pair<'_>]) -> Result<bool, Refusal> {
     let lost = || Err(Refusal::Moved(LOST.into()));
     let mut certain = true;
     for (lines, columns) in [(&needs.gone_rows, false), (&needs.gone_columns, true)] {
         for (sheet, line) in lines {
             let mut across = Vec::new();
-            for (old, new) in pairs(seen, now, *sheet) {
+            for Pair { old, new, .. } in of(pairs, *sheet) {
                 let area = old.area;
                 let (own, side) = match columns {
                     true => (area.left..area.right, (area.top, area.bottom)),
@@ -323,7 +341,7 @@ fn stays(
         }
     }
     for sheet in &needs.gone_sheets {
-        for (old, new) in pairs(seen, now, *sheet) {
+        for Pair { old, new, .. } in of(pairs, *sheet) {
             let mut rows = old.area.top..old.area.bottom;
             if !rows.all(|row| old.agrees(new, false, row)) {
                 return lost();
@@ -338,13 +356,7 @@ fn stays(
 /// Whether rows and columns are where they were on the sheets that the edit names. A window shows
 /// only a part of a sheet, and the last row of it can be another one because one came in front.
 /// So the sheet also has to have as many rows and columns as before.
-fn stand(
-    book: &Book,
-    known: &Tabs,
-    needs: &Needs,
-    seen: &[Arc<Window>],
-    now: &[Window],
-) -> Result<(), Refusal> {
+fn stand(book: &Book, known: &Tabs, needs: &Needs, pairs: &[Pair<'_>]) -> Result<(), Refusal> {
     let moved = || Err(Refusal::Moved(SHIFTED.into()));
     let named = needs.rows.iter().chain(&needs.columns);
     let named: BTreeSet<i64> = named.map(|(sheet, _)| *sheet).collect();
@@ -354,8 +366,11 @@ fn stand(
         if size != known.get(&sheet).map(|tab| tab.size) {
             return moved();
         }
-        for (old, new) in pairs(seen, now, sheet) {
-            let is_kept = |columns| in_place(&old.lines(columns), &new.lines(columns));
+        for pair in of(pairs, sheet) {
+            let is_kept = |columns| {
+                let (was, is) = pair.lines(columns);
+                in_place(was, is)
+            };
             if !is_kept(false) || !is_kept(true) {
                 return moved();
             }
@@ -366,18 +381,19 @@ fn stand(
 
 /// Whether what an edit replaces looks and counts as it did. False if no window that the person
 /// saw shows it.
-fn looks_same(needs: &Needs, seen: &[Arc<Window>], now: &[Window]) -> Result<bool, Refusal> {
+fn looks_same(needs: &Needs, pairs: &[Pair<'_>], now: &[Window]) -> Result<bool, Refusal> {
     let moved = |why: &'static str| Err(Refusal::Moved(why.into()));
     let mut certain = true;
     for (sheet, columns, (from, to)) in &needs.kept {
         let mut shown = false;
-        for (old, new) in pairs(seen, now, *sheet) {
+        for pair in of(pairs, *sheet) {
+            let area = pair.old.area;
             let (first, last) = match columns {
-                true => (old.area.left, old.area.right),
-                false => (old.area.top, old.area.bottom),
+                true => (area.left, area.right),
+                false => (area.top, area.bottom),
             };
             shown |= first <= *from && *to <= last;
-            let (was, is) = (old.lines(*columns), new.lines(*columns));
+            let (was, is) = pair.lines(*columns);
             if !was.range(*from..*to).eq(is.range(*from..*to)) {
                 return moved(LINE);
             }
@@ -385,20 +401,32 @@ fn looks_same(needs: &Needs, seen: &[Arc<Window>], now: &[Window]) -> Result<boo
         certain &= shown;
     }
     for (sheet, column) in &needs.heads {
-        let differs = pairs(seen, now, *sheet).any(|(old, new)| {
-            let (was, is) = (old.lines(true), new.lines(true));
-            let first = |lines: &BTreeMap<u32, Vec<(u32, String)>>| {
-                lines.get(column).and_then(|line| line.first().cloned())
-            };
-            first(&was) != first(&is)
+        let differs = of(pairs, *sheet).any(|pair| {
+            let (was, is) = pair.lines(true);
+            let first = |lines: &Lines| lines.get(column).and_then(|line| line.first().cloned());
+            first(was) != first(is)
         });
         if differs {
             return moved(LINE);
         }
     }
+    for (sheet, row, column, _) in &needs.seen {
+        // A new value takes away what parts of the old one look like.
+        let mut shown = now.iter().filter(|window| window.sheet == *sheet);
+        let Some(is) = shown
+            .find_map(|window| window.runs(*row, *column))
+            .flatten()
+        else {
+            continue;
+        };
+        match of(pairs, *sheet).find_map(|pair| pair.old.runs(*row, *column)) {
+            Some(was) if was != Some(is) => return moved(LOOK),
+            found => certain &= found.is_some(),
+        }
+    }
     for (sheet, row, column, wanted) in &needs.numbers {
-        let mut both = pairs(seen, now, *sheet);
-        let both = both.find_map(|(old, new)| {
+        let mut both = of(pairs, *sheet);
+        let both = both.find_map(|Pair { old, new, .. }| {
             let old = old.number(*row, *column)?;
             Some((old, new.number(*row, *column)?))
         });
@@ -412,17 +440,18 @@ fn looks_same(needs: &Needs, seen: &[Arc<Window>], now: &[Window]) -> Result<boo
         }
     }
     for (sheet, area, wanted) in &needs.looks {
-        let mut both = pairs(seen, now, *sheet);
-        let both =
-            both.find_map(|(old, new)| Some((old.looks(area, wanted)?, new.looks(area, wanted)?)));
+        let mut both = of(pairs, *sheet);
+        let both = both.find_map(|Pair { old, new, .. }| {
+            Some((old.looks(area, wanted)?, new.looks(area, wanted)?))
+        });
         match both {
             Some((was, is)) if was != is => return moved(LOOK),
             found => certain &= found.is_some(),
         }
     }
     for (sheet, columns, which) in &needs.sizes {
-        let mut both = pairs(seen, now, *sheet);
-        let both = both.find_map(|(old, new)| {
+        let mut both = of(pairs, *sheet);
+        let both = both.find_map(|Pair { old, new, .. }| {
             Some((old.sizes(*columns, *which)?, new.sizes(*columns, *which)?))
         });
         match both {
@@ -439,12 +468,12 @@ fn same(
     book: &Book,
     known: Option<&Tabs>,
     needs: &Needs,
-    seen: &[Arc<Window>],
+    pairs: &[Pair<'_>],
     now: &[Window],
 ) -> Result<bool, Refusal> {
     let moved = |why: &'static str| Err(Refusal::Moved(why.into()));
     if let Some(known) = known {
-        stand(book, known, needs, seen, now)?;
+        stand(book, known, needs, pairs)?;
     }
     for (sheet, row, column, expected) in &needs.seen {
         if content(now, *sheet, *row, *column).as_ref() != Some(expected) {
@@ -462,8 +491,8 @@ fn same(
         }
     }
     // What would be removed has the better reason, so that comes first.
-    let stays = stays(book, needs, seen, now)?;
-    let looks = looks_same(needs, seen, now)?;
+    let stays = stays(book, needs, pairs)?;
+    let looks = looks_same(needs, pairs, now)?;
     Ok(known.is_some() && stays && looks && !needs.exact)
 }
 
@@ -526,6 +555,20 @@ struct Sent {
     open: Vec<(i64, Area)>,
     /// Others have changed something that the person saw.
     others: bool,
+    /// Others have changed anything since the person has looked: what the sheets were called then, and
+    /// what they saw.
+    unseen: Option<(Arc<Tabs>, Vec<Arc<Window>>)>,
+}
+
+/// The format of numbers in a cell, `General` for none.
+fn number(now: &[Window], cell: &Written) -> Option<String> {
+    let mut shown = now.iter().filter(|window| window.sheet == cell.sheet);
+    let (pattern, _) = shown.find_map(|window| window.number(cell.row, cell.column))?;
+    Some(usual(pattern).to_owned())
+}
+
+fn usual(pattern: Option<&str>) -> &str {
+    pattern.filter(|own| !own.is_empty()).unwrap_or("General")
 }
 
 impl Trip<'_> {
@@ -582,10 +625,13 @@ impl Trip<'_> {
         let mut review = Vec::new();
         for (sheet, cell) in &sent.written {
             let found = content(&now, cell.sheet, cell.row, cell.column);
-            if found
-                .as_ref()
-                .is_some_and(|found| alike(&cell.content, found))
-            {
+            let counts = matches!(cell.content, CellContent::Number(_));
+            let meant = cell.number.as_deref().filter(|_| counts);
+            let meant = meant.map(|number| usual(Some(number)).to_owned());
+            // `20` for dollars is another amount if the cell shows euros by now.
+            let other = !cell.formatted && meant.is_some() && number(&now, cell) != meant;
+            let same = |found: &CellContent| alike(&cell.content, found);
+            if !other && found.as_ref().is_some_and(same) {
                 continue;
             }
             review.push(Review {
@@ -597,15 +643,40 @@ impl Trip<'_> {
                 now: found.as_ref().map(text),
                 cell: Some(ReviewedCell {
                     yours: cell.content.clone(),
+                    number: meant,
                     now: found.clone(),
                 }),
             });
         }
         // The next edit starts from here.
-        let known = names(&book);
-        for window in now.into_iter().take(open) {
-            remember(state, self.edit.google, &revision, &known, Arc::new(window));
-        }
+        let google = self.edit.google;
+        let revision = match &sent.unseen {
+            None => {
+                let known = names(&book);
+                for window in now.into_iter().take(open) {
+                    remember(state, google, &revision, &known, Arc::new(window));
+                }
+                revision
+            }
+            // They know of the others' changes only once they look again.
+            Some((known, seen)) => {
+                let revision = format!("{revision}{UNSEEN}");
+                for old in seen {
+                    let mut window = old.as_ref().clone();
+                    for (_, cell) in sent.written.iter().filter(|(_, it)| it.sheet == old.sheet) {
+                        let place = (cell.row, cell.column);
+                        let found = content(&now, cell.sheet, cell.row, cell.column);
+                        let found = found.unwrap_or_else(|| cell.content.clone());
+                        let look = now.iter().filter(|_| cell.formatted);
+                        let mut look = look.filter(|window| window.sheet == cell.sheet);
+                        let look = look.find(|window| window.area.holds(cell.row, cell.column));
+                        window.write(place, found, look);
+                    }
+                    remember(state, google, &revision, known, Arc::new(window));
+                }
+                revision
+            }
+        };
         Ok(EditedGoogle::Saved {
             revision: Some(revision),
             merged: sent.others || !review.is_empty(),
@@ -647,7 +718,7 @@ impl Trip<'_> {
         if before.is_some_and(|at| now >= at + STALE_MS) {
             let (_, modified) = look(state, self.connection, self.drive_file).await?;
             let revision = modified.to_string();
-            if revision != asked {
+            if revision != asked.trim_end_matches(UNSEEN) {
                 // Somebody wrote since, and a later edit can have cleared its number away.
                 return self.edit.done(EditedGoogle::Unsure { revision }).await;
             }
@@ -678,27 +749,33 @@ impl Trip<'_> {
             return Ok(moved(SHIFTED));
         }
         let found = windows(state, self.connection, self.drive_file, &book, &areas).await?;
-        match same(&book, known.as_deref(), &needs, &seen, &found) {
+        // Last, so that it counts whatever others did before. A revision that has the mark of unseen
+        // changes is never the same as a time.
+        let (_, modified) = look(state, self.connection, self.drive_file).await?;
+        let unseen = modified.to_string() != asked;
+        let open = seen.iter().map(|window| (window.sheet, window.area));
+        let open = open.collect();
+        let (then, windows) = (known.clone(), seen.clone());
+        let compared = tokio::task::spawn_blocking(move || {
+            let pairs = pairs(&windows, &found);
+            let same = same(&book, then.as_deref(), &needs, &pairs, &found);
+            let differs = |pair: &Pair<'_>| pair.rows.0 != pair.rows.1;
+            (same, pairs.iter().any(differs))
+        });
+        let (same, others) = compared.await.map_err(anyhow::Error::from)?;
+        match same {
             Ok(true) => {}
-            Ok(_) => {
-                let (_, modified) = look(state, self.connection, self.drive_file).await?;
-                if modified.to_string() != asked {
-                    return Ok(moved("the document has changed since you opened it"));
-                }
-            }
+            Ok(_) if !unseen => {}
+            Ok(_) => return Ok(moved("the document has changed since you opened it")),
             Err(Refusal::Moved(why)) => return Ok(moved(why)),
             Err(why) => return Err(refused(why)),
         }
-        let open = seen.iter().map(|window| (window.sheet, window.area));
-        let others = seen.iter().any(|old| {
-            let mut now = found.iter();
-            let now = now.find(|new| (new.sheet, new.area) == (old.sheet, old.area));
-            now.is_some_and(|new| new.lines(false) != old.lines(false))
-        });
         let sent = Sent {
-            open: open.collect(),
+            open,
             written,
             others,
+            // Without anything that they saw, only the very version was good enough.
+            unseen: known.filter(|_| unseen).map(|known| (known, seen)),
         };
         if !self.edit.send(asked, before, now).await? {
             return Err(on_its_way());
@@ -765,6 +842,36 @@ mod tests {
         ] {
             assert_eq!(alike(&formula(a), &formula(b)), same, "{a} and {b}");
         }
+    }
+
+    fn window(rows: u32) -> Window {
+        let row = |row: u32| json!({"values": [{"userEnteredValue": {"numberValue": row}}]});
+        let data = json!({"rowData": (0..rows).map(row).collect::<Vec<_>>()});
+        let book = json!({"sheets": [{"properties": {"sheetId": 0}, "data": [data]}]});
+        let area = Area {
+            top: 0,
+            left: 0,
+            bottom: rows,
+            right: 1,
+        };
+        let bytes = serde_json::to_vec(&book).unwrap();
+        grid::read_windows(&bytes, &[(0, area)]).unwrap().remove(0)
+    }
+
+    /// Each time goes through the whole window, which can have 50,000 cells.
+    #[test]
+    fn a_hundred_steps_look_through_a_window_once() {
+        let (seen, now) = ([Arc::new(window(100))], [window(100)]);
+        let needs = Needs {
+            kept: (0..100).map(|row| (0, false, (row, row + 1))).collect(),
+            heads: vec![(0, 0); 100],
+            ..Needs::default()
+        };
+        grid::WORKED_OUT.set(0);
+        let pairs = pairs(&seen, &now);
+        assert_eq!(looks_same(&needs, &pairs, &now), Ok(true));
+        // Rows and columns, then and now.
+        assert_eq!(grid::WORKED_OUT.get(), 4);
     }
 
     #[test]

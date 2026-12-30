@@ -781,6 +781,194 @@ async fn whatever_an_edit_of_a_sheet_reads_or_replaces_is_as_the_person_saw_it()
     rig.close().await;
 }
 
+/// In the spreadsheet, with nothing that the person sees changed by others. Gives the revision.
+fn unnoticed(answer: Result<EditedGoogle, Failure>) -> String {
+    match answer.unwrap() {
+        EditedGoogle::Saved {
+            revision: Some(revision),
+            merged: false,
+            review,
+            ..
+        } if review.is_empty() => revision,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn is_moved(answer: Result<EditedGoogle, Failure>) {
+    let answer = answer.unwrap();
+    assert!(matches!(answer, EditedGoogle::Moved { .. }), "{answer:?}");
+}
+
+/// Google's request that gives a cell of the first sheet a look.
+fn look(row: u32, column: u32, field: &str, format: Value) -> Value {
+    let range = json!({"sheetId": 0, "startRowIndex": row, "endRowIndex": row + 1,
+        "startColumnIndex": column, "endColumnIndex": column + 1});
+    json!({"repeatCell": {"range": range, "cell": {"userEnteredFormat": {field: format}},
+        "fields": format!("userEnteredFormat.{field}")}})
+}
+
+/// Whoever types on while a save is on its way goes on from its answer. If somebody has changed
+/// something before that save where the person hasn't looked, the answer doesn't hide it: a formula
+/// that they typed meanwhile waits until they have looked, and a plain value doesn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_behind_a_save_does_not_take_over_what_nobody_has_seen() {
+    let mut plan = Sheet::new(0, "Plan", 50, 10);
+    for (row, letter) in ["a", "b", "c"].into_iter().enumerate() {
+        plan.set(row, 0, json!({"stringValue": letter}));
+    }
+    let mut costs = Sheet::new(5, "Costs", 20, 5);
+    costs.set(6, 1, json!({"numberValue": 900}));
+    let Some(rig) = Rig::new(vec![plan, costs]).await else {
+        return;
+    };
+    let label = |cell: &str, was: &str, new: &str| vec![set("Plan", cell, text(was), text(new))];
+    let formula = |cell: &str| {
+        let content = CellContent::Formula("Costs!B7*5".into());
+        vec![set("Plan", cell, CellContent::Empty, content)]
+    };
+    let fill = |cell: &str| {
+        vec![SheetEdit::FormatCells {
+            sheet: "Plan".into(),
+            range: cell.into(),
+            format: CellFormat {
+                fill: Some("00c000".into()),
+                ..CellFormat::default()
+            },
+        }]
+    };
+    // Nobody else has been there, so everything goes on.
+    let seen = rig.read().await.revision;
+    let first = alone(
+        &rig.send(&rig.edit("a", &seen, label("A1", "a", "A")))
+            .await
+            .unwrap(),
+    );
+    alone(
+        &rig.send(&rig.edit("b", &first, formula("D1")))
+            .await
+            .unwrap(),
+    );
+
+    // The amount goes two rows down on the other sheet, and a cell here gets a colour.
+    let seen = rig.read().await.revision;
+    let range = json!({"sheetId": 5, "dimension": "ROWS", "startIndex": 3, "endIndex": 5});
+    rig.theirs(json!({"insertDimension": {"range": range, "inheritFromBefore": false}}));
+    let blue = json!({"rgbColor": {"red": 0.0, "green": 0.0, "blue": 1.0}});
+    rig.theirs(look(2, 0, "backgroundColorStyle", blue));
+    let first = unnoticed(
+        rig.send(&rig.edit("c", &seen, label("A1", "A", "AA")))
+            .await,
+    );
+    is_moved(rig.send(&rig.edit("d", &first, formula("D2"))).await);
+    is_moved(rig.send(&rig.edit("e", &first, fill("A3"))).await);
+    // The same cell once more, and another one.
+    let second = unnoticed(
+        rig.send(&rig.edit("f", &first, label("A1", "AA", "x")))
+            .await,
+    );
+    let number = set("Plan", "B2", CellContent::Empty, CellContent::Number(5.0));
+    let third = unnoticed(rig.send(&rig.edit("g", &second, vec![number])).await);
+    // That doesn't make it seen either.
+    is_moved(rig.send(&rig.edit("h", &third, formula("D2"))).await);
+    assert_eq!(rig.value(0, 0), json!({"stringValue": "x"}));
+    assert_eq!(rig.value(1, 1), json!({"numberValue": 5.0}));
+    assert_eq!(rig.value(1, 3), Value::Null);
+    let seen = rig.read().await.revision;
+    alone(
+        &rig.send(&rig.edit("h", &seen, formula("D2")))
+            .await
+            .unwrap(),
+    );
+    rig.close().await;
+}
+
+/// Google takes the looks of its parts away with a value. Whoever saw one look got no warning.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_value_takes_no_look_away_that_nobody_has_seen() {
+    let Some(rig) = Rig::letters().await else {
+        return;
+    };
+    let edit = |save: &str, seen: &str| {
+        let step = set("Plan", "A1", text("a"), text("abc"));
+        rig.edit(save, seen, vec![step])
+    };
+    let runs = json!([{"startIndex": 1, "format": {"bold": true}}]);
+    let seen = rig.read().await.revision;
+    rig.google.in_book("budget", |book| {
+        let cells = &mut book.sheets[0].cells;
+        cells.entry((0, 0)).or_default().runs = Some(runs);
+    });
+    let writes = rig.writes();
+    is_moved(rig.send(&edit("a", &seen)).await);
+    assert_eq!(rig.writes(), writes);
+    // Now they have seen it, and heard that it goes.
+    let seen = rig.read().await;
+    assert_eq!(workbook(&seen).cells[0].parted, ["A1"]);
+    alone(&rig.send(&edit("a", &seen.revision)).await.unwrap());
+    rig.close().await;
+}
+
+/// Dollars that somebody makes euros of, right after they were typed. With the number alone, 20
+/// dollars would come back as 20 euros.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_of_an_amount_says_in_which_currency_it_was_typed() {
+    const DOLLARS: &str = "\"$\"0";
+    let Some(rig) = Rig::letters().await else {
+        return;
+    };
+    let money = |pattern: &str| {
+        let format = json!({"type": "NUMBER", "pattern": pattern});
+        look(0, 1, "numberFormat", format)
+    };
+    rig.theirs(money(DOLLARS));
+    let thirty = json!({"updateCells": {
+        "start": {"sheetId": 0, "rowIndex": 0, "columnIndex": 1},
+        "rows": [{"values": [{"userEnteredValue": {"numberValue": 30}}]}],
+        "fields": "userEnteredValue",
+    }});
+    let step = |was: CellContent| SheetEdit::Set {
+        sheet: "Plan".into(),
+        cell: "B1".into(),
+        seen: was,
+        content: CellContent::Number(20.0),
+        number: Some(DOLLARS.into()),
+    };
+    let seen = rig.read().await.revision;
+    alone(
+        &rig.send(&rig.edit("a", &seen, vec![step(CellContent::Empty)]))
+            .await
+            .unwrap(),
+    );
+    // Another amount, and the same number, which says nothing by itself.
+    for (save, after) in [
+        ("b", vec![money("\"€\"0"), thirty]),
+        ("c", vec![money("\"€\"0")]),
+    ] {
+        rig.theirs(money(DOLLARS));
+        let now = rig.read().await;
+        let was = cell(workbook(&now), "B1").unwrap().holds.clone();
+        // Whatever is done to the stand-in counts as a change, so they look once more.
+        rig.google.in_book("budget", |book| book.after = after);
+        let seen = rig.read().await.revision;
+        let answer = rig
+            .send(&rig.edit(save, &seen, vec![step(was)]))
+            .await
+            .unwrap();
+        let EditedGoogle::Saved {
+            merged: true,
+            review,
+            ..
+        } = &answer
+        else {
+            panic!("{answer:?}");
+        };
+        let found = review[0].cell.as_ref().unwrap();
+        assert_eq!(found.yours, CellContent::Number(20.0));
+        assert_eq!(found.number.as_deref(), Some(DOLLARS));
+    }
+    rig.close().await;
+}
+
 /// The person sees the first three rows, and the price is for the third one. A row comes in front
 /// of that, just as empty, and the first three still look alike but for one name.
 #[tokio::test(flavor = "multi_thread")]

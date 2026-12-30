@@ -69,6 +69,10 @@ pub(super) struct Written {
     pub row: u32,
     pub column: u32,
     pub content: CellContent,
+    /// The format that its number is meant in, `General` for none, if anybody says so.
+    pub number: Option<String>,
+    /// This edit gives it that format. Google can write it in another way then.
+    pub formatted: bool,
 }
 
 /// Cells of a sheet that become one, and those of them that are empty by now.
@@ -116,8 +120,8 @@ pub(super) struct Plan {
     known: Option<Arc<Tabs>>,
     /// What this edit has put into cells already, by their place before it.
     set: HashMap<(i64, u32, u32), CellContent>,
-    /// Where it has given numbers another format.
-    formatted: Vec<(i64, Area)>,
+    /// Where it has given numbers another format, and which.
+    formatted: Vec<(i64, Area, String)>,
     /// For the IDs of new sheets.
     seed: u32,
     pub requests: Vec<Value>,
@@ -423,8 +427,15 @@ impl Plan {
                     self.needs.kept.push((id, false, (whole.top, whole.bottom)));
                     self.needs.looks.push((id, whole, format.clone()));
                 }
-                if format.number.is_some() {
-                    self.formatted.push((self.sheets[at].info.id, whole));
+                if let Some(number) = &format.number {
+                    let id = self.sheets[at].info.id;
+                    let is_in = |cell: &&mut Written| {
+                        cell.sheet == id && whole.holds(cell.row, cell.column)
+                    };
+                    for cell in self.written.iter_mut().filter(is_in) {
+                        (cell.number, cell.formatted) = (Some(number.clone()), true);
+                    }
+                    self.formatted.push((id, whole, number.clone()));
                 }
                 if !fields.is_empty() {
                     let cell = json!({"userEnteredFormat": cell});
@@ -561,6 +572,8 @@ impl Plan {
             row,
             column,
             content: content.clone(),
+            number: None,
+            formatted: false,
         });
         let start = json!({"sheetId": id, "rowIndex": row, "columnIndex": column});
         let request = json!({"start": start, "rows": [{"values": [held]}],
@@ -581,14 +594,20 @@ impl Plan {
         let at = self.grid(sheet)?;
         let (row, column) = cell(place)?;
         self.needs.exact |= matches!(content, CellContent::Formula(_));
+        // The one that was just set.
+        if let Some(cell) = self.written.last_mut() {
+            cell.number = number.cloned();
+        }
         let Some(id) = self.steady(at) else {
             return Ok(());
         };
         self.needs.kept.push((id, false, (row, row + 1)));
         self.needs.heads.push((id, column));
-        let here = |(sheet, area): &(i64, Area)| *sheet == id && area.holds(row, column);
-        let counts = number.is_some() || matches!(content, CellContent::Number(_));
-        if counts && !self.formatted.iter().any(here) {
+        let mut given = self.formatted.iter().rev();
+        let given = given.find(|(sheet, area, _)| *sheet == id && area.holds(row, column));
+        if let (Some((.., given)), Some(cell)) = (given, self.written.last_mut()) {
+            (cell.number, cell.formatted) = (Some(given.clone()), true);
+        } else if number.is_some() || matches!(content, CellContent::Number(_)) {
             self.needs.numbers.push((id, row, column, number.cloned()));
         }
         Ok(())

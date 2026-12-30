@@ -354,19 +354,25 @@ impl Trip<'_> {
     }
 
     /// It is in the document. Reads that back and says what is different. `others` says that it
-    /// was fitted into what somebody else had written.
+    /// was fitted into what somebody else had written, and `sole` that Google made it to nothing but
+    /// the revision that it was planned on, and gave `revision` as the one after it.
     async fn landed(
         &self,
         revision: Option<String>,
         expected: Option<&Tab>,
         others: bool,
+        sole: bool,
     ) -> Result<EditedGoogle> {
         let found = self.fetch().await.ok();
+        let sole = sole && found.as_ref().map(|(after, _)| after) == revision.as_ref();
         let (mut merged, mut checked, mut review) = (false, false, Vec::<Review>::new());
         if let (Some((_, doc)), Some(expected)) = (&found, expected) {
             match doc.tabs.iter().find(|tab| tab.id == expected.id) {
                 Some(now) => {
                     (merged, review) = fit::review(expected, now);
+                    // The next edit starts from here, and could replace a look that somebody has just
+                    // given to it and that this person hasn't seen.
+                    merged |= !merged && !sole && expected.is_redressed(now);
                     checked = true;
                 }
                 // Somebody removed the tab in the same moment.
@@ -393,7 +399,7 @@ impl Trip<'_> {
     ) -> Result<Settled> {
         let (revision, doc) = self.fetch().await?;
         if has_mark(&doc, &self.mark) {
-            let answer = self.landed(Some(revision), expected, others).await?;
+            let answer = self.landed(Some(revision), expected, others, false).await?;
             return Ok(Settled::Answer(answer));
         }
         if self.edit.state.now() < at + LATE_MS {
@@ -447,7 +453,7 @@ impl Trip<'_> {
             if has_mark(&doc, &self.mark) {
                 // From before this server forgot it, such as before a restore.
                 if self.edit.send(&revision, before, state.now()).await? {
-                    return self.landed(Some(revision), None, false).await;
+                    return self.landed(Some(revision), None, false, false).await;
                 }
             }
             let made = {
@@ -476,7 +482,12 @@ impl Trip<'_> {
             let e = match sent.await {
                 Ok(revision) => {
                     return self
-                        .landed(revision, prepared.expected.as_ref(), last)
+                        .landed(
+                            revision,
+                            prepared.expected.as_ref(),
+                            last,
+                            prepared.replaces,
+                        )
                         .await;
                 }
                 Err(e) => e,

@@ -10,6 +10,8 @@ pub struct Cell {
     pub value: Value,
     pub format: Map<String, Value>,
     pub note: Option<&'static str>,
+    /// The looks of parts of a text. A new value takes them away.
+    pub runs: Option<Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -81,7 +83,8 @@ impl Sheet {
     }
 
     pub fn set(&mut self, row: usize, column: usize, value: Value) {
-        self.cells.entry((row, column)).or_default().value = value;
+        let cell = self.cells.entry((row, column)).or_default();
+        (cell.value, cell.runs) = (value, None);
     }
 
     fn area(&self, range: &Value) -> Done<[usize; 4]> {
@@ -413,6 +416,9 @@ impl Sheet {
             let mut made = json!({"userEnteredFormat": cell.format});
             if let Some(note) = cell.note {
                 made["note"] = note.into();
+            }
+            if let Some(runs) = &cell.runs {
+                made["textFormatRuns"] = runs.clone();
             }
             if !cell.value.is_null() {
                 made["userEnteredValue"] = cell.value.clone();
