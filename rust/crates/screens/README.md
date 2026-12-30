@@ -316,7 +316,7 @@ Besides its words, a `Row` can have:
 | `check` and `sign` | A tick, a switch, or one out of several. A tap changes it, and the row comes back with the new value |
 | `face` | A person or a workspace: an uploaded picture, or letters on a color, and whether they are there |
 | `color`, `depth` | A dot, and how far it is indented |
-| `more` | What a long press does, and a button at its end |
+| `more` | What a long press does, and a button at its end. Its name is only “More”, so it opens a menu or a question and changes, sends or discards nothing by itself. The tests look at that on every screen |
 | `is_danger` | It takes something away. Say that in its words too |
 | `prose` | It is a piece of a longer text |
 | `wide` | A picture as wide as the list, such as a page of a PDF. Its words are only for a screen reader |
@@ -384,6 +384,9 @@ the rows below it, and the first one of them that is still there counts.
 
 Everything that dragging does is in the menu of a card too, for whoever can't drag. `Tile::spoken` has a whole card for
 a screen reader, and `Head::spoken` the name of a column.
+
+**A new card that the server didn't take** stays in its column. A tap, a long press, the button and the action of a screen
+reader all open the same menu: try again, copy, or discard, which asks first, because nobody else has the words.
 
 A touched notice about a card opens the card on its board, and none comes for a card that is open in front.
 

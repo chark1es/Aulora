@@ -159,6 +159,20 @@ fn view(client: &mut Client) -> View {
         "{} shows no rows",
         shape.title
     );
+    // What the apps call “More” says nothing of what it does, so it only opens something.
+    for row in &view.rows {
+        use crate::{board, channels, drive, notes};
+        let opens = matches!(
+            &row.more,
+            None | Some(
+                Action::Board(_, board::Act::Open(_))
+                    | Action::Channels(_, channels::Act::Open(_))
+                    | Action::Drive(_, drive::Act::Open(_))
+                    | Action::Notes(_, notes::Act::Open(_) | notes::Act::Browse(_))
+            )
+        );
+        assert!(opens, "{row:?}");
+    }
     view
 }
 

@@ -620,6 +620,15 @@ fn a_comment_stands_there_until_the_server_has_it_or_someone_gives_it_up() {
     phone.refuses(&again, Code::Invalid, "Too many comments.");
     phone.out.clear();
     phone.tap("Throw it away");
+    // Nobody else has the words, so that is a question.
+    assert_eq!(
+        view(&mut phone.client).shape.title,
+        "Discard what you wrote?"
+    );
+    phone.act(&Action::Back);
+    assert!(own(&mut phone).is_some());
+    phone.tap("Throw it away");
+    phone.press("Discard");
     assert_eq!(own(&mut phone), None);
     assert!(phone.left("board.add_comment").is_empty());
 }
@@ -643,8 +652,43 @@ fn a_new_card_stands_there_at_once_and_is_kept_if_the_server_refuses() {
         .unwrap();
     assert_eq!(card.tile.state, State::Failed("Too many cards.".into()));
     phone.out.clear();
-    phone.act(&card.tap.unwrap());
-    assert_eq!(phone.left("board.create_card")[0]["args"]["title"], "Paint");
+    // Whatever someone touches or holds, and whatever a screen reader offers, is the same menu.
+    let menu = card.more.unwrap();
+    assert_eq!(card.tap.as_ref(), Some(&menu));
+    phone.act(&menu);
+    assert_eq!(status(&mut phone.client), "Not saved: Too many cards.");
+    assert_eq!(
+        titles(&mut phone.client),
+        ["What you wrote", "Try again", "Copy", "Discard"]
+    );
+    phone.client.hints();
+    phone.tap("Copy");
+    assert!(phone.client.hints().contains(&Hint::Copy("Paint".into())));
+    phone.act(&menu);
+    phone.tap("Discard");
+    assert_eq!(
+        view(&mut phone.client).shape.title,
+        "Discard what you wrote?"
+    );
+    phone.act(&Action::Back);
+    assert_eq!(phone.column(0), ["Card c1", "Card c2", "Paint"]);
+    assert!(phone.left("board.create_card").is_empty());
+
+    phone.act(&menu);
+    phone.tap("Try again");
+    let again = phone.left("board.create_card").remove(0);
+    assert_eq!(again["args"]["title"], "Paint");
+    phone.refuses(&again, Code::Invalid, "Too many cards.");
+    // It is another try, so the menu of the first one leads nowhere.
+    phone.act(&menu);
+    assert!(titles(&mut phone.client).is_empty());
+    phone.act(&Action::Back);
+    let (account, board) = (phone.account, id("b"));
+    let card = phone.client.walled(account, &board, "todo", 2).unwrap();
+    phone.act(&card.more.unwrap());
+    phone.tap("Discard");
+    phone.press("Discard");
+    assert_eq!(phone.column(0), ["Card c1", "Card c2"]);
 }
 
 #[test]
@@ -730,6 +774,7 @@ fn what_did_not_get_in_waits_on_the_board() {
             .contains("Bring screws")
     );
     phone.tap("Throw it away");
+    phone.press("Discard");
     phone.out.clear();
     phone.tap("Paint");
     phone.tap("Put into To do");
@@ -779,6 +824,20 @@ fn a_photo_that_says_where_it_was_taken_waits_for_an_answer() {
         assert_eq!(phone.out.is_empty(), !sends);
         let there = titles(&mut phone.client).contains(&"ladder.jpg".to_owned());
         assert_eq!(there, sends);
+        if !sends {
+            continue;
+        }
+        // On its way it can be stopped, and that button says so.
+        let row = phone.row("ladder.jpg");
+        assert_eq!((row.tap.unwrap().1, row.more), ("Stop", None));
+        phone.refuse("attachments.start", Code::Invalid);
+        // Nothing takes it away without saying so.
+        let row = phone.row("ladder.jpg");
+        assert_eq!((row.tap, row.more), (None, None));
+        assert_eq!(row.detail, "Not like this.");
+        assert!(phone.row("Try again").tap.is_some());
+        phone.tap(REMOVE);
+        assert!(!titles(&mut phone.client).contains(&"ladder.jpg".to_owned()));
     }
 }
 

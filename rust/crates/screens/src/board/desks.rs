@@ -1017,9 +1017,7 @@ fn changed(boards: &mut Boards, act: Act, now: Now) -> Out {
         Act::Again(file) => boards.retry(file, now),
         Act::Stop(file) => boards.stop(file, now),
         Act::Retry(number) => boards.send_again(number, now),
-        Act::GiveUp(number) => boards.give_up(number, now),
         Act::PutStray(board, key, column) => boards.put_stray(&board, &key, &column, now),
-        Act::DropStray(board, key) => boards.drop_stray(&board, &key, now),
         Act::Replace(Text::Card(card, spot)) => boards.replace(&card, &spot, now),
         Act::Replace(Text::Board(board, spot)) => boards.replace_board(&board, &spot, now),
         Act::MoreHits => boards.find_more(VIEW, now),
@@ -1049,6 +1047,7 @@ fn changed(boards: &mut Boards, act: Act, now: Now) -> Out {
         Act::Sure(Ask::Unlink(card, url)) => {
             boards.change(&card, Change::GithubLink(url, false), now)
         }
+        Act::Sure(Ask::Drop(board, key)) => boards.drop_stray(&board, &key, now),
         // The client itself does these.
         Act::Open(_)
         | Act::AddFile(..)

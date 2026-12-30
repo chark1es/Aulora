@@ -5,7 +5,7 @@ use aulora_api::{
     Id,
     board::{Card, Comment, Link, LinkKind, Priority},
 };
-use aulora_boards::{NewComment, Sheet, Spot, github_name};
+use aulora_boards::{NewComment, Sheet, Spot, StrayKey, github_name};
 use aulora_client_board::Rights;
 use aulora_client_clean::{REMOVE, SEND, WARNING};
 use aulora_client_files::words::{clean, size};
@@ -371,26 +371,28 @@ impl Seen<'_> {
         for file in coming {
             let key = format!("upload {}", file.file);
             let name = clean(&file.name);
-            let (detail, act, words) = match &file.going {
+            let detail = match &file.going {
                 Way::Asks => {
                     asks(list, &key, name, file.file);
                     continue;
                 }
-                Way::Failed(why) => (why.clone(), Act::Again(file.file), "Try again"),
-                Way::Sending { waits: true, .. } => (
-                    "Waiting for a connection".into(),
-                    Act::Stop(file.file),
-                    "Stop",
-                ),
+                Way::Failed(why) => {
+                    list.row(&key, name, why.as_str());
+                    let (again, words) = (Act::Again(file.file), "Try again");
+                    list.tap(&format!("{key} again"), words, "", again, words);
+                    let stop = Act::Stop(file.file);
+                    list.tap(&format!("{key} remove"), REMOVE, "", stop, REMOVE)
+                        .is_danger = true;
+                    continue;
+                }
+                Way::Sending { waits: true, .. } => "Waiting for a connection".into(),
                 Way::Sending { done, all, .. } => {
                     let share = u128::from(*done) * 100 / u128::from((*all).max(1));
-                    let detail = format!("Sending, {}%", share.min(99));
-                    (detail, Act::Stop(file.file), "Stop")
+                    format!("Sending, {}%", share.min(99))
                 }
-                Way::Preparing | Way::There => ("Sending".into(), Act::Stop(file.file), "Stop"),
+                Way::Preparing | Way::There => "Sending".into(),
             };
-            let row = list.tap(&key, name, detail, act, words);
-            row.more = Some(super::action(self.account, Act::Stop(file.file)));
+            list.tap(&key, name, detail, Act::Stop(file.file), "Stop");
         }
         if may {
             for (key, words, source) in [
@@ -422,7 +424,7 @@ impl Seen<'_> {
             list.tap("new comment", title, detail, Act::Open(write), "Write");
         }
         for one in sheet.coming() {
-            self.coming(list, one);
+            self.coming(list, &card.board, one);
         }
         for one in sheet.comments() {
             self.comment(list, sheet, id, one);
@@ -436,7 +438,7 @@ impl Seen<'_> {
     }
 
     /// A comment that the server doesn't have yet.
-    fn coming(&self, list: &mut List<'_>, one: &NewComment) {
+    fn coming(&self, list: &mut List<'_>, board: &Id, one: &NewComment) {
         let key = format!("new comment {}", one.number);
         let author = self.lists.called(self.me);
         let Some(why) = &one.problem else {
@@ -446,7 +448,8 @@ impl Seen<'_> {
         };
         let title = format!("{author}, not saved: {why}");
         list.row(&key, title, one.text.as_str());
-        let (again, leave) = (Act::Retry(one.number), Act::GiveUp(one.number));
+        let ask = Ask::Drop(board.clone(), StrayKey::Mail(one.number));
+        let (again, leave) = (Act::Retry(one.number), Act::Open(Pane::Ask(ask)));
         let words = "Try again";
         list.tap(&format!("{key} again"), words, "", again, words);
         let words = "Throw it away";
