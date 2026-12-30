@@ -20,6 +20,10 @@ pub enum Saving {
     /// [`Notebook::keep_mine`](crate::Notebook::keep_mine) or
     /// [`Notebook::take_theirs`](crate::Notebook::take_theirs).
     Contested,
+    /// An earlier start left another text of this note, and the two exclude each other. The person
+    /// chooses, with [`Notebook::keep_this`](crate::Notebook::keep_this) or
+    /// [`Notebook::take_earlier`](crate::Notebook::take_earlier).
+    Earlier,
     Unnamed,
     TooLong {
         over: usize,
@@ -156,8 +160,16 @@ impl Page {
         self.gone
     }
 
+    /// Whether the person has to choose between two texts before anything is sent.
+    /// [`Page::conflict`] shows them.
     pub fn is_contested(&self) -> bool {
         self.contested
+    }
+
+    /// Whether the other one is their own, from before: see [`Saving::Earlier`].
+    pub fn has_earlier(&self) -> bool {
+        let editing = self.editing.as_ref();
+        editing.is_some_and(|editing| editing.earlier().is_some())
     }
 
     /// Why the note, or what is new in it, can't be loaded. The server says it.
@@ -186,6 +198,9 @@ impl Page {
         }
         if self.gone {
             return Saving::Gone;
+        }
+        if self.has_earlier() {
+            return Saving::Earlier;
         }
         if self.contested {
             return Saving::Contested;
@@ -238,10 +253,12 @@ impl Page {
         }
     }
 
-    /// Whether somebody else changed the same part, now that either text is another one.
+    /// Whether somebody else changed the same part, now that either text is another one, or an
+    /// earlier start left something else.
     pub(crate) fn weigh(&mut self) {
         let both = self.editing.as_ref().zip(self.note.as_ref());
-        self.contested = both.is_some_and(|(editing, note)| editing.is_contested(note));
+        let differs = both.is_some_and(|(editing, note)| editing.is_contested(note));
+        self.contested = differs || self.has_earlier();
     }
 
     /// The lines that this person wrote and that aren't saved. Empty if there are none.

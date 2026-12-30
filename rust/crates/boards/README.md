@@ -58,6 +58,7 @@ store can't take it, `Say::Tell` says so, and it is tried again until the store 
 | `Writing` | That it isn't saved |
 | `Saving` | That it is on its way. Typing goes on |
 | `Contested` | What somebody else wrote (`saved(spot)`) beside it, with `replace` and `discard` |
+| `Earlier` | That an earlier start left another text here (the first of `Form::earlier`) and both can't be saved. Show it beside, with `replace` (saves this one) and `discard` (goes on with the earlier one) |
 | `Refused` | The reason |
 | `Unsure` | That the app ended while it was sent, so it may be there already. Offer to send it, or `discard` |
 
@@ -110,12 +111,15 @@ Each of these has a test:
 - A conflict that isn't about the revision gives the server's reason, and isn't tried forever.
 - One change of a card is on its way at a time. It goes on if its view closes.
 - Words that can't be read are no missing words. Nothing is written over them, they are read again, and are put
-  together with what was typed since. `Say::Tell` says so if it lasts.
+  together with what was typed since. If the two exclude each other, the person chooses, also after another restart,
+  and nothing is sent before that. `Say::Tell` says so if it lasts.
 - Words count as kept only once the store has said so. Until then they are here, also if their view closes.
 - What was typed is there after a restart, and what was typed while the last text was on its way isn't lost.
 - Words come back whatever ended the access: also those on cards that nobody has open, and those in the outbox.
 - A new card or a comment is in the store until the outbox has it, and in the outbox until the server has it or the
   person throws it away.
+- A new line of a checklist, a new column and a new label keep their ID until the server has them. So the same text
+  sent again, also after a restart, makes no second one.
 - An event that comes twice counts once, and the answer to an earlier search doesn't show.
 
 ## In the store

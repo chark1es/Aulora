@@ -606,6 +606,47 @@ withBoard("a line for the checklist that is refused comes back", async ({ owner,
   await expect(left).toHaveCount(0);
 });
 
+withBoard("a line for the checklist is still in its field when the card is opened again", async ({ owner, trail }) => {
+  const place = `/board/${trail.id}/card/${trail.cards["Buy tar"]}`;
+  const page = await owner.open(place);
+  const own = sheet(page, "Buy tar");
+  const field = own.getByRole("textbox", { name: "Add to the checklist" });
+  const problem = own.getByRole("alert").filter({ hasText: /./ });
+  const reopen = async () => {
+    // The browser stores it a moment after the last letter.
+    await page.waitForTimeout(500);
+    await press(own, "Close card");
+    await expect(own).toHaveCount(0);
+    await card(page, "Buy tar").getByRole("link", { name: "Buy tar", exact: true }).click();
+    await expect(field).toBeVisible();
+  };
+  // Refused, with its reason.
+  const long = "x".repeat(501);
+  await field.fill(long);
+  await field.press("Enter");
+  await expect(problem).toBeVisible();
+  await expect(field).toHaveValue(long);
+  const why = await problem.textContent();
+  await reopen();
+  await expect(field).toHaveValue(long);
+  await expect(problem).toHaveText(why);
+
+  // Not sent yet, and nobody can write while the card is archived.
+  await field.fill("Measure the roof");
+  await reopen();
+  await expect(field).toHaveValue("Measure the roof");
+  const archive = (archived) => owner.run("board.archive_card", { card: trail.cards["Buy tar"], archived });
+  await archive(true);
+  await expect(field).toHaveCount(0);
+  await archive(false);
+  await expect(field).toHaveValue("Measure the roof");
+  await field.press("Enter");
+  await expect(own.getByRole("checkbox", { name: "Measure the roof" })).toHaveCount(1);
+  await expect(field).toHaveValue("");
+  await reopen();
+  await expect(field).toHaveValue("");
+});
+
 withBoard("a line for the checklist outlives the page that sent it", async ({ owner, trail }) => {
   const page = await owner.open(`/board/${trail.id}/card/${trail.cards["Buy tar"]}`);
   const own = sheet(page, "Buy tar");

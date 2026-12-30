@@ -242,6 +242,13 @@ impl Hand {
     fn page(&self, note: &str) -> &Page {
         self.book.page(&id(note)).unwrap()
     }
+
+    /// Brings this version of `a` back, over the third one.
+    fn restore(&mut self, number: i64, now: Now) -> (u64, Out) {
+        let history = self.page("a").history();
+        let version = history.and_then(|history| history.version(number));
+        self.book.restore(&id("a"), version, 3, now)
+    }
 }
 
 #[test]
@@ -683,12 +690,12 @@ fn an_earlier_version_is_compared_and_comes_back() {
     // Not over what isn't saved.
     hand.write("a", "mine");
     let now = hand.now();
-    let (_, out) = hand.book.restore(&id("a"), 3, now);
+    let (_, out) = hand.restore(2, now);
     let refused =
         |say: &Say| matches!(say, Say::Acted { result: Err(why), .. } if why == words::SAVE_FIRST);
     assert!(out.says.iter().any(refused));
     hand.call(|book, now| book.discard(&id("a"), now));
-    let (act, out) = hand.book.restore(&id("a"), 3, now);
+    let (act, out) = hand.restore(2, now);
     hand.take(out);
     let (_, update) = hand.update();
     assert_eq!((update.revision, update.folder), (3, None));
@@ -894,6 +901,39 @@ fn notes_whose_end_comes_late_are_asked_for_again() {
     assert_eq!(asks(&hand), 1);
 }
 
+/// Two windows share the history. While one asks whether to bring a version back, the other one
+/// looks at another, or closes the list.
+#[test]
+fn the_version_comes_back_that_the_question_was_about() {
+    for closes in [false, true] {
+        let mut hand = Hand::new(library(vec![summary("a", 3)]));
+        hand.open(&note("a", 3, "three"));
+        hand.call(|book, now| book.look_back(&id("a"), now));
+        hand.answer(&[entry(3), entry(2), entry(1)]);
+        let look = |hand: &mut Hand, number: i64, body: &str| {
+            hand.call(|book, now| book.compare(&id("a"), number, Against::Now, now));
+            hand.answer(&Revision {
+                entry: entry(number),
+                before: None,
+                after: Some(text(body)),
+            });
+        };
+        look(&mut hand, 2, "two");
+        let asked = hand.page("a").history().unwrap().version(2);
+        assert_eq!(asked.as_ref().unwrap().body, "two");
+        look(&mut hand, 1, "one");
+        assert_eq!(hand.page("a").history().unwrap().picked().unwrap().0, 1);
+        if closes {
+            hand.call(|book, now| book.look_away(&id("a"), now));
+        }
+        let now = hand.now();
+        let (_, out) = hand.book.restore(&id("a"), asked, 3, now);
+        hand.take(out);
+        let (_, update) = hand.update();
+        assert_eq!(update.body.as_deref(), Some("two"));
+    }
+}
+
 /// Somebody else saves between the question and the answer, or between that and the server.
 #[test]
 fn an_earlier_version_never_goes_over_what_nobody_has_seen() {
@@ -921,7 +961,7 @@ fn an_earlier_version_never_goes_over_what_nobody_has_seen() {
             hand.event(11, change);
         }
         let now = hand.now();
-        let (act, out) = hand.book.restore(&id("a"), 3, now);
+        let (act, out) = hand.restore(2, now);
         hand.take(out);
         if !is_heard {
             let (sent, update) = hand.update();

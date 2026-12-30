@@ -1,6 +1,8 @@
 //! What differs between two texts, line by line. The rules are those of 1.x
 //! (`packages/core/src/notes/diff.ts`).
 
+use std::collections::BTreeMap;
+
 /// Above this many pairs of lines, a change is shown as one block: the old
 /// lines, then the new ones.
 const MAX_CELLS: usize = 250_000;
@@ -30,10 +32,9 @@ fn line<'a>(kind: Kind) -> impl Fn(&&'a str) -> Line<'a> {
     move |&text| Line { kind, text }
 }
 
-/// Every line of both texts, in order.
-pub fn lines<'a>(before: &'a str, after: &'a str) -> Vec<Line<'a>> {
-    let (a, b) = (split(before), split(after));
-    let start = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
+/// How many lines two texts have in common at their starts and at their ends.
+fn ends(a: &[&str], b: &[&str]) -> (usize, usize) {
+    let start = a.iter().zip(b).take_while(|(a, b)| a == b).count();
     let (rest_a, rest_b) = (&a[start..], &b[start..]);
     let end = rest_a
         .iter()
@@ -41,7 +42,14 @@ pub fn lines<'a>(before: &'a str, after: &'a str) -> Vec<Line<'a>> {
         .zip(rest_b.iter().rev())
         .take_while(|(a, b)| a == b)
         .count();
-    let (old, new) = (&rest_a[..rest_a.len() - end], &rest_b[..rest_b.len() - end]);
+    (start, end)
+}
+
+/// Every line of both texts, in order.
+pub fn lines<'a>(before: &'a str, after: &'a str) -> Vec<Line<'a>> {
+    let (a, b) = (split(before), split(after));
+    let (start, end) = ends(&a, &b);
+    let (old, new) = (&a[start..a.len() - end], &b[start..b.len() - end]);
     let mut all: Vec<Line<'a>> = a[..start].iter().map(line(Kind::Same)).collect();
     if old.len() * new.len() > MAX_CELLS {
         all.extend(old.iter().map(line(Kind::Removed)));
@@ -51,6 +59,32 @@ pub fn lines<'a>(before: &'a str, after: &'a str) -> Vec<Line<'a>> {
     }
     all.extend(a[a.len() - end..].iter().map(line(Kind::Same)));
     all
+}
+
+/// The lines that only the newer text has, in order. Where [`lines`] shows one block because the
+/// change is too large to compare, these are still none that were there before: as many of a line as
+/// the older text had count as those.
+pub fn added<'a>(before: &'a str, after: &'a str) -> Vec<&'a str> {
+    let (a, b) = (split(before), split(after));
+    let (start, end) = ends(&a, &b);
+    let (old, new) = (&a[start..a.len() - end], &b[start..b.len() - end]);
+    if old.len() * new.len() <= MAX_CELLS {
+        let all = lines(before, after).into_iter();
+        let added = all.filter(|line| line.kind == Kind::Added);
+        return added.map(|line| line.text).collect();
+    }
+    let mut left: BTreeMap<&str, usize> = BTreeMap::new();
+    for line in old {
+        *left.entry(*line).or_default() += 1;
+    }
+    let mut is_new = |line: &str| match left.get_mut(line) {
+        Some(many) if *many > 0 => {
+            *many -= 1;
+            false
+        }
+        _ => true,
+    };
+    new.iter().copied().filter(|line| is_new(line)).collect()
 }
 
 /// Keeps as many lines as both have in the same order.
@@ -174,6 +208,18 @@ mod tests {
         assert_eq!((all[0].text, all[1201].text), ("start", "end"));
         assert!(all[1..601].iter().all(|line| line.kind == Kind::Removed));
         assert!(all[601..1201].iter().all(|line| line.kind == Kind::Added));
+    }
+
+    #[test]
+    fn what_was_there_before_is_never_added() {
+        let middle: String = (0..1000).map(|n| format!("line {n}\n")).collect();
+        let before = format!("first\n{middle}\nlast");
+        let after = format!("mine\n{middle}\n\nline 7\nmine too");
+        assert!(lines(&before, &after).len() > 2000, "one block");
+        assert_eq!(added(&before, &after), ["mine", "", "line 7", "mine too"]);
+        // A short text is compared in its order.
+        assert_eq!(added("a\nb\nc", "c\na\nx"), ["a", "x"]);
+        assert!(added("a\nb", "a").is_empty());
     }
 
     #[test]

@@ -925,6 +925,47 @@ fn a_new_line_of_the_checklist_leaves_an_empty_field() {
     assert_eq!(rig.sheet().text(&Spot::Item("rope".into())), "Long rope");
 }
 
+/// The app ends before the answer, and nobody knows whether the server has the line.
+#[test]
+fn a_line_that_was_sent_before_a_restart_is_there_once() {
+    for got_there in [true, false] {
+        let mut rig = Rig::ready();
+        rig.open_card();
+        rig.write(Spot::NewItem, "Ladder ");
+        rig.save(Spot::NewItem);
+        let (_, sent) = rig.sent();
+        let lines = updated(&sent).checklist.clone().unwrap();
+        rig.restart();
+        rig.enter();
+        rig.open();
+        rig.hears_board(9, snapshot());
+        rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+        assert_eq!(rig.state(&Spot::NewItem), Some(&FormState::Unsure));
+        let mut now = card();
+        if got_there {
+            now.checklist.clone_from(&lines);
+            now.summary.revision = 2;
+        }
+        rig.arrives("card:c1", 9, whole(now));
+        if got_there {
+            assert_eq!(rig.state(&Spot::NewItem), None);
+            assert_eq!(rig.sheet().text(&Spot::NewItem), "");
+            continue;
+        }
+        // The same line, so also if the first one is only late.
+        rig.save(Spot::NewItem);
+        let (act, sent) = rig.sent();
+        assert_eq!(updated(&sent).checklist.as_ref(), Some(&lines));
+        rig.done(act, 2);
+        rig.write(Spot::NewItem, "Ladder");
+        rig.save(Spot::NewItem);
+        let (_, sent) = rig.sent();
+        let again = updated(&sent).checklist.as_ref().unwrap();
+        assert_eq!(again.len(), 3);
+        assert_ne!(again[1].id, again[2].id, "whoever wants two gets two");
+    }
+}
+
 #[test]
 fn two_windows_share_what_someone_writes() {
     let mut rig = Rig::ready();
@@ -1042,8 +1083,11 @@ fn words_that_could_not_be_read_are_not_written_over() {
     rig.store.authorize().unwrap();
     rig.waits(600_000);
     let there = |rig: &Rig| {
-        let notes = rig.sheet().text(&Spot::Notes).to_owned();
-        assert!(notes.contains("tar") && notes.contains("rope"), "{notes}");
+        // Both have changed the same line, so somebody has to choose.
+        let notes = rig.sheet().form(&Spot::Notes).unwrap();
+        assert_eq!(notes.state, FormState::Earlier);
+        assert_eq!(notes.writing.text, "Bring nails and rope");
+        assert_eq!(notes.earlier[0].text, "Bring nails and tar");
         assert_eq!(rig.sheet().text(&Spot::Comment), "I have a ladder");
         let open = rig.boards.board(&id("b")).unwrap();
         assert_eq!(open.text(&new_card), "Paint Oil");
@@ -1053,6 +1097,58 @@ fn words_that_could_not_be_read_are_not_written_over() {
     rig.comes_back();
     rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
     there(&rig);
+
+    // Nothing leaves before that, and then only the one that was chosen.
+    rig.enter();
+    rig.hears_board(10, snapshot());
+    rig.open_card();
+    there(&rig);
+    rig.save(Spot::Notes);
+    rig.sends_nothing();
+    rig.call(|boards, now| boards.discard(&id("c1"), &Spot::Notes, now));
+    assert_eq!(rig.state(&Spot::Notes), Some(&FormState::Writing));
+    rig.save(Spot::Notes);
+    let (_, sent) = rig.sent();
+    assert_eq!(updated(&sent).notes.as_deref(), Some("Bring nails and tar"));
+}
+
+/// The title and the name of a board are one line, so two changes of it are never one.
+#[test]
+fn two_drafts_of_a_title_never_become_a_third_one() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    let name = |rig: &mut Rig, text: &str| {
+        let text = text.to_owned();
+        rig.call(|boards, now| boards.write_board(&id("b"), &BoardSpot::Name, text, now));
+    };
+    rig.write(Spot::Title, "Room 12");
+    name(&mut rig, "House 12");
+    rig.waits(500);
+    rig.time.0.fetch_add(15 * 24 * 60 * 60 * 1000, Relaxed);
+    rig.restart();
+    rig.enter();
+    rig.open();
+    rig.hears_board(9, snapshot());
+    rig.open_card();
+    rig.write(Spot::Title, "Room 13");
+    name(&mut rig, "House 13");
+    rig.waits(500);
+    rig.waits(5_000);
+    rig.store.authorize().unwrap();
+    rig.waits(600_000);
+    rig.quiet();
+    assert_eq!(rig.state(&Spot::Title), Some(&FormState::Earlier));
+    rig.save(Spot::Title);
+    rig.call(|boards, now| boards.save_board(&id("b"), &BoardSpot::Name, now));
+    rig.sends_nothing();
+    rig.call(|boards, now| boards.replace(&id("c1"), &Spot::Title, now));
+    let (_, sent) = rig.sent();
+    assert_eq!(updated(&sent).title.as_deref(), Some("Room 13"));
+    rig.call(|boards, now| boards.replace_board(&id("b"), &BoardSpot::Name, now));
+    let Act::UpdateBoard(sent) = rig.sent().1 else {
+        panic!("no change of the board");
+    };
+    assert_eq!(sent.name.as_deref(), Some("House 13"));
 }
 
 /// The app ends before the answer to a save, and what was typed since is the text from before.
@@ -1951,6 +2047,43 @@ fn a_setting_waits_for_the_board_that_was_newer() {
     let open = rig.boards.board(&id("b")).unwrap();
     assert_eq!(open.board().unwrap().columns[1].wip_limit, Some(5));
     assert!(rig.told().is_empty());
+}
+
+#[test]
+fn a_column_or_label_that_was_sent_before_a_restart_is_there_once() {
+    for (spot, got_there) in [
+        (BoardSpot::NewColumn, true),
+        (BoardSpot::NewColumn, false),
+        (BoardSpot::NewLabel, true),
+        (BoardSpot::NewLabel, false),
+    ] {
+        let mut rig = Rig::ready();
+        let save = |rig: &mut Rig| {
+            rig.call(|boards, now| boards.save_board(&id("b"), &spot, now));
+            match rig.sent().1 {
+                Act::UpdateBoard(sent) => (sent.columns, sent.labels),
+                other => panic!("{other:?}"),
+            }
+        };
+        rig.call(|boards, now| boards.write_board(&id("b"), &spot, "Later".into(), now));
+        let sent = save(&mut rig);
+        rig.restart();
+        rig.enter();
+        rig.open();
+        let mut now = snapshot();
+        if got_there {
+            now.board.revision = 2;
+            let (columns, labels) = sent.clone();
+            now.board.columns = columns.unwrap_or(now.board.columns);
+            now.board.labels = labels.unwrap_or(now.board.labels);
+        }
+        rig.hears_board(9, now);
+        let form = rig.boards.board(&id("b")).unwrap().form(&spot).cloned();
+        assert_eq!(form.is_none(), got_there, "{spot:?}: {form:?}");
+        if !got_there {
+            assert_eq!(save(&mut rig), sent, "the same ID");
+        }
+    }
 }
 
 #[test]

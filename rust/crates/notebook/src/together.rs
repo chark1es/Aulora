@@ -18,7 +18,7 @@ use aulora_api::{
     notes::{CreateNote, Library, Note, NoteChange, NotePage, NoteSummary},
 };
 use aulora_api_client::{Origin, Reply, Secret};
-use aulora_client_notes::{Order, Which};
+use aulora_client_notes::{Kind, Order, Which};
 use aulora_storage::{Account, KeyError, MemoryBackend, Options, SecretVault, Store, VaultKeys};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -569,12 +569,122 @@ fn an_older_draft_that_could_not_be_read_is_not_written_over() {
     app.store.authorize().unwrap();
     app.pass(330_000);
     assert!(app.book().knows_unsaved() && app.book().trouble().is_none());
-    let body = app.page("a").body().to_owned();
-    assert!(body.contains("two") && body.contains("three"), "{body}");
+    assert_eq!(app.page("a").body(), "one three");
+    let rows = app.page("a").conflict().unwrap().rows;
+    let line = |kind, text: &str| Row::Line {
+        kind,
+        text: text.into(),
+    };
+    let wanted = [
+        line(Kind::Removed, "one three"),
+        line(Kind::Added, "one two"),
+    ];
+    assert_eq!(rows, wanted);
     assert_eq!(app.page("b").body(), "two and more");
     app.restart();
     assert_eq!(app.book().unsaved().count(), 2);
-    assert_eq!(app.page("a").body(), body);
+    assert_eq!(app.page("a").conflict().unwrap().rows, wanted);
+}
+
+/// The note `a` says `before`. An earlier start left `earlier` there, which couldn't be read at
+/// first, and Mira has written `now` meanwhile. Both are here, and there is no connection.
+fn after_an_unread_draft(before: &str, earlier: &str, now: &str) -> App {
+    let mut app = App::with(&library(vec![summary("a", 1)]));
+    app.open("a");
+    app.answer("note", &note("a", 1, before));
+    app.cut();
+    app.write("a", earlier);
+    app.pass(1000);
+    app.time.0.fetch_add(15 * 24 * 60 * 60 * 1000, Relaxed);
+    app.restart();
+    app.open("a");
+    app.reconnect(START + 1);
+    app.belongs(true);
+    app.has(20, &library(vec![summary("a", 1)]));
+    app.answer("note", &note("a", 1, before));
+    app.cut();
+    app.write("a", now);
+    app.pass(5_000);
+    app.store.authorize().unwrap();
+    app.pass(330_000);
+    assert!(app.book().knows_unsaved());
+    app
+}
+
+/// The app starts again, somebody opens `a`, and there is a connection.
+fn goes_online_after_a_restart(app: &mut App, body: &str) {
+    app.restart();
+    app.open("a");
+    app.reconnect(START + 2);
+    app.belongs(true);
+    app.has(30, &library(vec![summary("a", 1)]));
+    // This device can have the note already.
+    if app.asked.iter().any(|(_, to)| to.ends_with("notes.note")) {
+        app.answer("note", &note("a", 1, body));
+    }
+    app.pass(60_000);
+}
+
+#[test]
+fn two_drafts_that_exclude_each_other_never_become_a_third_one() {
+    for (before, earlier, now) in [
+        // Another word for the same one, and more at the same place.
+        ("Room 10", "Room 12", "Room 13"),
+        ("Room 1", "Room 12", "Room 13"),
+        ("", "Bring nails", "Bring tar"),
+        // One took a line out that the other one changed.
+        ("one\ntwo", "one", "one\ntwo and more"),
+    ] {
+        for keeps in [true, false] {
+            let mut app = after_an_unread_draft(before, earlier, now);
+            assert_eq!(app.saving("a"), Saving::Earlier);
+            goes_online_after_a_restart(&mut app, before);
+            // Nobody has chosen yet, so nothing leaves.
+            assert_eq!(app.saving("a"), Saving::Earlier);
+            assert_eq!(app.page("a").body(), now);
+            assert!(app.command("notes.update").is_none());
+            let choose = |app: &mut App| {
+                if keeps {
+                    app.call(|book, now| book.keep_this(&id("a"), now));
+                } else {
+                    app.call(|book, now| book.take_earlier(&id("a"), now));
+                }
+            };
+            choose(&mut app);
+            let chosen = if keeps { now } else { earlier };
+            assert_eq!(app.page("a").body(), chosen);
+            let (op, args) = app.command("notes.update").unwrap();
+            assert_eq!(args["body"], chosen);
+            app.done(&op, json!(2));
+            // Another window answers the same question later, and nothing happens.
+            choose(&mut app);
+            app.call(|book, now| book.take_theirs(&id("a"), now));
+            app.pass(5_000);
+            assert_eq!(app.page("a").body(), chosen);
+            assert!(app.command("notes.update").is_none());
+            assert_eq!(app.book().unsaved().count(), 0);
+            assert!(!has_unsaved(&app.store).unwrap());
+        }
+    }
+}
+
+#[test]
+fn two_drafts_that_go_together_are_saved_as_one() {
+    let mut app = after_an_unread_draft("one\ntwo", "one\ntwo and more", "one!\ntwo");
+    assert_eq!(app.page("a").body(), "one!\ntwo and more");
+    assert!(!app.page("a").is_contested());
+    goes_online_after_a_restart(&mut app, "one\ntwo");
+    let (_, args) = app.command("notes.update").unwrap();
+    assert_eq!(args["body"], "one!\ntwo and more");
+}
+
+/// Both words are somebody's own, so neither goes with the access.
+#[test]
+fn access_that_ends_during_a_choice_gives_both_back() {
+    let mut app = after_an_unread_draft("Room 10", "Room 12", "Room 13");
+    goes_online_after_a_restart(&mut app, "Room 10");
+    app.belongs(false);
+    assert_eq!(app.rescued(), ["Room 13\nRoom 12"]);
 }
 
 #[test]

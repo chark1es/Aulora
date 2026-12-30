@@ -83,6 +83,26 @@ impl Page {
         self.write_at = Some(now.ticks);
     }
 
+    /// The person has chosen between their text and the one that an earlier start left. False if
+    /// there was nothing to choose.
+    fn choose(
+        &mut self,
+        now: Now,
+        choose: impl FnOnce(&mut Editing, Option<&Note>) -> bool,
+    ) -> bool {
+        let note = self.note.as_ref();
+        let editing = self.editing.as_mut();
+        if !editing.is_some_and(|editing| choose(editing, note)) {
+            return false;
+        }
+        self.version += 1;
+        self.problem = None;
+        self.save_at = Some(now.ticks);
+        self.write_now(now);
+        self.weigh();
+        true
+    }
+
     /// What is typed goes, and the note's own text shows again.
     fn drop_words(&mut self, now: Now) {
         self.editing = None;
@@ -263,9 +283,30 @@ impl Notebook {
         self.with(note, now, |page, _| page.leave(now))
     }
 
-    /// Throws away what isn't saved. Ask first.
+    /// Throws away what isn't saved. Ask first. If an earlier start left another text, that one is
+    /// here then.
     pub fn discard(&mut self, note: &Id, now: Now) -> Out {
-        self.with(note, now, |page, _| page.drop_words(now))
+        self.with(note, now, |page, _| {
+            if !page.choose(now, Editing::take_earlier) {
+                page.drop_words(now);
+            }
+        })
+    }
+
+    /// An earlier start left another text ([`Page::has_earlier`]), and the person has seen both. The
+    /// one that is written here is saved, and the earlier one is gone. Does nothing if somebody has
+    /// decided that already, such as in another window. Ask first.
+    pub fn keep_this(&mut self, note: &Id, now: Now) -> Out {
+        self.with(note, now, |page, _| {
+            page.choose(now, |editing, _| editing.keep_this());
+        })
+    }
+
+    /// The same, but the earlier text goes on, and what is written here is gone. Ask first.
+    pub fn take_earlier(&mut self, note: &Id, now: Now) -> Out {
+        self.with(note, now, |page, _| {
+            page.choose(now, Editing::take_earlier);
+        })
     }
 
     /// Somebody else changed the same part, and what is written here takes its place. Theirs
@@ -274,7 +315,7 @@ impl Notebook {
         self.with(note, now, |page, _| {
             if let (Some(editing), Some(note)) = (&mut page.editing, &page.note) {
                 editing.accept(note);
-                page.contested = false;
+                page.weigh();
                 page.problem = None;
                 page.save_at = Some(now.ticks);
                 page.write_now(now);
@@ -282,9 +323,13 @@ impl Notebook {
         })
     }
 
-    /// The same, and theirs stays. What was written here is gone, so show it before.
+    /// The same, and theirs stays. What was written here is gone, so show it before. Does nothing if
+    /// that isn't the question any more, such as after a decision in another window.
     pub fn take_theirs(&mut self, note: &Id, now: Now) -> Out {
         self.with(note, now, |page, _| {
+            if !page.contested || page.has_earlier() {
+                return;
+            }
             let writing = page.is_writing();
             page.drop_words(now);
             if writing {

@@ -225,6 +225,9 @@ impl Seen<'_> {
             None => Held::default().fill(&known),
         };
         let contested = form.is_some_and(|form| form.state == FormState::Contested);
+        let is_earlier = form.is_some_and(|form| form.state == FormState::Earlier);
+        let earlier = form.filter(|_| is_earlier);
+        let earlier = earlier.and_then(|form| Some(form.earlier.first()?.text.as_str()));
         let theirs = match text {
             Text::Card(card, spot) if contested => {
                 let sheet = self.boards.card(card);
@@ -234,7 +237,7 @@ impl Seen<'_> {
                 let open = self.boards.board(board);
                 open.and_then(|open| open.saved(spot))
             }
-            _ => None,
+            _ => earlier,
         };
         let count = known.chars().count();
         let over = text.most().map_or(0, |most| count.saturating_sub(most));
@@ -246,9 +249,14 @@ impl Seen<'_> {
         let may = self.may_write(text);
         let act = |act| action(account, act);
         let mut buttons = vec![];
-        if contested {
-            buttons.push(Button::other(act(Act::Replace(text.clone())), "Use mine"));
-            buttons.push(Button::other(act(Act::Discard(text.clone())), "Use theirs"));
+        if contested || is_earlier {
+            let (mine, other) = if is_earlier {
+                ("Save this one", "Use the earlier one")
+            } else {
+                ("Use mine", "Use theirs")
+            };
+            buttons.push(Button::other(act(Act::Replace(text.clone())), mine));
+            buttons.push(Button::other(act(Act::Discard(text.clone())), other));
         } else {
             if may && long.is_none() {
                 buttons.push(Button::main(act(Act::Save(text.clone())), text.save()));

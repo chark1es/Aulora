@@ -62,8 +62,9 @@ let (act, step) = runner.with(accounts, now, |book, now| book.file(&note, Some(f
   for display.
 - **Before the app goes out of sight**, call `pause`, and wait for `Say::Rested`. By then the device has what isn't
   saved, and has deleted what somebody took back.
-- **Ask first** before `discard`, `take_theirs`, `restore` and anything that deletes. `restore` wants the revision that
-  the note had at that question, and stops if it has another one since.
+- **Ask first** before `discard`, `take_theirs`, `keep_this`, `take_earlier`, `restore` and anything that deletes. `restore` wants
+  the version that the question was about and the revision that the note had then, and stops if it has another one
+  since.
 
 ## What it holds to
 
@@ -71,7 +72,8 @@ let (act, step) = runner.with(accounts, now, |book, now| book.file(&note, Some(f
   After a restart `unsaved` lists every note with one, open or not, and it is saved with the next connection. If the
   device can't keep it, `Saving::Unkept` says so.
 - **A draft that can't be read is no missing draft.** Nothing is written over it, it is read again, and it is put
-  together with what was typed since. Until then `knows_unsaved` is false, and `trouble` says so if it lasts.
+  together with what was typed since. If the two exclude each other, both stay, also over another start, and nothing
+  is sent before the person has chosen: `has_earlier`, `keep_this`, `take_earlier`. Until then `knows_unsaved` is false, and `trouble` says so if it lasts.
 - **What somebody took back isn't saved.** Its draft is deleted. If the device can't do that, it tries again,
   `Saving::Undeleted` says so, and `has_undeleted` is a reason to ask before the app ends.
 - **One save at a time for each note.** If somebody was faster, their change to another part is taken in. If it was
