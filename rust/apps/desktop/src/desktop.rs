@@ -477,10 +477,12 @@ impl Desktop {
         // By now every model has handed over what it had.
         app.update(|cx| {
             let saved = answered && people.is_none_or(|people| people.read(cx).is_saved(SOON));
+            // These are two lists, and both are there without anything in them.
+            let all_written = self.unwritten(cx).iter().all(Vec::is_empty);
             if loses(cx) {
                 // The disk didn't take it.
                 Ends::Asks
-            } else if saved && disk::is_quiet(cx) && self.unwritten(cx).is_empty() {
+            } else if saved && disk::is_quiet(cx) && all_written {
                 Ends::Now
             } else {
                 Ends::AfterSaving
