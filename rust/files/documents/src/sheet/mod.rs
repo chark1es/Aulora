@@ -26,7 +26,7 @@ pub use calc::{Calculated, Outcome, Scope};
 pub(crate) use edit::plan;
 pub use form::{BookModel, CellFormat, ColumnModel, Horizontal, RowModel, SheetEdit, SheetModel};
 pub(crate) use form::{Shape, loses, plan as reshape, read};
-pub(crate) use parted::parted;
+pub(crate) use parted::dressed;
 pub use reads::Reads;
 pub(crate) use reads::reads;
 

@@ -4,7 +4,7 @@
 //! brings its own format along: without that a day would be a number of five digits.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
 };
 
@@ -438,10 +438,23 @@ fn counts(content: &CellContent) -> bool {
     matches!(content, CellContent::Number(_) | CellContent::Formula(_))
 }
 
+/// The cells whose text has parts that look differently, by the sheet and the place.
+fn parted(book: &Workbook) -> HashSet<(&str, &str)> {
+    let mut all = HashSet::new();
+    for own in &book.cells {
+        if let Some(sheet) = book.sheets.get(own.sheet) {
+            let places = own.parted.iter();
+            all.extend(places.map(|at| (sheet.name.as_str(), at.as_str())));
+        }
+    }
+    all
+}
+
 /// What a cell of one version holds, and what that means there.
 #[derive(Clone, Copy)]
 struct Held<'a> {
     holds: &'a CellContent,
+    is_parted: bool,
     number: Option<&'a str>,
     from_1904: bool,
 }
@@ -478,6 +491,8 @@ fn workbooks(
     let old = base.map(sheets);
     let (mine_are, theirs_are) = (number_formats(current), number_formats(other));
     let old_are = base.map(number_formats).unwrap_or_default();
+    let (mine_look, theirs_look) = (parted(current), parted(other));
+    let old_look = base.map(parted).unwrap_or_default();
     let mut made = Comparison {
         kind: Kind::Workbook,
         current: vec![],
@@ -531,11 +546,13 @@ fn workbooks(
             let place = (*name, at.as_str());
             let mine = Held {
                 holds: left.get(at).unwrap_or(EMPTY),
+                is_parted: mine_look.contains(&place),
                 number: mine_are.get(&place).copied(),
                 from_1904: current.from_1904,
             };
             let theirs = Held {
                 holds: right.get(at).unwrap_or(EMPTY),
+                is_parted: theirs_look.contains(&place),
                 number: theirs_are.get(&place).copied(),
                 from_1904: other.from_1904,
             };
@@ -548,14 +565,17 @@ fn workbooks(
                     .as_ref()
                     .and_then(|cells| cells.get(at))
                     .unwrap_or(EMPTY),
+                is_parted: old_look.contains(&place),
                 number: old_are.get(&place).copied(),
                 from_1904: base.is_some_and(|base| base.from_1904),
             });
-            // One can have changed the amount, and the other the money that it is in.
+            // One can have changed the amount, and the other the money that it is in. A new text drops
+            // the looks of its parts.
             let is_number = counts(mine.holds) || counts(theirs.holds);
             let key = |own: Held<'_>| {
                 let format = is_number.then(|| usual(own.number).to_owned());
-                (own.holds.clone(), format, is_number && own.from_1904)
+                let is_counted = is_number && own.from_1904;
+                (own.holds.clone(), format, is_counted, own.is_parted)
             };
             let by = by(&key(mine), &key(theirs), was.map(key).as_ref());
             let unit = |own: Held<'_>| {
@@ -1661,6 +1681,28 @@ mod tests {
         let both = Comparison::new(&euros, &new, Some(&old)).unwrap();
         assert_eq!((both.by(0), both.first_picks()), (By::Both, vec![None]));
         assert_eq!(both.text(0, Side::Current), "=1+1, shown as €");
+    }
+
+    #[test]
+    fn a_word_that_got_a_look_is_not_dropped_by_itself() {
+        let plan = |text: &str, is_parted: bool, count: f64| {
+            let held = [
+                ("A1", CellContent::Text(text.into())),
+                ("B1", CellContent::Number(count)),
+            ];
+            let mut made = book(&[("Costs", &held)]);
+            if let Content::Workbook(book) = &mut made
+                && is_parted
+            {
+                book.cells[0].parted = vec!["A1".into()];
+            }
+            made
+        };
+        let base = plan("high tide", false, 1.);
+        let (bob, alice) = (plan("high tide", true, 2.), plan("low tide", false, 1.));
+        let both = Comparison::new(&bob, &alice, Some(&base)).unwrap();
+        assert_eq!((both.by(0), both.by(1)), (By::Both, By::Current));
+        assert_eq!(both.first_picks(), [None, CURRENT]);
     }
 
     #[test]

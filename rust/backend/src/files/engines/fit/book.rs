@@ -136,6 +136,8 @@ struct Book<'a> {
     sheets: Vec<Sheet>,
     /// Its looks, read if they are asked for.
     model: OnceCell<BookModel>,
+    /// The looks inside of texts, for each sheet by the address.
+    dressed: OnceCell<Vec<HashMap<String, String>>>,
 }
 
 impl<'a> Book<'a> {
@@ -148,6 +150,7 @@ impl<'a> Book<'a> {
             file,
             sheets,
             model: OnceCell::new(),
+            dressed: OnceCell::new(),
         })
     }
 
@@ -180,6 +183,17 @@ impl<'a> Book<'a> {
         let style = found.map_or(0, |own| own.style as usize);
         let format = self.model()?.formats.get(style);
         Ok(format.and_then(|format| format.number.as_deref()))
+    }
+
+    /// How the text in a cell says that it looks, such as with one bold word.
+    fn dress(&self, cell: &CellEdit) -> Result<Option<&str>, Refusal> {
+        if self.dressed.get().is_none() {
+            let _ = self.dressed.set(self.file.dressed()?);
+        }
+        let sheet = self.called(&cell.sheet);
+        let own = sheet.and_then(|sheet| self.dressed.get()?.get(sheet));
+        let address = cell.cell.to_uppercase().replace('$', "");
+        Ok(own.and_then(|own| own.get(&address)).map(String::as_str))
     }
 
     /// How the cells of a range look in what `wanted` says, but for those that look as a cell
@@ -442,6 +456,11 @@ pub(super) fn fit(
         match edit {
             Edit::Cell(cell) => {
                 books.stood(&cell.sheet)?;
+                // A new text has one look. Whoever made it hasn't seen another.
+                let is_text = matches!(cell.seen, CellContent::Text(_));
+                if is_text && books.own.dress(cell)? != books.theirs.dress(cell)? {
+                    return moved(LOOK);
+                }
                 // What a number means depends on how the cell shows it, whether the app says so or
                 // not.
                 let counts = matches!(cell.content, CellContent::Number(_))
