@@ -44,7 +44,8 @@ const limits = [
   // none. It loads first, and no page waits for it.
   ["Later: pictures of people", /^part-faces\./, 32_500],
   // With their groups and the list of other servers, which took 8 kB.
-  ["Later: settings", /^part-settings\./, 48_000],
+  // Saves of one form go one after the other. Measured at 48,329.
+  ["Later: settings", /^part-settings\./, 49_300],
   ["Later: going somewhere by name", /^part-jump\./, 18_000],
   ["Later: who is here", /^part-here\./, 32_000],
   // For an account that isn't a member yet, and for whoever has an invite.
@@ -65,8 +66,9 @@ const limits = [
   ["Later: the calendar", /^part-calendar\./, 54_000],
   // It was 38 kB before answers to invitations and changes of series, and 50 kB before a note
   // stayed until Google has it and an event waited until this browser has stored it. Measured
-  // at 54,063, with some code for sorting that has gone since.
-  ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 55_500],
+  // at 54,063, with some code for sorting that has gone since. Start and end each keep their exact
+  // moment: 55,635.
+  ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 56_700],
   // Also choosing an issue for a card, and keeping the words of a comment that GitHub refused,
   // with a way to send them again. It was 81.7 kB with these, and 76 kB before.
   ["Later: GitHub", /^part-github\./, 92_500],
@@ -75,7 +77,8 @@ const limits = [
   ["Later: the list of boards", /^part-boards\./, 25_000],
   ["Later: board", /^part-board\./, 80_000],
   // Forms and dialogs that a card had, and the choices of the filter.
-  ["Later: changing a card", /^part-board_tools\./, 30_300],
+  // A line that is on its way counts as saved only once the server has it. Measured at 30,990.
+  ["Later: changing a card", /^part-board_tools\./, 31_600],
   ["Later: one card", /^part-card\./, 85_000],
   // Of the list of channels, a channel's header and a message, which the first screen had
   // before, and what a search for messages finds. The search for people is in it too.
@@ -102,8 +105,8 @@ const limits = [
   ["Later: the list of transcripts", /^part-library\./, 20_500],
   ["Later: settings for transcripts", /^part-transcription\./, 17_000],
   // Its forms send only what somebody changed, and ask if the same was changed elsewhere.
-  // Measured at 21,297.
-  ["Later: settings of a board", /^part-board_settings\./, 21_700],
+  // A yes to deleting a board names every card that was there. Measured at 26,807.
+  ["Later: settings of a board", /^part-board_settings\./, 27_300],
   ["Later: showing attachments", /^part-attached\./, 30_000],
   // It comes with the first file that somebody picks. Most of it is what it shares with a
   // folder: see below.
@@ -117,8 +120,9 @@ const limits = [
   ["Later: the pages of a PDF", /^part-pages\./, 26_000],
   ["Later: documents and slides", /^part-paper\./, 22_000],
   // It was about 27,000 before it showed numbers as the format of their cell says.
-  // Since nothing else writes decimals by itself, it has that code alone. Measured at 31,982.
-  ["Later: tables", /^part-sheet\./, 32_600],
+  // Since nothing else writes decimals by itself, it has that code alone. Measured at 34,625
+  // with the formats of whole rows and columns.
+  ["Later: tables", /^part-sheet\./, 35_300],
   ["Later: the versions of a file", /^part-versions\./, 15_500],
   ["Later: name, place and people of a file", /^part-file_dialog\./, 22_500],
   ["Later: what a search for files finds", /^part-hits\./, 9_000],

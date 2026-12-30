@@ -356,12 +356,12 @@ impl Drafts {
             return;
         };
         let text = draft.text.clone().unwrap_or_default();
+        let kept = sealed(slot, draft.author.as_ref(), &text);
         draft.writing += 1;
         let gone = text.is_empty();
         if !gone && self.written.insert(slot.to_owned()) {
             self.keep_list(ctx);
         }
-        let kept = sealed(slot, draft.author.as_ref(), &text);
         ctx.step.jobs.push(Job::write(slot, kept));
         if gone && self.written.remove(slot) {
             self.keep_list(ctx);
