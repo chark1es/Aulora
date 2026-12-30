@@ -192,6 +192,16 @@ impl Editing {
         }
     }
 
+    /// Whether a draft from [`Editing::stored_with_words`] has the words too. One that is too long
+    /// for that has only the edit, and then nobody can give them back from it.
+    pub fn has_words(draft: &str) -> bool {
+        #[derive(Deserialize)]
+        struct Kept {
+            words: Option<String>,
+        }
+        decode::<Kept>(draft.as_bytes()).is_some_and(|kept| kept.words.is_some())
+    }
+
     /// The lines that this person wrote and that aren't saved, without anything that was there
     /// before. Empty if there are none.
     pub fn own_words(&self) -> String {
@@ -383,6 +393,14 @@ pub(crate) mod tests {
         assert_eq!(Editing::restored(&stored), Some(own.clone()));
         own.text.title = "Long trip".into();
         assert_eq!(own.own_words(), "Long trip\nBring a rope");
+        assert!(Editing::has_words(&stored));
+        // Without room for both, the edit is there and says that its words aren't.
+        let mut long = Editing::new(&note("Trip", &"a".repeat(300_000), 1));
+        long.text.body.push('\n');
+        long.text.body.push_str(&"b".repeat(300_000));
+        let stored = long.stored_with_words();
+        assert!(!Editing::has_words(&stored) && !Editing::has_words(""));
+        assert_eq!(Editing::restored(&stored), Some(long));
         // Whoever only took something out has nothing to copy.
         let mut less = Editing::new(&note("Trip", "one\ntwo", 1));
         less.text.body = "one".into();

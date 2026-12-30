@@ -436,6 +436,25 @@ withNotes("notes are found by their words, and dragged into a folder", async ({ 
   await expect(dialog.getByRole("link")).toHaveCount(0);
 });
 
+withNotes("a text that is too long to be stored with its words isn't lost with the notes", async ({
+  owner,
+  member,
+  write,
+}) => {
+  const theo = await writer(owner, member);
+  const { id } = await write("Rain", "Written by Mira");
+  const page = await theo.open(`/notes/${id}`);
+  await press(view(page), "Edit");
+  // The draft would have it twice, which is more than the store takes. The server doesn't take
+  // it either, so nothing of it is saved meanwhile.
+  await words(page).fill(`Written by Mira\n${"🌧".repeat(140_000)}`);
+  await owner.run("access.set_addon", { addon: "notes", enabled: false });
+  await expect(heading(page)).toHaveText("Not available");
+  const left = view(page).getByRole("group", { name: "What you wrote" });
+  await expect.poll(async () => (await left.textContent()).trim().length).toBe(280_000);
+  await owner.run("access.set_addon", { addon: "notes", enabled: true });
+});
+
 withNotes("whoever loses the notes can copy what they hadn't saved", async ({ owner, member, write }) => {
   const theo = await writer(owner, member);
   const { id, title } = await write("Hut", "Written by Mira");

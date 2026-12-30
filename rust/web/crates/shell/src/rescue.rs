@@ -74,18 +74,23 @@ fn has_words(text: &str) -> bool {
     !text.trim().is_empty()
 }
 
-/// The words of all drafts that have a name.
-fn named(store: &Store, stream: &str, places: &Places) -> Vec<Rescued> {
+/// The words of all drafts that have a name. Second is whether one of them has no field for its
+/// words, such as a note that was too long for that.
+fn named(store: &Store, stream: &str, places: &Places) -> (Vec<Rescued>, bool) {
+    let mut is_damaged = false;
     let words = |(slot, (place, field)): (&String, &(String, Option<String>))| {
         let mut text = store.draft(stream, slot).ok()?.text;
-        if let Some(field) = field {
-            let whole: serde_json::Value = decode(text.as_bytes())?;
-            text = whole[field.as_str()].as_str()?.to_owned();
+        if let Some(field) = field.as_ref().filter(|_| has_words(&text)) {
+            let whole: Option<serde_json::Value> = decode(text.as_bytes());
+            let own = whole.and_then(|whole| Some(whole[field.as_str()].as_str()?.to_owned()));
+            is_damaged |= own.is_none();
+            text = own?;
         }
         let place = place.clone();
         has_words(&text).then_some(Rescued { place, text })
     };
-    places.iter().filter_map(words).collect()
+    let found = places.iter().filter_map(words).collect();
+    (found, is_damaged)
 }
 
 /// Whether there can be words that nobody gets back. A stream that is already being deleted was
@@ -118,7 +123,9 @@ pub(crate) fn unsent(store: &Store, streams: &[&str]) -> Unsent {
             let texts = found.texts.into_iter();
             drafts.extend(texts.filter(|text| has_words(text)).map(unnamed));
         } else {
-            drafts.extend(named(store, stream, &places(store, stream)));
+            let (words, is_wordless) = named(store, stream, &places(store, stream));
+            drafts.extend(words);
+            is_damaged |= is_wordless;
         }
     }
     let mut messages = vec![];
@@ -147,12 +154,12 @@ pub(crate) fn take(store: &mut Store, stream: &str, prefix: &str) -> (Vec<Rescue
         .partition(|(slot, _)| slot.starts_with(prefix));
     let mut slots = own.keys().map(String::as_str).chain([PLACES]);
     let is_damaged = slots.any(|slot| is_unread(&store.draft(stream, slot)));
-    let words = named(store, stream, &own);
+    let (words, is_wordless) = named(store, stream, &own);
     if !own.is_empty() {
         for slot in own.keys() {
             clear_draft(store, stream, slot);
         }
         keep(store, stream, &others);
     }
-    (words, is_damaged)
+    (words, is_damaged || is_wordless)
 }
