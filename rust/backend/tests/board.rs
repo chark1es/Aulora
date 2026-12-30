@@ -1467,3 +1467,83 @@ async fn a_search_reaches_every_card_that_one_may_read() {
     assert_eq!(find("vera", rest).await, first);
     server.close().await;
 }
+
+/// Whoever lets a bot onto a private board lets in those who hold it, and nobody who comes later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_shows_a_private_board_to_nobody_who_is_not_on_it() {
+    use aulora_api::bots::{
+        Bots, CreateBot, Language, SetGrants, SetToken, SwitchBot, TOKEN_PREFIX, Template,
+    };
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let manage = Permissions::of(&[Permission::ManageBots]).bits();
+    let roles = format!(
+        "INSERT INTO roles (id, name, position, permissions) VALUES ('makers', 'makers', 4, {manage});
+         INSERT INTO member_roles VALUES ('theo', 'makers'), ('vera', 'makers')"
+    );
+    sql(&server, &roles).await;
+    let new = CreateBot {
+        name: "Helper".into(),
+        description: None,
+        language: Language::Python,
+        template: Template::Blank,
+    };
+    let bot = run(&server, "owner", new).await.unwrap();
+    let grants = SetGrants {
+        bot: bot.clone(),
+        grants: Permissions::of(&[Permission::ViewKanban]),
+        channels: None,
+        before: None,
+    };
+    run(&server, "owner", grants).await.unwrap();
+    let on = SwitchBot {
+        bot: bot.clone(),
+        enabled: true,
+    };
+    run(&server, "owner", on).await.unwrap();
+    let account = ask(&server, "owner", Bots {}).await.unwrap()[0]
+        .user
+        .clone();
+    let new_token = || SetToken {
+        bot: bot.clone(),
+        token: format!(
+            "{TOKEN_PREFIX}{}",
+            (0..43)
+                .map(|_| char::from(b'a' + rand::random_range(0..26u8)))
+                .collect::<String>()
+        ),
+    };
+    run(&server, "vera", new_token()).await.unwrap();
+    let works = "SELECT count(*) FROM bots WHERE token_hash IS NOT NULL";
+
+    // `vera` isn't on this one, and whoever made it let the bot in all the same.
+    let first = board(&server, true, &["mira", account.as_str()]).await;
+    let secret = card(&server, &first, "todo", "Secret").await;
+    let read_as = async |user: &str| {
+        let card = secret.clone();
+        ask(&server, user, GetCard { card }).await
+    };
+    assert_eq!(code(read_as("vera").await), Code::NotFound);
+    read_as(account.as_str()).await.unwrap();
+    let look_again = TimeOut {
+        user: id("vera"),
+        duration_ms: Some(1000),
+    };
+    run(&server, "owner", look_again).await.unwrap();
+    assert_eq!(count(&server, works).await, 1);
+
+    // From this one `vera` is taken off, and the bot isn't.
+    let second = board(&server, true, &["mira", "vera", account.as_str()]).await;
+    let without = share(&second, 0, true, &["boss", "mira", account.as_str()]);
+    run(&server, "boss", without).await.unwrap();
+    assert_eq!(count(&server, works).await, 0);
+
+    // `theo` is on neither. So with their token the bot leaves both.
+    run(&server, "theo", new_token()).await.unwrap();
+    assert_eq!(code(read_as(account.as_str()).await), Code::NotFound);
+    let named = format!("SELECT count(*) FROM board_members WHERE user_id = '{account}'");
+    assert_eq!(count(&server, &named).await, 0);
+    read_as("mira").await.unwrap();
+    server.close().await;
+}

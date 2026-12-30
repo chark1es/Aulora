@@ -1,6 +1,6 @@
 //! The log's view of this server: sessions, members, roles and channels.
 use super::rights::{self, Hold};
-use crate::{Error, Inner, Result, State, attachments::room, command::publish, stored_id};
+use crate::{Error, Inner, Result, State, attachments::room, bots, command::publish, stored_id};
 use aulora_api::{
     Id,
     files::{FilePlace, Person},
@@ -235,7 +235,9 @@ impl Desk {
         .bind(now)
         .execute(&mut *db)
         .await?;
-        rights::set_people(db, new.file, &owner, &people).await
+        rights::set_people(db, new.file, &owner, &people).await?;
+        let named = rights::named(db, new.file).await?;
+        bots::let_in(db, &named, now).await
     }
 
     async fn tell(&self, db: &mut PgConnection, change: Change<'_>) -> Result<()> {

@@ -5,7 +5,7 @@ use super::{
     rights::{self, Details, Hold},
     tells::{is_looked_at, versions},
 };
-use crate::{Ctx, Error, Handle, Result, access};
+use crate::{Ctx, Error, Handle, Result, access, bots};
 use aulora_api::{
     Id,
     files::{Delete, FilePlace, Move, Person, Rename, Share, Undelete},
@@ -86,6 +86,34 @@ async fn bump(ctx: &mut Ctx, file: &Id) -> Result<()> {
     Ok(())
 }
 
+/// A bot is taken off these files, because it serves somebody from now on who can't open them.
+/// The caller holds policy alone.
+pub(crate) async fn bot_leaves(ctx: &mut Ctx, bot: &Id, files: &[Id]) -> Result<()> {
+    for file in files {
+        sqlx::query("SELECT 1 FROM file_details WHERE file_id = $1 FOR UPDATE")
+            .bind(file.as_str())
+            .execute(ctx.db())
+            .await?;
+        let Some(found) = rights::details(ctx.db(), file.as_str(), Hold::No).await? else {
+            continue;
+        };
+        let before = rights::shelves(ctx.db(), file.as_str(), &found.place).await?;
+        for sql in [
+            "DELETE FROM file_people WHERE file_id = $1 AND user_id = $2",
+            "DELETE FROM file_notices WHERE file_id = $1 AND member = $2",
+        ] {
+            sqlx::query(sql)
+                .bind(file.as_str())
+                .bind(bot.as_str())
+                .execute(ctx.db())
+                .await?;
+        }
+        bump(ctx, file).await?;
+        announce(ctx, file, "access", before, &found.place).await?;
+    }
+    Ok(())
+}
+
 impl Handle for Rename {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let found = manage(ctx, &self.file, false).await?;
@@ -131,6 +159,9 @@ impl Handle for Move {
             .execute(ctx.db())
             .await?;
         bump(ctx, &self.file).await?;
+        // Whoever only saw it in its channel has lost it, and a bot can be named on it.
+        let named = rights::named(ctx.db(), self.file.as_str()).await?;
+        bots::shared(ctx, &named, &named).await?;
         announce(ctx, &self.file, "access", before, &self.place).await
     }
 }
@@ -149,8 +180,11 @@ impl Handle for Share {
         if !self.people.iter().all(has_it) {
             was_looked_at(ctx, &self.file, self.looked).await?;
         }
+        let had = rights::named(ctx.db(), file).await?;
         rights::set_people(ctx.db(), file, &found.owner, &self.people).await?;
         bump(ctx, &self.file).await?;
+        let has = rights::named(ctx.db(), file).await?;
+        bots::shared(ctx, &had, &has).await?;
         announce(ctx, &self.file, "access", before, &found.place).await
     }
 }

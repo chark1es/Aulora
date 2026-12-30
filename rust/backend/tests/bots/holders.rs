@@ -164,6 +164,78 @@ async fn whoever_loses_a_channel_loses_the_bot_that_reads_it() {
     server.close().await;
 }
 
+/// The same for a bot that can't read a word, but opens files and joins calls.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_loses_a_channel_loses_the_bot_that_only_sees_it() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let connect = Permissions::of(&[Permission::Connect]);
+    let stage = format!(
+        "UPDATE roles SET permissions = permissions | {} WHERE id = 'everyone';
+         INSERT INTO channels (id, kind, private, created_at) VALUES ('stage', 'voice', false, 1)",
+        connect.bits()
+    );
+    sql(&server, &stage).await;
+    let bot = talking(&server, "Helper").await;
+    let reads = Permissions::of(&[Permission::ReadHistory]);
+    let blind = TALKS.without(reads).with(connect);
+    grant(&server, "admin", &bot.id, blind, None).await.unwrap();
+
+    let own = token_of(&server, "admin", &bot.id).await;
+    let block = BlockUsers {
+        channel: id("random"),
+        users: vec![id("admin")],
+    };
+    run(&server, "owner", block).await.unwrap();
+    assert_eq!(answers(&server, &own).await, OVER);
+    let open = BlockUsers {
+        channel: id("random"),
+        users: vec![],
+    };
+    run(&server, "owner", open).await.unwrap();
+
+    // They still see this one, and may not join its calls any more.
+    let own = token_of(&server, "admin", &bot.id).await;
+    let mute = SetOverrides {
+        scope: Scope::Channel(id("stage")),
+        overrides: vec![Override {
+            target: Target::Member(id("admin")),
+            allow: Permissions::NONE,
+            deny: connect,
+        }],
+        before: None,
+    };
+    run(&server, "owner", mute).await.unwrap();
+    assert_eq!(answers(&server, &own).await, OVER);
+    server.close().await;
+}
+
+/// Before that, only channels were compared, and only where a bot could read.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_compares_once_what_nobody_compared_before() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let (seeing, known) = (
+        talking(&server, "Seeing").await,
+        talking(&server, "Known").await,
+    );
+    let bad = token_of(&server, "admin", &seeing.id).await;
+    let good = token_of(&server, "admin", &known.id).await;
+    let before = format!(
+        "INSERT INTO channel_members VALUES ('secret', '{}', 1), ('secret', '{}', 1);
+         UPDATE bot_holders SET looked = false;
+         UPDATE bot_holders SET beyond = ARRAY['channel:10485761:secret'] WHERE bot_id = '{}'",
+        seeing.user, known.user, known.id
+    );
+    sql(&server, &before).await;
+    drain(&server).await;
+    assert_eq!(answers(&server, &bad).await, OVER);
+    assert_eq!(answers(&server, &good).await, WORKS);
+    server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_channel_shows_nobody_more_through_a_bot() {
     let Some(server) = workspace().await else {

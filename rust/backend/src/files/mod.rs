@@ -26,6 +26,7 @@ mod tells;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use change::bot_leaves;
 pub(crate) use drive::{behind, told};
 use edit::Editor;
 pub use engines::{WORKER, WorkerHealth, document_worker, examine_workers};
@@ -34,6 +35,7 @@ pub(crate) use grants::{
 };
 pub use pages::{PAGE_WORKER, examine_pages, page_worker};
 pub(crate) use restore::{Checked, mark_restored, measure, verify_restore};
+pub(crate) use rights::closed_to;
 
 use crate::{
     Env, Error, Inner, Module, Result, Settings, State,

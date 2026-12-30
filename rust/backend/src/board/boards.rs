@@ -6,7 +6,7 @@ use super::{
 use crate::{
     Ctx, Error, Handle, Result, State,
     access::{Permission, audit, text},
-    content, stored_id,
+    bots, content, stored_id,
 };
 use aulora_api::{
     Id,
@@ -17,6 +17,7 @@ use aulora_api::{
 };
 use aulora_crypto::scope;
 use serde_json::json;
+use sqlx::PgConnection;
 use std::collections::HashSet;
 
 const MAX_DESCRIPTION: usize = 5000;
@@ -125,6 +126,7 @@ impl Handle for CreateBoard {
             members.push(creator.user().clone());
         }
         save_members(ctx, &id, &members).await?;
+        bots::shared(ctx, &[], &members).await?;
         board_changed(ctx, &id);
         let metadata = json!({"private": self.private});
         audit(ctx, "kanban.createBoard", Some(&id), metadata).await?;
@@ -288,6 +290,60 @@ async fn drop_assignees(ctx: &mut Ctx, board: &Id, members: &[Id]) -> Result<()>
     Ok(())
 }
 
+/// Private boards that name the bot and not the other one.
+pub(crate) async fn closed_to(db: &mut PgConnection, bot: &Id, other: &Id) -> Result<HashSet<Id>> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT m.board_id FROM board_members m JOIN boards b ON b.id = m.board_id
+         WHERE m.user_id = $1 AND b.private AND b.deleted_at IS NULL AND NOT EXISTS (
+            SELECT 1 FROM board_members o WHERE o.board_id = m.board_id AND o.user_id = $2)",
+    )
+    .bind(bot.as_str())
+    .bind(other.as_str())
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .map(stored_id)
+    .collect()
+}
+
+/// A bot leaves these private boards, because it serves somebody from now on who isn't on them.
+/// The caller holds policy alone.
+pub(crate) async fn bot_leaves(ctx: &mut Ctx, bot: &Id, boards: &[Id]) -> Result<()> {
+    let now = ctx.now;
+    for board in boards {
+        sqlx::query(
+            "UPDATE boards SET updated_at = greatest(updated_at, $2), revision = revision + 1
+             WHERE id = $1",
+        )
+        .bind(board.as_str())
+        .bind(now)
+        .execute(ctx.db())
+        .await?;
+        sqlx::query("DELETE FROM board_members WHERE board_id = $1 AND user_id = $2")
+            .bind(board.as_str())
+            .bind(bot.as_str())
+            .execute(ctx.db())
+            .await?;
+        let left: Vec<String> =
+            sqlx::query_scalar("SELECT user_id FROM board_members WHERE board_id = $1")
+                .bind(board.as_str())
+                .fetch_all(ctx.db())
+                .await?;
+        let left = left
+            .into_iter()
+            .map(stored_id)
+            .collect::<Result<Vec<_>>>()?;
+        drop_assignees(ctx, board, &left).await?;
+        ctx.emit(BOARDS, "board", json!({"id": board, "gone": [bot]}));
+        ctx.emit(board_stream(board), "board", json!({}));
+        let metadata = json!({"private": true, "added": [], "removed": [bot]});
+        audit(ctx, "kanban.updateBoard", Some(board), metadata).await?;
+    }
+    // Its streams there close, and its timers stop.
+    ctx.access_changed(Some(bot));
+    Ok(())
+}
+
 impl Handle for ShareBoard {
     const REVOKES: bool = true;
 
@@ -316,6 +372,13 @@ impl Handle for ShareBoard {
         if self.private {
             drop_assignees(ctx, &board.id, &self.members).await?;
         }
+        // An open board was there for all of them.
+        let named = if board.private {
+            &board.members
+        } else {
+            &self.members
+        };
+        bots::shared(ctx, named, &self.members).await?;
         // Who learns from the event that the board is gone for them.
         let gone = match (self.private, board.private) {
             (true, false) => json!(true),

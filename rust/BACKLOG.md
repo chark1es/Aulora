@@ -471,3 +471,14 @@ and note at A09 that they were dropped. An operator who builds their own apps co
 camera of someone who hid their room elsewhere stays off until they have agreed that it may be seen. With
 `crates/person` a phone could do it too. First measure its time and warmth on real ones, and leave out every other
 picture as computers do.
+
+## Files that a bot owns
+
+Whoever gives a bot a new token takes over what the bot made itself. If somebody has shared their work with a bot by
+editing a file of the bot, the next one who holds it reads that too. For conversations, boards and files of others the
+bot leaves instead ([bots](backend/src/bots/README.md)).
+
+**Why it stays:** a file needs an owner. Handing it to somebody who edits it would take the program's own file away from
+it with each new token, and the bot's page can't show today which files those are.
+
+**Proposal:** once the apps list what a bot owns, let whoever makes the token choose what goes along.
