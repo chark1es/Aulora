@@ -46,27 +46,35 @@ fn form(shell: Shell, open: RwSignal<bool>, url: String) -> AnyView {
     let user = shell.user().get_untracked();
     let stream = format!("user:{}", user.as_ref().map(Id::as_str).unwrap_or_default());
     let draft = Draft::new(shell, stream, format!("card.{url}"));
-    let title = RwSignal::new(draft.text.get_untracked());
+    let title = RwSignal::new(String::new());
     let preview = RwSignal::new(None::<Preview>);
-    Effect::new(move |_| {
-        let mut own = title.get();
-        let is_usual = |one: &Preview| one.shared.title == own;
-        if preview.with(|preview| preview.as_ref().is_some_and(is_usual)) {
-            own.clear();
-        }
-        if draft.text.with_untracked(|text| *text != own) {
-            draft.text.set(own);
-        }
-    });
     let problem = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
-    // This browser can say late what it has.
-    Effect::new(move |_| {
-        let own = draft.text.get();
-        if !own.is_empty() && title.with_untracked(String::is_empty) {
-            title.set(own);
-        }
-    });
+    let is_usual = move |own: &str| {
+        preview.with(|preview| {
+            let preview = preview.as_ref();
+            preview.is_some_and(|one| one.shared.title == own)
+        })
+    };
+    draft.keeps(
+        move || {
+            Some(title.get())
+                .filter(|own| !is_usual(own))
+                .unwrap_or_default()
+        },
+        move |left| {
+            if left.is_empty() {
+                return;
+            }
+            if title.with(|own| own.is_empty() || is_usual(own)) {
+                return title.set(left.to_owned());
+            }
+            // Something newer is in the field.
+            problem.set(Some(format!(
+                "You wrote “{left}” here earlier, and no card was made of it."
+            )));
+        },
+    );
     let fetch = GetPreview { url: url.clone() };
     spawn_local(async move {
         match get(shell, &fetch).await {
