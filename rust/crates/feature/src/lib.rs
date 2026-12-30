@@ -202,6 +202,36 @@ pub fn install(backend: impl Backend, cx: &mut App) {
     .detach();
 }
 
+type Lapses = Rc<dyn Fn(u64, &mut App)>;
+struct OnLapse(Lapses);
+impl Global for OnLapse {}
+
+/// Calls `f` with the number of an account whose session has ended, before any feature hears of it
+/// and lets go of what it has. For the one place in the app that keeps what no store could take.
+pub fn on_lapse(f: impl Fn(u64, &mut App) + 'static, cx: &mut App) {
+    cx.set_global(OnLapse(Rc::new(f)));
+}
+
+type Rescues = Rc<dyn Fn(u64, Vec<String>, &mut App)>;
+struct OnRescue(Rescues);
+impl Global for OnRescue {}
+
+/// Whoever offers words for copying that have no place any more. They belong to the account with
+/// this number: show them to nobody else, and not while its session is over.
+pub fn on_rescue(f: impl Fn(u64, Vec<String>, &mut App) + 'static, cx: &mut App) {
+    cx.set_global(OnRescue(Rc::new(f)));
+}
+
+/// Hands over words of this account that have no place any more, such as because access has ended.
+/// It can be called in the middle of an update.
+pub fn rescue(number: u64, words: Vec<String>, cx: &mut App) {
+    let takes = cx.try_global::<OnRescue>().map(|takes| takes.0.clone());
+    if let Some(takes) = takes.filter(|_| !words.is_empty()) {
+        // Whoever shows them can want to read the model that gives them.
+        cx.defer(move |cx| takes(number, words, cx));
+    }
+}
+
 /// The app passes on everything that the accounts told it, in order, and before it follows any
 /// of that itself: what comes of it would be heard first otherwise. It may be in the middle of
 /// an update of its own. Features hear of it right after that.
@@ -211,6 +241,12 @@ pub fn tell(told: Rc<[Told]>, cx: &mut App) {
     }
     if let Some(hub) = hub(cx) {
         cx.defer(move |cx| {
+            let first = cx.try_global::<OnLapse>().map(|first| first.0.clone());
+            for one in told.iter() {
+                if let (Told::Lapsed { number, .. }, Some(first)) = (one, &first) {
+                    first(*number, cx);
+                }
+            }
             hub.update(cx, |hub, cx| {
                 for (at, one) in told.iter().enumerate() {
                     hub.hear(one, cx);
@@ -382,6 +418,15 @@ pub fn numbered(number: u64, cx: &App) -> Option<Access> {
     let hub = hub(cx)?;
     signed_in(hub.read(cx).backend.accounts(cx)?, number)?;
     Some(Access { hub, number })
+}
+
+/// The model from [`Access::share`], if there is one. Also in [`on_lapse`], where nobody is signed
+/// in to that account any more.
+pub fn shared<T: 'static>(number: u64, object: &str, cx: &App) -> Option<Entity<T>> {
+    let key = (number, TypeId::of::<T>(), object.to_owned());
+    let hub = hub(cx)?;
+    let known = hub.read(cx).models.get(&key)?;
+    known.downcast_ref::<gpui::WeakEntity<T>>()?.upgrade()
 }
 
 /// Everything that the accounts told, of all of them and in order. For what belongs to the app
@@ -808,9 +853,7 @@ impl Access {
 
     /// The one from [`Self::share`], if somebody shows it now.
     pub fn shared<T: 'static>(&self, object: &str, cx: &App) -> Option<Entity<T>> {
-        let key = (self.number, TypeId::of::<T>(), object.to_owned());
-        let known = self.hub.read(cx).models.get(&key)?;
-        known.downcast_ref::<gpui::WeakEntity<T>>()?.upgrade()
+        shared(self.number, object, cx)
     }
 
     /// For something new.

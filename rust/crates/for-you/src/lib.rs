@@ -15,7 +15,7 @@ use aulora_api::Id;
 use aulora_client_notices::{Badge, Cue, Notice, Place, Settings, View};
 use aulora_ui_gpui::features::{self, Seen};
 use aulora_workspace::{Link, Route};
-use gpui::{App, Entity, Global, WeakEntity};
+use gpui::{App, Entity, Global, Task, WeakEntity};
 
 pub use self::model::{Model, Opened};
 
@@ -26,6 +26,11 @@ pub trait System: 'static {
     /// [`Model::clicked`].
     fn show(&self, notice: &Notice, cx: &mut App);
     fn hide(&self, id: &str, cx: &mut App);
+    /// Ends once the system has taken away all that it was told to, or after a moment in any case.
+    /// The app waits for it before it ends. Nothing if nobody has to wait.
+    fn hidden(&self, _: &mut App) -> Option<Task<()>> {
+        None
+    }
     /// `volume` is in percent. A call that rings comes again and again, unless the app does that
     /// by itself: see [`Model::rings_itself`].
     fn play(&self, cue: Cue, volume: u8, cx: &mut App);

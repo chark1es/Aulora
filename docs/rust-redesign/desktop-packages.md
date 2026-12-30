@@ -116,7 +116,8 @@ version of NSIS and the same values. The program stays as it was if the old app 
 Windows 10, version 1809. In that case it starts the old app again.
 
 It writes the new program beside the old one and lets it start once. Then Windows gives it the name of the old one in one
-step. The old one is kept until the new one has started under that name too, and comes back if it doesn't.
+step. The old one is kept until the new one has started under that name too, and comes back if it doesn't. If even that
+fails, it stays beside it, and the next installer tries again.
 
 **What remains:** an update doesn't run the old uninstaller, so ours removes the folder `legal` of 1.x itself. WebView2 belongs to the system and stays. The data of the old
 web view stays in `%LOCALAPPDATA%\dev.spwnd.aulora`, and it has what somebody never sent.

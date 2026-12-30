@@ -174,6 +174,91 @@ fn whoever_loses_a_right_keeps_only_their_own_words(cx: &mut TestAppContext) {
     assert!(!page.contains("Email domains"), "{page}");
 }
 
+/// Mira gives the workspace another name, and may not do that any more before it is saved.
+fn loses_her_right(stage: &mut Stage, cx: &mut TestAppContext) {
+    let manager = [Permission::ManageWorkspace];
+    stage.snapshot("workspace", 2, workspace(false, &manager), cx);
+    stage.go("administration/page/workspace", cx);
+    stage.answer("access.settings", &settings(), cx);
+    stage.page(cx);
+    stage.tab_to("Name", cx);
+    type_in(stage.window, " Ltd", cx);
+    let gone = Server::Event {
+        stream: "workspace".into(),
+        seq: 3,
+        kind: "access".into(),
+        data: Some(workspace(false, &[])["access"].clone()),
+    };
+    stage.hear(gone, cx);
+}
+
+/// A question that shows her words doesn't stay on the screen of whoever comes next.
+#[gpui::test]
+fn her_words_leave_the_screen_when_her_session_ends(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    // As in the app. The system's own dialogs can't be taken back.
+    cx.update(aulora_ui_gpui::use_own_dialogs);
+    loses_her_right(&mut stage, cx);
+    let asks = |stage: &Stage, cx: &mut TestAppContext| {
+        let asks = |_: &mut Shell, w: &mut Window, _: &mut Context<Shell>| w.has_active_prompt();
+        stage.window.update(cx, asks).unwrap()
+    };
+    stage.wait("the question", cx, asks);
+    ends(&stage, Some(SessionOver::PasswordChanged), cx);
+    stage.wait("nothing", cx, |stage, cx| !asks(stage, cx));
+}
+
+/// They stay hers: nobody reads them while her session is over, and they go with her.
+#[gpui::test]
+fn words_without_a_place_belong_to_whoever_wrote_them(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    loses_her_right(&mut stage, cx);
+    let is_offered = |_: &Stage, cx: &mut TestAppContext| {
+        let asks = cx.pending_prompt();
+        asks.is_some_and(|(_, detail)| detail.contains("Ridgeline Ltd"))
+    };
+    stage.wait("her words", cx, is_offered);
+    cx.simulate_prompt_answer("Not now");
+    cx.run_until_parked();
+
+    // Like a new window, which asks about what was put off.
+    let looks = |stage: &Stage, cx: &mut TestAppContext| {
+        cx.update(|cx| stage.desktop.opened(cx));
+        cx.run_until_parked();
+    };
+    ends(&stage, Some(SessionOver::PasswordChanged), cx);
+    looks(&stage, cx);
+    assert!(!cx.has_pending_prompt(), "nobody may read them now");
+    // Quitting says that something is lost, and not what.
+    cx.update(|cx| stage.desktop.request_quit(cx));
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(question, "Quit Aulora without saving your changes?");
+    assert!(!detail.contains("Ridgeline"), "{detail}");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+
+    let socket = stage.socket;
+    signs_in_as("mira", &mut stage, cx);
+    stage.wait("her words again", cx, is_offered);
+    cx.simulate_prompt_answer("Not now");
+    stage.wait("the new connection", cx, |this, _| this.socket != socket);
+    stage.arrives("s2", cx);
+    let asks = |_: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+        cx.emit(AccountRequest::SignOut);
+    };
+    stage.window.update(cx, asks).unwrap();
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert!(question.starts_with("Sign out of "), "{question}");
+    let lost = "Unfinished forms and message edits will be lost.";
+    assert!(detail.starts_with(lost), "{detail}");
+    cx.simulate_prompt_answer("Sign out");
+    stage.wait("the way out", cx, |stage, cx| !is_signed_in(stage, cx));
+    looks(&stage, cx);
+    assert!(!cx.has_pending_prompt(), "they are gone with her");
+}
+
 /// Revision 1 of this bot runs, and an AI client has written the second one.
 fn bot() -> Value {
     json!({
@@ -380,8 +465,8 @@ fn signing_out_names_a_note_that_no_tab_shows(cx: &mut TestAppContext) {
 }
 
 /// The disk doesn't answer, so nobody gives the store anything, and it can't know what would be lost.
-fn quits_without_a_store(cx: &mut TestAppContext, writes: fn(&mut Stage, &mut TestAppContext)) {
-    let mut stage = Stage::new(cx);
+fn without_a_store(cx: &mut TestAppContext) -> Stage {
+    let stage = Stage::new(cx);
     stage.has(vec![], 0, cx);
     cx.update(|cx| {
         let number = stage.people.read(cx).accounts().all()[0].number;
@@ -391,6 +476,11 @@ fn quits_without_a_store(cx: &mut TestAppContext, writes: fn(&mut Stage, &mut Te
         };
         access.store(stops, cx).detach();
     });
+    stage
+}
+
+fn quits_without_a_store(cx: &mut TestAppContext, writes: fn(&mut Stage, &mut TestAppContext)) {
+    let mut stage = without_a_store(cx);
     writes(&mut stage, cx);
     cx.update(|cx| stage.desktop.request_quit(cx));
     stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
@@ -410,6 +500,75 @@ fn quitting_asks_about_a_message_that_no_store_was_given(cx: &mut TestAppContext
 #[gpui::test]
 fn quitting_asks_about_a_note_that_no_store_was_given(cx: &mut TestAppContext) {
     quits_without_a_store(cx, note_about_theo);
+}
+
+/// Her password is changed elsewhere, and no store has what she wrote. The page says that it is there
+/// again once she signs in.
+fn lapses_without_a_store(
+    cx: &mut TestAppContext,
+    writes: fn(&mut Stage, &mut TestAppContext),
+    words: &str,
+) {
+    let mut stage = without_a_store(cx);
+    writes(&mut stage, cx);
+    stage.rests(cx);
+    ends(&stage, Some(SessionOver::PasswordChanged), cx);
+    stage.rests(cx);
+    assert!(!cx.has_pending_prompt(), "nobody may read it now");
+    assert!(!stage.page(cx).contains(words));
+    signs_in_as("mira", &mut stage, cx);
+    stage.wait("what she wrote", cx, |_, cx| cx.has_pending_prompt());
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert!(detail.contains(words), "{detail}");
+}
+
+#[gpui::test]
+fn a_message_that_no_store_took_is_there_after_the_next_sign_in(cx: &mut TestAppContext) {
+    let writes = |stage: &mut Stage, cx: &mut TestAppContext| {
+        type_in(stage.window, "Half a thought", cx);
+    };
+    lapses_without_a_store(cx, writes, "Half a thought");
+}
+
+#[gpui::test]
+fn a_note_that_no_store_took_is_there_after_the_next_sign_in(cx: &mut TestAppContext) {
+    lapses_without_a_store(cx, note_about_theo, "Knows the boat house");
+}
+
+/// The store is busy, so it can't know yet what she wrote after the question. The tab is closed again.
+#[gpui::test]
+fn signing_out_waits_for_what_is_on_its_way_to_the_store(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    stage.rests(cx);
+    let asks = |_: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+        cx.emit(AccountRequest::SignOut);
+    };
+    stage.window.update(cx, asks).unwrap();
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert!(!detail.contains("Unsent messages"), "{detail}");
+    let (go_on, waits) = std::sync::mpsc::channel::<()>();
+    let busy = move |_: &mut Store| {
+        let _ = waits.recv();
+    };
+    cx.update(|cx| {
+        let number = stage.people.read(cx).accounts().all()[0].number;
+        let access = aulora_feature::numbered(number, cx).unwrap();
+        access.store(busy, cx).detach();
+    });
+    type_in(stage.window, "Half a thought", cx);
+    stage.go("account/page/profile", cx);
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Sign out");
+    cx.run_until_parked();
+    assert!(is_signed_in(&stage, cx) && !cx.has_pending_prompt());
+    drop(go_on);
+    stage.wait("the question again", cx, |_, cx| cx.has_pending_prompt());
+    assert!(is_signed_in(&stage, cx));
+    let (_, detail) = cx.pending_prompt().unwrap();
+    let lost = "Unsent messages will be lost.";
+    assert!(detail.starts_with(lost), "{detail}");
 }
 
 /// Mira answers the question, and has written something in another window since.
@@ -861,8 +1020,7 @@ fn whoever_does_not_come_back_removes_the_account_from_this_computer(cx: &mut Te
     );
     assert!(detail.contains("on this computer is deleted."), "{detail}");
     cx.simulate_prompt_answer("Remove");
-    cx.run_until_parked();
-    assert!(!is_signed_in(&stage, cx));
+    stage.wait("the way out", cx, |stage, cx| !is_signed_in(stage, cx));
     assert!(!stage.page(cx).contains("Your session is over."));
 }
 

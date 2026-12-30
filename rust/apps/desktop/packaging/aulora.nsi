@@ -207,6 +207,23 @@ Var DataBox
   ${EndIf}
 !macroend
 
+; If there is an old one under its second name, it goes once the program has shown that it starts.
+; Otherwise it takes its place again. If that doesn't work either, it stays, and the next installer
+; tries it: it can be the only one that starts.
+!macro KeepWhatStarts
+  ${If} ${FileExists} "$INSTDIR\${OLD}"
+    StrCpy $0 1
+    ${If} ${FileExists} "$INSTDIR\${EXE}"
+      !insertmacro TryApp "${EXE}"
+    ${EndIf}
+    ${If} $0 = 0
+      Delete "$INSTDIR\${OLD}"
+    ${Else}
+      !insertmacro Replace "$INSTDIR\${OLD}" "$INSTDIR\${EXE}"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 !macro GiveUp why
   Delete "$INSTDIR\${NEW}"
   Delete "$INSTDIR\${NEW_UNINSTALLER}"
@@ -294,12 +311,8 @@ FunctionEnd
 
 Section
   SetOutPath $INSTDIR
-  ; Only if something took the new one away and then this was interrupted.
-  ${If} ${FileExists} "$INSTDIR\${OLD}"
-  ${AndIfNot} ${FileExists} "$INSTDIR\${EXE}"
-    !insertmacro Replace "$INSTDIR\${OLD}" "$INSTDIR\${EXE}"
-  ${EndIf}
-  Delete "$INSTDIR\${OLD}"
+  ; Only if this was interrupted before.
+  !insertmacro KeepWhatStarts
 
   ; What needs space comes first, while the old one is untouched. On a full disk this ends here.
   File "/oname=${NEW}" "${PROGRAM}"
@@ -341,8 +354,9 @@ Section
   ${EndIf}
 
   ; The old one keeps a second name, which takes no space. Not every disk can do that, and then
-  ; it is a copy.
+  ; it is a copy. If there is one already, it couldn't come back, and what has its place doesn't start.
   ${If} ${FileExists} "$INSTDIR\${EXE}"
+  ${AndIfNot} ${FileExists} "$INSTDIR\${OLD}"
     StrCpy $1 "$INSTDIR\${OLD}"
     StrCpy $2 "$INSTDIR\${EXE}"
     System::Call 'kernel32::CreateHardLinkW(w r1, w r2, p 0) i.r0'
@@ -358,7 +372,7 @@ Section
 
   !insertmacro Replace "$INSTDIR\${NEW}" "$INSTDIR\${EXE}"
   ${If} $0 = 0
-    Delete "$INSTDIR\${OLD}"
+    !insertmacro KeepWhatStarts
     !insertmacro GiveUp "The program could not be replaced."
   ${EndIf}
   !insertmacro Passed "exchanged"
@@ -369,7 +383,8 @@ Section
       Delete "$INSTDIR\${EXE}"
     ${EndIf}
   !endif
-  ; Under its own name something can still keep it from starting. Then the old one comes back.
+  ; Under its own name something can still keep it from starting. Then the old one comes back, or
+  ; stays beside it.
   !insertmacro TryApp "${EXE}"
   ${If} $0 <> 0
   ${AndIf} ${FileExists} "$INSTDIR\${OLD}"

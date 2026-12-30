@@ -231,6 +231,12 @@ impl Account {
         self.parting.is_some()
     }
 
+    /// Whether anything may be sent and taken for it. Not once somebody has said that they leave,
+    /// however long this device takes to forget them.
+    pub(crate) fn is_active(&self) -> bool {
+        self.lapse().is_none() && !self.is_leaving()
+    }
+
     /// Every channel that can be searched, with the time of its last message. The busiest
     /// come first.
     pub fn readable(&self) -> Vec<(Id, Option<i64>)> {
@@ -412,6 +418,17 @@ impl Account {
     /// after this.
     pub(crate) fn leave(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
         self.act(now, tickets, |live, _| live.sign_out())
+    }
+
+    /// The same for one that stays in the list until this device has forgotten the sign-in.
+    pub(crate) fn part(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+        self.parting = Some(false);
+        let out = self.leave(now, tickets);
+        // Somebody wanted that, so the session isn't over for a reason that has to be told.
+        self.over = false;
+        // What it still waited for goes with it, and nobody has to hear that it failed.
+        self.news.retain(|news| matches!(news, News::Link(_)));
+        out
     }
 
     pub(crate) fn close(&mut self) -> Vec<Do> {

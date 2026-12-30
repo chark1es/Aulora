@@ -163,7 +163,9 @@ impl Calls {
 
     /// Someone signed in or out, or has to sign in again. A call ends with the session.
     pub fn follow_accounts(&mut self, accounts: &mut Accounts, now: Now) -> Vec<Do> {
-        let here: Vec<u64> = accounts.signed_in().map(|one| one.number).collect();
+        // Whoever signs out isn't heard any more, also while this device still forgets them.
+        let here = accounts.signed_in().filter(|one| !one.is_leaving());
+        let here: Vec<u64> = here.map(|one| one.number).collect();
         self.exchanges.retain(|number, _| here.contains(number));
         if self
             .line

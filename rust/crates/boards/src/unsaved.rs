@@ -85,6 +85,18 @@ impl Boards {
                 all.insert((place.0.clone(), format!("{:?}", place.1), words.clone()));
             }
         }
+        all.extend(self.unread_texts());
+        if all.is_empty() {
+            return None;
+        }
+        let mut mark = DefaultHasher::new();
+        all.hash(&mut mark);
+        Some(mark.finish())
+    }
+
+    /// What somebody has typed where nobody knows yet what the store has.
+    fn unread_texts(&self) -> BTreeSet<Text> {
+        let mut all = BTreeSet::new();
         let boards = self.boards.iter();
         for (board, open) in boards.filter(|(_, own)| !own.loaded && !own.fresh.is_gone()) {
             all.extend(texts(board, &open.forms));
@@ -93,11 +105,28 @@ impl Boards {
         for (card, sheet) in cards.filter(|(_, own)| !own.loaded && !own.fresh.is_gone()) {
             all.extend(texts(card, &sheet.forms));
         }
-        if all.is_empty() {
-            return None;
+        all
+    }
+
+    /// The words that [`Boards::unwritten_mark`] stands for, for copying.
+    pub fn unwritten_words(&self) -> Vec<String> {
+        let mut all = self.unread_texts();
+        for (place, words) in &self.left {
+            if !self.unkept.contains_key(place) {
+                continue;
+            }
+            match &place.1 {
+                Words::Board => all.extend(kept::<BoardSpot>(&place.0, words)),
+                Words::Card(card) => all.extend(kept::<Spot>(card, words)),
+                Words::Mail => {
+                    let loose = self.mail.iter().filter_map(Mail::loose);
+                    all.extend(
+                        loose.map(|(id, text)| (id.clone(), String::new(), text.to_owned())),
+                    );
+                }
+            }
         }
-        let mut mark = DefaultHasher::new();
-        all.hash(&mut mark);
-        Some(mark.finish())
+        let words = all.into_iter().map(|(.., text)| text);
+        words.filter(|text| !text.trim().is_empty()).collect()
     }
 }

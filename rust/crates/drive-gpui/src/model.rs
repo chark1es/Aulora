@@ -235,6 +235,12 @@ impl Files {
         self.runner.as_ref().map(Runner::drive)
     }
 
+    /// Also once the session is over, because its words are still here then.
+    pub(crate) fn unwritten_words(&self) -> Vec<String> {
+        let drive = self.runner.as_ref().map(Runner::drive);
+        drive.map(Drive::unwritten_words).unwrap_or_default()
+    }
+
     pub fn server_time(&self, cx: &App) -> i64 {
         self.access.server_time(cx)
     }

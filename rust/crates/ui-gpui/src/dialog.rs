@@ -44,6 +44,16 @@ fn ask(
 struct Questions(HashMap<WindowId, WeakEntity<Question>>);
 impl Global for Questions {}
 
+/// Takes the question of this window away, as if somebody had chosen the answer that changes nothing.
+/// For one that shows what nobody may read any more.
+pub fn withdraw_question(w: &Window, cx: &mut App) {
+    let id = w.window_handle().window_id();
+    let open = cx.try_global::<Questions>().and_then(|it| it.0.get(&id));
+    if let Some(question) = open.and_then(|question| question.upgrade()) {
+        question.update(cx, |question, cx| cx.emit(PromptResponse(question.safe())));
+    }
+}
+
 /// Gives the keyboard back to an open question if something else has taken it.
 /// Call this before the frame's first element. Elements report the focus to
 /// screen readers as they are drawn, and there can be only one per frame.

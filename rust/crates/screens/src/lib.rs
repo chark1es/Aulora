@@ -1035,7 +1035,7 @@ impl Client {
                 // Its screen goes at once, and the disk can take long.
                 self.leave_call(*number);
                 self.rooms.errands.push(Errand::Mark(*number));
-                return self.run(now, |accounts| accounts.leave(*number));
+                return self.run(now, |accounts| accounts.leave(*number, now));
             }
             Action::Ask(number, ask) => {
                 self.notice = None;

@@ -1,7 +1,10 @@
 //! What somebody did with files that the server doesn't have. Signing out and deleting the account
 //! take it from this device, so they ask before.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::{
+    collections::BTreeSet,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 use aulora_client_files::session::{Draft, Session};
 use aulora_storage::{Error, Result, Store};
@@ -13,6 +16,7 @@ use crate::{
     file::EDITS_SLOT,
     keeper::{Slot, WORK, whole},
     keeps,
+    words::typed,
 };
 
 /// Where this crate keeps something of its own among the drafts. Nobody has written that.
@@ -95,6 +99,26 @@ impl Drive {
         let mut mark = DefaultHasher::new();
         (behind, rescued).hash(&mut mark);
         Some(mark.finish())
+    }
+
+    /// The words in it, for copying. A change without any, such as a new width of a column, isn't in
+    /// here.
+    pub fn unwritten_words(&self) -> Vec<String> {
+        let behind = self
+            .hub
+            .behind()
+            .filter(|(slot, _)| slot.name == EDITS_SLOT);
+        let behind: BTreeSet<&str> = behind.map(|(slot, _)| slot.stream.as_str()).collect();
+        let sheets = self.sheets.edited().into_iter();
+        let sheets = sheets.filter(|id| behind.contains(keeps::stream(id).as_str()));
+        let sheets = sheets.filter_map(|id| self.sheets.get(&id)?.unsaved());
+        let docs = self.docs.edited().into_iter();
+        let docs = docs.filter(|id| behind.contains(docs::stream(id).as_str()));
+        let docs = docs.filter_map(|id| self.docs.get(&id)?.unsaved());
+        let words = sheets.chain(docs).map(|edits| typed(&edits));
+        let rescued = self.hub.rescued.iter().map(|own| own.text.clone());
+        let words = words.chain(rescued);
+        words.filter(|text| !text.trim().is_empty()).collect()
     }
 
     /// Stands for the same things, of what is known here. Another number after each change, and

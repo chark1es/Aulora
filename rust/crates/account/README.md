@@ -69,6 +69,8 @@ from any thread. Hand it to the thread that has the `Desk`, and there to `Desk::
 - **Nobody seems to have left before that is true.** `Accounts::leave` keeps the account in the list, and
   `Account::is_leaving` until the mark or the deletion is sure. Show that. Then `Accounts::parted` names it, and
   `Accounts::sign_out` ends the session and says `Told::Left`. `Desk` does the last two by itself.
+- **Nothing is sent once somebody has agreed to leave.** `Accounts::leave` ends the connection at once, and nothing can
+  be asked or changed for that account any more, however long the device takes to forget the sign-in.
 - **Nothing that draws waits for the disk.** All of these marks go through `Notes`, one thread that keeps their order.
   Give the same one to `Net::noting` and to an app's own stores.
 - **A second process of the app** can read the key store too, such as the one for pushes on an iPhone. `Here` is a
@@ -76,7 +78,7 @@ from any thread. Hand it to the thread that has the `Desk`, and there to `Desk::
   before the key store hears of a change. `Here::only` leaves out everybody who isn't in there, and that is everybody
   if the folder can't be read.
 - **Stores** belong to an address and a person, not to an account's number, which is new with each sign-in. If
-  an account lapses, its store stays. If someone signs out, `Desk::sign_out` forgets the sign-in, ends the connection,
+  an account lapses, its store stays. If someone signs out, `Desk::sign_out` ends the connection, forgets the sign-in,
   blocks the store, tells the server, and deletes the key and the data, in that order. A mark is on the disk before
   the sign-in is forgotten, so the next start finishes this if the app ends meanwhile.
 - **A store can be in memory,** if the system refuses its key or its file. `Desk::is_lasting` says so. What somebody

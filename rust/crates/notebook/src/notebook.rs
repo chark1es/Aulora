@@ -728,6 +728,13 @@ impl Notebook {
         is_there.then(|| mark.finish())
     }
 
+    /// The lines that these are about, for copying.
+    pub fn unwritten_words(&self) -> Vec<String> {
+        let own = self.unsaved().filter(|(_, page)| !page.is_kept());
+        let words = own.map(|(_, page)| page.own_words());
+        words.filter(|words| !words.trim().is_empty()).collect()
+    }
+
     fn standing(&self, whole: bool) -> About {
         About {
             at: self.at.unwrap_or_default(),

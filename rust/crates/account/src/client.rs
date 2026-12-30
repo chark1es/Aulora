@@ -93,9 +93,9 @@ impl Accounts {
         self.accounts.iter().filter(|own| own.lapse().is_none())
     }
 
-    /// This one, without one that has no session any more.
+    /// This one, if anything may still be sent for it.
     fn signed_in_as(&self, number: u64) -> Option<&Account> {
-        self.account(number).filter(|own| own.lapse().is_none())
+        self.account(number).filter(|own| own.is_active())
     }
 
     /// Shows the lists that this device has kept of an account, until its server says something.
@@ -134,14 +134,14 @@ impl Accounts {
         std::mem::take(&mut self.told)
     }
 
-    /// Runs `act` for one account with a session, and then sees to every account that is over.
+    /// Runs `act` for one account with a session that nobody leaves, and then sees to every account that is over.
     fn with(
         &mut self,
         find: impl Fn(&Account) -> bool,
         act: impl FnOnce(&mut Account, &mut Tickets) -> Vec<Do>,
     ) -> Vec<Do> {
         let mut marks = false;
-        let mut present = self.accounts.iter_mut().filter(|own| own.lapse().is_none());
+        let mut present = self.accounts.iter_mut().filter(|own| own.is_active());
         let mut out = match present.find(|account| find(account)) {
             Some(account) => {
                 let before = account.kept.deleting;
@@ -161,8 +161,7 @@ impl Accounts {
                 Ok(why) => {
                     // Nothing that it showed goes along, and no answer that is on its way.
                     let kept = gone.lapsed(why);
-                    let mut rest = Account::new(gone.number, kept, self.chance.unit);
-                    rest.parting = gone.parting;
+                    let rest = Account::new(gone.number, kept, self.chance.unit);
                     if why == Lapse::Unknown {
                         // Some refusals come without their reason, and the server may know it.
                         out.push(rest.ask_why(&mut self.tickets));
@@ -221,7 +220,9 @@ impl Accounts {
 
     /// Asks for each account without a session whether it is gone for good meanwhile.
     fn ask_lapsed(&mut self) -> Vec<Do> {
-        let lapsed = self.accounts.iter().filter(|own| own.lapse().is_some());
+        // Whoever leaves takes it from here in any case.
+        let lapsed = |own: &&Account| own.lapse().is_some() && !own.is_leaving();
+        let lapsed = self.accounts.iter().filter(lapsed);
         lapsed.map(|own| own.ask_why(&mut self.tickets)).collect()
     }
 
@@ -754,7 +755,7 @@ impl Accounts {
     fn everyone(&mut self, mut act: impl FnMut(&mut Account, &mut Tickets) -> Vec<Do>) -> Vec<Do> {
         let mut out = vec![];
         let present = self.accounts.iter_mut();
-        for account in present.filter(|own| own.lapse().is_none()) {
+        for account in present.filter(|own| own.is_active()) {
             out.extend(act(account, &mut self.tickets));
         }
         self.pass_on();
@@ -1123,13 +1124,18 @@ impl Accounts {
     /// list and [is leaving](Account::is_leaving) until this device can't sign them in again, also
     /// if the app ends right then: nobody may believe that before it is true. [`Accounts::parted`]
     /// says when it is.
-    pub fn leave(&mut self, number: u64) -> Vec<Do> {
+    ///
+    /// The connection ends now, and nothing can be sent for the account from here on. They have
+    /// agreed that what isn't sent is lost, so nobody may read it later.
+    pub fn leave(&mut self, number: u64, now: Now) -> Vec<Do> {
         let account = self.accounts.iter_mut().find(|a| a.number == number);
         let Some(account) = account.filter(|a| !a.is_leaving()) else {
             return vec![];
         };
-        account.parting = Some(false);
-        vec![self.keep(Asked::Nothing)]
+        let mut out = account.part(now.ticks, &mut self.tickets);
+        self.pass_on();
+        out.push(self.keep(Asked::Nothing));
+        out
     }
 
     /// Ends the session of an account that has [`parted`](Accounts::parted), and takes it from the

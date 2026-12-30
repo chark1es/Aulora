@@ -327,6 +327,13 @@ impl People {
         step.says.push(Say::Tell(text));
     }
 
+    /// The text of every note that isn't saved, for copying.
+    pub fn unsaved_words(&self) -> impl Iterator<Item = String> {
+        let drafts = self.notes.values().filter_map(|note| note.draft.as_ref());
+        let words = drafts.map(|draft| draft.text.clone());
+        words.filter(|words| !words.trim().is_empty())
+    }
+
     /// Every note that isn't saved, for the app to seal and keep until [`People::restore`].
     /// Nothing if all are.
     pub fn keep(&self) -> Option<String> {
