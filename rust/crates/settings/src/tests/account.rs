@@ -52,6 +52,28 @@ fn each_text_of_a_profile_is_saved_by_itself() {
 }
 
 #[test]
+fn a_text_about_oneself_is_never_replaced_before_it_was_there_to_read() {
+    for there in ["Hello", ""] {
+        let mut app = App::member(false, &[]);
+        app.open(&Page::Profile);
+        app.write(&Page::Profile, Field::About, "Mine");
+        app.save(&Page::Profile);
+        assert_eq!(app.count("people.set_bio"), 0);
+        assert!(app.settings.problem(&Page::Profile).is_some());
+        app.reply("people.profile", 200, &profile(there));
+        let about = app.field(&Page::Profile, &Field::About);
+        assert_eq!(about.text, "Mine");
+        // With something there, they choose. Otherwise nobody has to.
+        assert_eq!(
+            about.meanwhile.as_deref(),
+            Some(there).filter(|text| !text.is_empty())
+        );
+        app.save(&Page::Profile);
+        assert_eq!(app.count("people.set_bio"), usize::from(there.is_empty()));
+    }
+}
+
+#[test]
 fn a_proof_is_asked_for_once_and_the_change_goes_on_by_itself() {
     let mut app = App::member(false, &[]);
     renew_codes(&mut app);
