@@ -332,13 +332,18 @@ def decide(facts):
         why.append(f"{', '.join(later)} is out already, and versions only go up")
     if tag in facts["published"]:
         why.append(f"{tag} is out already, and nobody may change a release")
-    strange = sorted({*facts["new_packages"]} - {*IMAGES})
+    new = {*facts["new_packages"]}
+    strange = sorted(new - {*IMAGES, "none"})
     if strange:
         why.append(f"new-packages names {', '.join(strange)}, and the images are {', '.join(IMAGES)}")
-    if not facts["published"] and not facts["new_packages"]:
+    if "none" in new and len(new) > 1:
+        why.append("new-packages says none and names some all the same")
+    # An attempt that was given up can have made the packages, so only a person can say it.
+    if not facts["published"] and not new:
         why.append(
-            "nothing of 2.x is out yet, so ghcr.io doesn't have the packages. Start the workflow with "
-            f"-f new-packages='{' '.join(IMAGES)}'"
+            "nothing of 2.x is out yet, so nobody knows whether ghcr.io has the packages. Look at your profile "
+            f"under Packages, and start the workflow with those that aren't there: -f new-packages='{' '.join(IMAGES)}' "
+            "for all, or -f new-packages=none"
         )
     if not facts["notes"]:
         why.append(f"docs/release-notes-{tag}.md is missing")

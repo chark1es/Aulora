@@ -80,6 +80,7 @@ class Plan(unittest.TestCase):
             ({"unguarded": ["release-signing"]}, "the environment release-signing asks nobody"),
             ({"published": []}, "-f new-packages='proxy push server speech tools'"),
             ({"new_packages": ["push", "relay"]}, "new-packages names relay, and"),
+            ({"new_packages": ["none", "push"]}, "says none and names some"),
             ({"keys": ""}, "keys.txt has no key"),
             ({"keys": KEYS.split(",")[0]}, "needs two different keys"),
             ({"keys": f"{KEYS.split(',')[0]} {KEYS.split(',')[0]}"}, "needs two different keys"),
@@ -93,6 +94,16 @@ class Plan(unittest.TestCase):
             plan, why = release.decide(facts(**{**change, "confirmed": ""}))
             self.assertFalse(plan["publish"])
             self.assertTrue(word == "typed out" or word in "\n".join(why), word)
+
+    def test_a_first_publication_that_was_given_up_leaves_a_true_answer(self):
+        # Nothing is out. It made all packages, or stopped after some of them, or before the first.
+        for new in (["none"], ["speech", "tools"], [*release.IMAGES]):
+            with self.subTest(new):
+                plan, why = release.decide(facts(published=[], new_packages=new))
+                self.assertEqual((plan["publish"], why), (True, []))
+        # Later nobody has to say anything, and may.
+        for new in ([], ["none"]):
+            self.assertEqual(release.decide(facts(new_packages=new))[1], [])
 
     def test_nothing_is_signed_before_somebody_has_to_agree(self):
         """Not even in a dry run, whose packages are real ones."""
@@ -850,6 +861,7 @@ class Publish(unittest.TestCase):
             (away, everything, "doesn't say whether"),
             # It can't be read just now. That doesn't mean that it isn't there.
             (denied, "", "doesn't say whether"),
+            (denied, "none", "doesn't say whether"),
             ("name unknown", "", "doesn't say whether"),
             # Named as new, and yet the registry doesn't say the same each time.
             (";".join([away] * 4 + [denied]), everything, "doesn't say whether"),
