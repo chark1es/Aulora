@@ -6,6 +6,7 @@ use aulora_api::{
     Id,
     access::Channel,
     chat::Message,
+    github,
     notifications::{NoticeKind, Reason},
 };
 use aulora_client_chat::unread::Total;
@@ -115,8 +116,9 @@ fn names_someone(message: &Message) -> bool {
 impl One {
     /// Everyone whose name the list needs.
     pub(crate) fn people(&self) -> Vec<Id> {
-        let words = self.words.values().flat_map(|(_, messages)| messages);
-        let said = self.said.values().chain(words).map(|one| &one.author);
+        let words = self.words.values().flat_map(|own| &own.messages);
+        let said = self.said.values().filter_map(|said| said.message.as_ref());
+        let said = said.chain(words).map(|one| &one.author);
         let threads = self.threads.iter().chain(self.older.iter().flatten());
         let roots = threads.map(|one| &one.root.author);
         let waits = self.waits.iter().flatten();
@@ -151,8 +153,24 @@ impl One {
                 ..entry(knock(one), Kind::Knock, place, title)
             });
         }
-        for one in self.queue.iter().flatten() {
+        // What is there for several reasons is one row, with the first of them.
+        let reasons = [
+            github::Reason::ReviewRequested,
+            github::Reason::ChangesRequested,
+            github::Reason::Assigned,
+        ];
+        let queue = self.queue.as_deref().unwrap_or_default();
+        let queue = reasons
+            .into_iter()
+            .flat_map(|reason| queue.iter().filter(move |one| one.reason == reason));
+        let mut reviews = vec![];
+        for one in queue {
             let item = &one.item;
+            let id = review(item);
+            if reviews.contains(&id) {
+                continue;
+            }
+            reviews.push(id.clone());
             let place = Place::Review {
                 repository: item.repository.clone(),
                 number: item.number,
@@ -161,12 +179,7 @@ impl One {
             let row = Entry {
                 text: Some(words::cut(&about)),
                 quiet: quiet || self.choices.no_reviews(),
-                ..entry(
-                    review(item),
-                    Kind::Review,
-                    place,
-                    words::waits(one.reason).into(),
-                )
+                ..entry(id, Kind::Review, place, words::waits(one.reason).into())
             };
             let waits = self.wait_for(NoticeKind::Review, one.entry.as_ref());
             all.push(self.marked(row, waits));
@@ -211,7 +224,7 @@ impl One {
     /// What waits in the channels and conversations.
     fn messages(&self, account: &dyn Known, now: i64) -> Vec<Entry> {
         let mut all = vec![];
-        for (channel, (seen, messages)) in self.words.iter() {
+        for (channel, here) in self.words.iter() {
             let Some(own) = account.lists().channel(channel) else {
                 continue;
             };
@@ -220,7 +233,8 @@ impl One {
                 channel: channel.clone(),
                 message: None,
             };
-            let (_, unread, mentions, last_at) = *seen;
+            let (seen, messages) = (here.seen, &here.messages);
+            let (unread, mentions, last_at) = (seen.unread, seen.mentions, seen.last_at);
             if own.kind.is_direct() {
                 let last = messages.last();
                 all.push(Entry {
@@ -290,6 +304,7 @@ impl One {
             account.lists().channel(&root.channel)?;
             let effective = self.choices.effective(Some(&root.channel), now);
             let said = self.said.get(&root.id);
+            let said = said.and_then(|said| said.message.as_ref());
             let shown = said.unwrap_or(root);
             let place = words::place(account, &root.channel, true);
             let place = place.as_deref().unwrap_or("a thread");
