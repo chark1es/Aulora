@@ -83,6 +83,8 @@ pub enum Ask {
     Detach(Id, Id),
     /// Takes this address off the card.
     Unlink(Id, String),
+    /// Something that isn't on this board and that nobody else has.
+    Drop(Id, StrayKey),
 }
 
 /// What someone adds to a card.
@@ -104,6 +106,8 @@ pub enum Pane {
     Card(Id),
     /// What a long press on a card offers.
     Choices(Id),
+    /// The same for a new card on this board that the server didn't take, by its number.
+    Unmade(Id, u64),
     Pick(Id, Pick),
     /// A line of the checklist.
     Item(Id, String),
@@ -142,6 +146,7 @@ impl Pane {
     fn is_menu(&self) -> bool {
         match self {
             Self::Choices(_)
+            | Self::Unmade(..)
             | Self::Item(..)
             | Self::Comment(..)
             | Self::Links(..)
@@ -169,7 +174,8 @@ impl Pane {
             | Self::Stored(board)
             | Self::Strays(board)
             | Self::Stray(board, _)
-            | Self::Ask(Ask::DeleteBoard(board))
+            | Self::Unmade(board, _)
+            | Self::Ask(Ask::DeleteBoard(board) | Ask::Drop(board, _))
             | Self::Write(Text::Board(board, _) | Text::Limit(board, _) | Text::Filter(board)) => {
                 Some(board)
             }
@@ -229,12 +235,10 @@ pub enum Act {
     Stop(u64),
     /// Sends a photo or a film to the card, although it may say where it was taken.
     Anyway(u64),
-    /// Sends a new card or a comment again that the server didn't take, or gives it up.
+    /// Sends a new card or a comment again that the server didn't take.
     Retry(u64),
-    GiveUp(u64),
     /// Makes a card in this column of one that didn't get in.
     PutStray(Id, StrayKey, String),
-    DropStray(Id, StrayKey),
     Copy(String),
     /// Opens this address in the browser.
     Browse(String),
@@ -541,6 +545,10 @@ impl Seen<'_> {
                 let none = none.then(|| "There are no archived cards.".into());
                 listed("Archived cards", gone.or(none), list.rows())
             }
+            Pane::Unmade(_, number) => {
+                let (open, _) = board?;
+                self.unmade(list, open, *number)
+            }
             Pane::Strays(id) => self.strays(list, id),
             Pane::Stray(_, key) => {
                 let (_, board) = board?;
@@ -582,6 +590,11 @@ impl Seen<'_> {
                 // The address says best which one it is.
                 url.as_str(),
                 "Remove",
+            ),
+            Ask::Drop(..) => (
+                "Discard what you wrote?".into(),
+                "It isn’t on the board, so nobody else has it. Nothing brings it back.",
+                "Discard",
             ),
         };
         View {

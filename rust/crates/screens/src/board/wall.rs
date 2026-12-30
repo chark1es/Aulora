@@ -47,7 +47,8 @@ pub struct Wall {
 pub struct Walled {
     pub tile: Tile,
     pub tap: Option<Action>,
-    /// A long press, and the button beside the title.
+    /// A long press, and the button beside the title. It only opens a menu or a question, because
+    /// its name says no more than that.
     pub more: Option<Action>,
     /// It can be dragged, and let go with [`Client::drop_card`].
     pub card: Option<Id>,
@@ -179,12 +180,13 @@ impl Client {
             }
             Key::New(number) => {
                 let new = open.new_card(*number)?;
-                let failed = new.problem.is_some();
-                let act = |act| failed.then(|| action(account, act));
+                // Nobody else has it, so whatever someone touches first only opens its menu.
+                let menu = Act::Open(Pane::Unmade(id.clone(), *number));
+                let menu = new.problem.as_ref().map(|_| action(account, menu));
                 Walled {
                     tile: Tile::making(new),
-                    tap: act(Act::Retry(*number)),
-                    more: act(Act::GiveUp(*number)),
+                    tap: menu.clone(),
+                    more: menu,
                     card: None,
                 }
             }
