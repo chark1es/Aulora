@@ -114,6 +114,11 @@ fn a_text_with_two_looks_is_known_and_one_with_one_isnt() {
         found.into_iter().map(sorted).collect::<Vec<_>>()
     };
     assert_eq!(parted(&before), [vec!["B1", "B2"], vec![]]);
+    // One look for all of a text is still a look, and the same one wherever the text is kept.
+    let looks = open(Format::Xlsx, &before).dressed().unwrap();
+    assert_eq!((looks[0].len(), looks[1].len()), (4, 0));
+    assert_eq!(looks[0]["B1"], looks[0]["B2"]);
+    assert_eq!(looks[0]["C1"], looks[0]["C2"]);
     assert_eq!(
         parted(&Book::new(vec![("Wind", plain)]).build()),
         [Vec::<String>::new()]

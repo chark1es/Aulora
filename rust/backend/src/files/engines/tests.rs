@@ -1619,6 +1619,47 @@ fn an_old_number_stays_out_of_a_file_that_counts_its_days_from_another_year() {
     made(Format::Xlsx, &base, Some(&other), Edits::Workbook(steps)).unwrap();
 }
 
+/// Another program can give one word of a cell a look of its own. A new text drops that.
+#[test]
+fn an_old_text_does_not_take_the_look_of_a_word_away() {
+    let with = |bold: &str, slanted: &str| {
+        let words = format!(
+            "<r><rPr>{bold}</rPr><t xml:space=\"preserve\">high </t></r>\
+             <r><rPr>{slanted}</rPr><t>tide</t></r>"
+        );
+        let words = words.replace("<rPr></rPr>", "");
+        let rows = format!(
+            "<sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is>{words}</is></c>\
+             <c r=\"B1\" t=\"inlineStr\"><is><t>June</t></is></c></row></sheetData>"
+        );
+        let change = |_: &str, text: String| text.replace("<sheetData/>", &rows);
+        rewritten(Format::Xlsx, change, None)
+    };
+    let word = |text: &str| CellContent::Text(text.into());
+    let (plain, bold) = (with("", ""), with("<b/>", ""));
+    let mine = |base: &[u8], head: &[u8], cell: &str, was: &str| {
+        let steps = Edits::Workbook(vec![set(cell, word(was), word("low"))]);
+        made(Format::Xlsx, base, Some(head), steps)
+    };
+    assert!(is_moved(&mine(&plain, &bold, "A1", "high tide")));
+    // Both versions have a word with a look, but not the same, or all of the text has it.
+    assert!(is_moved(&mine(
+        &bold,
+        &with("<b/>", "<i/>"),
+        "A1",
+        "high tide"
+    )));
+    assert!(is_moved(&mine(
+        &plain,
+        &with("<b/>", "<b/>"),
+        "A1",
+        "high tide"
+    )));
+    // It is nothing new for whoever saw it, and another cell has nothing to do with it.
+    assert!(mine(&bold, &bold, "A1", "high tide").is_ok());
+    assert!(mine(&plain, &bold, "B1", "June").is_ok());
+}
+
 /// Both add a sheet, and each file gives it a number by chance. The steps after that still know
 /// which one is meant.
 #[test]
