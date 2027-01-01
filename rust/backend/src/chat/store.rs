@@ -205,6 +205,19 @@ impl Stored {
             .await?)
     }
 
+    /// Which text it has: see [`Message::revision`].
+    pub fn revision(&self) -> i64 {
+        self.edited_at.unwrap_or(0)
+    }
+    /// Whether it has just this text.
+    pub fn says(&self, state: &State, body: &str) -> bool {
+        let context = Context::message(self.channel.as_str());
+        let sealed = self.body.as_deref();
+        sealed
+            .and_then(|sealed| open(state, &context, sealed))
+            .as_deref()
+            == Some(body)
+    }
     pub fn has_attachments(&self) -> bool {
         !self.attachments.is_empty()
     }

@@ -696,7 +696,7 @@ fn an_edit_stays_until_the_server_has_it() {
     screen.run(|talk| talk.typed(slot.clone(), "better ".into(), at(0)));
     screen.run(|talk| talk.save_edit(&own, at(0)).unwrap());
     let (act, edit) = screen.act();
-    assert!(matches!(edit, Act::Edit(edit) if edit.body == "better"));
+    assert!(matches!(edit, Act::Correct(edit) if edit.body == "better"));
     let refused = Err(failure(Code::Unavailable));
     screen.run(|talk| talk.done(act, refused, at(0)));
     assert_eq!(screen.talk.draft(&slot), "better ");
@@ -715,6 +715,166 @@ fn an_edit_stays_until_the_server_has_it() {
     };
     screen.hear(&event(101, &deleted), 0);
     assert_eq!(screen.rescued(), [(slot, "in vain".into())]);
+}
+
+/// The second message, as it is after somebody has changed it.
+fn changed(body: &str, revision: i64) -> Message {
+    Message {
+        body: Some(body.into()),
+        edited_at: Some(revision),
+        ..message(2, "theo")
+    }
+}
+
+/// Every other text that left for the server, and the revision that it goes over.
+fn corrections(screen: &Screen) -> Vec<(String, Option<i64>)> {
+    let acts = screen.wants.iter().filter_map(|want| match want {
+        Want::Change {
+            act_on: Act::Correct(edit),
+            ..
+        } => Some((edit.body.clone(), edit.seen)),
+        _ => None,
+    });
+    acts.collect()
+}
+
+fn told(screen: &Screen) -> Vec<String> {
+    let told = screen.wants.iter().filter_map(|want| match want {
+        Want::Tell(what) => Some(what.clone()),
+        _ => None,
+    });
+    told.collect()
+}
+
+fn save(screen: &mut Screen, text: &str) {
+    let slot = Slot::Edit(id("m2"));
+    screen.run(|talk| talk.typed(slot, text.into(), at(0)));
+    screen.run(|talk| talk.save_edit(&id("m2"), at(0)).unwrap());
+}
+
+#[test]
+fn an_edit_goes_over_what_someone_else_wrote_only_when_asked_twice() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    let (own, slot) = (id("m2"), Slot::Edit(id("m2")));
+    screen.run(|talk| talk.start_edit(&own, at(0)));
+    screen.hear(&event(101, &changed("at eleven", 5)), 0);
+    // The field keeps what this person began with.
+    assert_eq!(screen.talk.draft(&slot), "text 2");
+    save(&mut screen, "text two");
+    assert!(corrections(&screen).is_empty());
+    let said = told(&screen);
+    assert!(
+        said.len() == 1 && said[0].contains("“at eleven”"),
+        "{said:?}"
+    );
+    assert_eq!(screen.talk.draft(&slot), "text two");
+    // Now they know what it says.
+    screen.run(|talk| talk.save_edit(&own, at(0)).unwrap());
+    assert_eq!(corrections(&screen), [("text two".to_owned(), Some(5))]);
+    let (act, _) = screen.act();
+    screen.run(|talk| talk.done(act, Ok(()), at(0)));
+    assert!(!screen.talk.has_draft(&slot));
+
+    // The next one begins with the text as it is then.
+    screen.hear(&event(102, &changed("text two", 6)), 0);
+    screen.run(|talk| talk.start_edit(&own, at(0)));
+    save(&mut screen, "text 2, again");
+    let last = corrections(&screen).pop();
+    assert_eq!(last, Some(("text 2, again".to_owned(), Some(6))));
+}
+
+#[test]
+fn an_edit_that_the_server_refuses_shows_what_the_message_says_now() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    let (own, slot) = (id("m2"), Slot::Edit(id("m2")));
+    screen.run(|talk| talk.start_edit(&own, at(0)));
+    save(&mut screen, "text two");
+    assert_eq!(corrections(&screen), [("text two".to_owned(), Some(0))]);
+    // The other edit was there first, and nothing here has heard of it.
+    let refused = |screen: &mut Screen| {
+        let (act, _) = screen.act();
+        screen.run(|talk| talk.done(act, Err(failure(Code::Conflict)), at(0)));
+        let (ask, question) = screen.asked();
+        assert!(matches!(question, Question::MessagesById(_)));
+        ask
+    };
+    let ask = refused(&mut screen);
+    assert!(told(&screen).is_empty());
+    screen.answer(ask, &json!([changed("at eleven", 5)]));
+    let said = told(&screen);
+    assert!(
+        said.len() == 1 && said[0].contains("“at eleven”"),
+        "{said:?}"
+    );
+    assert_eq!(corrections(&screen).len(), 1);
+    assert_eq!(screen.talk.draft(&slot), "text two");
+    screen.run(|talk| talk.save_edit(&own, at(0)).unwrap());
+    let last = corrections(&screen).pop();
+    assert_eq!(last, Some(("text two".to_owned(), Some(5))));
+
+    // It was deleted by then.
+    let ask = refused(&mut screen);
+    let gone = Message {
+        body: None,
+        deleted_at: Some(7),
+        ..message(2, "theo")
+    };
+    screen.answer(ask, &json!([gone]));
+    assert_eq!(screen.rescued(), [(slot, "text two".into())]);
+}
+
+#[test]
+fn an_edit_goes_over_ones_own_from_a_moment_ago_without_a_question() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    let (own, slot) = (id("m2"), Slot::Edit(id("m2")));
+    screen.run(|talk| talk.start_edit(&own, at(0)));
+    save(&mut screen, "first");
+    let (first, _) = screen.act();
+    // The server has the first one before it reads this, and its event is late.
+    save(&mut screen, "second");
+    let (second, _) = screen.act();
+    screen.run(|talk| talk.done(first, Ok(()), at(0)));
+    assert_eq!(screen.talk.draft(&slot), "second");
+    screen.run(|talk| talk.done(second, Err(failure(Code::Conflict)), at(0)));
+    let (ask, _) = screen.asked();
+    screen.answer(ask, &json!([changed("first", 5)]));
+    let last = corrections(&screen).pop();
+    assert_eq!(last, Some(("second".to_owned(), Some(5))));
+    assert!(told(&screen).is_empty());
+
+    // The same when the event was quicker than the next save.
+    screen.hear(&event(101, &changed("second", 6)), 0);
+    save(&mut screen, "third");
+    let last = corrections(&screen).pop();
+    assert_eq!(last, Some(("third".to_owned(), Some(6))));
+    assert!(told(&screen).is_empty());
+}
+
+#[test]
+fn an_edit_from_before_a_restart_knows_what_it_goes_over() {
+    let mut first = window(1..=3, false, false);
+    first.messages[1] = changed("at ten", 4);
+    let mut screen = Screen::with(first.clone(), 3);
+    screen.run(|talk| talk.start_edit(&id("m2"), at(0)));
+    let slot = Slot::Edit(id("m2"));
+    screen.run(|talk| talk.typed(slot, "at 10".into(), at(0)));
+    // As the store has it.
+    let kept = serde_json::to_string(&unfinished(&screen)).unwrap();
+    let kept: Unfinished = serde_json::from_str(&kept).unwrap();
+
+    let again = |now: Window| {
+        let mut again = Screen::new();
+        again.run(|talk| talk.opened(None, at(0)));
+        again.run(|talk| talk.found_unfinished(&kept, at(0)));
+        again.hear(&snapshot(100, now, 3), 0);
+        again.hear(&ready(), 0);
+        again.run(|talk| talk.save_edit(&id("m2"), at(0)).unwrap());
+        (corrections(&again), told(&again).len())
+    };
+    assert_eq!(again(first.clone()), (vec![("at 10".into(), Some(4))], 0));
+    // Somebody changed it while this was closed.
+    first.messages[1] = changed("at eleven", 5);
+    assert_eq!(again(first), (vec![], 1));
 }
 
 /// What the device is told to keep of what someone is in the middle of.

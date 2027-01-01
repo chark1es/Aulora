@@ -593,6 +593,56 @@ async fn a_whole_series_moves_with_its_exceptions() {
     world.server.close().await;
 }
 
+/// Clocks go back in Berlin on 31 October 2027, so 2:30 comes twice. This one begins in the second.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_series_keeps_its_first_moment_in_the_hour_that_comes_twice() {
+    let Some((world, mira)) = world(Access::Write).await else {
+        return;
+    };
+    let first = "2027-10-31T02:30:00+01:00";
+    let mut series = hour("Night shift", first);
+    series["recurrence"] = json!(["RRULE:FREQ=WEEKLY;COUNT=3"]);
+    put(&world, MAIN, "night", series);
+    refresh(&world, &mira).await;
+    let autumn = async || {
+        let range = Events {
+            from: at("2027-10-25T00:00:00Z"),
+            to: at("2027-11-20T00:00:00Z"),
+        };
+        let list: EventList = world.query(&mira, &range).await.read();
+        list.events
+    };
+    let expected = [
+        first,
+        "2027-11-07T02:30:00+01:00",
+        "2027-11-14T02:30:00+01:00",
+    ]
+    .map(at);
+    let all = autumn().await;
+    assert!(of(&all, "Night shift").into_iter().map(starts).eq(expected));
+
+    // Somebody makes all of them longer, from a later week.
+    let week = of(&all, "Night shift")[1];
+    let mut longer = draft("Night shift", "2027-11-07T02:30:00+01:00");
+    if let When::Time { at, .. } = &mut longer.end {
+        *at += HOUR;
+    }
+    let wish = change(week, Reach::All, longer);
+    assert_eq!(sent(&world, &mira, &wish).await, Written::Done);
+    let start = there(&world, "night")["start"]["dateTime"].clone();
+    assert_eq!(at(start.as_str().unwrap()), at(first));
+    refresh(&world, &mira).await;
+    let now = autumn().await;
+    let now = of(&now, "Night shift");
+    assert!(now.iter().copied().map(starts).eq(expected));
+    let ends = now.iter().map(|event| match event.end {
+        When::Time { at, .. } => at,
+        When::Day { .. } => panic!("a whole day"),
+    });
+    assert!(ends.eq(expected.map(|at| at + 2 * HOUR)));
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn later_times_and_whole_series_are_deleted() {
     let Some((world, mira)) = standup(Access::Write).await else {

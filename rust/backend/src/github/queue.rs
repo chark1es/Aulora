@@ -91,6 +91,7 @@ pub(super) async fn ask(ctx: &mut Ctx, connection: &Id, at: i64) -> Result<()> {
 
 /// GitHub gives a thousand results of one search, and no more.
 const PAGES: u32 = 10;
+const MOST: u64 = 1_000;
 
 struct Found {
     reason: Reason,
@@ -98,16 +99,21 @@ struct Found {
     item: Item,
 }
 
-async fn search(
-    state: &State,
-    connection: &Id,
-) -> Result<(Vec<Found>, Vec<&'static str>), Trouble> {
-    let (mut found, mut complete) = (Vec::new(), Vec::new());
+struct Searched {
+    found: Vec<Found>,
+    /// The reasons of which this is everything. Of another one, a missing row says nothing.
+    complete: Vec<&'static str>,
+    /// Whether this is every review request, or as many as GitHub ever gives.
+    has_reviews: bool,
+}
+
+async fn search(state: &State, connection: &Id) -> Result<Searched, Trouble> {
+    let (mut found, mut complete, mut has_reviews) = (Vec::new(), Vec::new(), false);
     for (reason, kind, query) in SEARCHES {
         let query: String = byte_serialize(query.as_bytes()).collect();
         let name = reason_name(reason, kind);
         // GitHub stops a search that takes too long, and says that it is incomplete.
-        let (mut all, mut is_whole) = (HashSet::new(), false);
+        let (mut all, mut is_whole, mut is_most) = (HashSet::new(), false, true);
         for page in 1..=PAGES {
             let path = format!(
                 "/search/issues?q={query}&sort=updated&order=desc&per_page=100&page={page}"
@@ -128,21 +134,29 @@ async fn search(
                 }
             }
             if got.value["incomplete_results"] == true {
+                is_most = false;
                 break;
             }
             if !got.more {
                 // One that moved to an earlier page meanwhile is on none of them.
                 let total = got.value["total_count"].as_u64().unwrap_or_default();
                 is_whole = all.len() as u64 >= total;
+                is_most = all.len() as u64 >= total.min(MOST);
                 break;
             }
         }
-        // Otherwise a missing row says nothing.
         if is_whole {
             complete.push(name);
         }
+        if reason == Reason::ReviewRequested {
+            has_reviews = is_most;
+        }
     }
-    Ok((found, complete))
+    Ok(Searched {
+        found,
+        complete,
+        has_reviews,
+    })
 }
 
 impl Job for Pull {
@@ -152,7 +166,11 @@ impl Job for Pull {
     async fn run(self, run: &Run) -> Result<()> {
         let state = &run.state;
         let id = self.connection.as_str();
-        let (found, complete) = match search(state, &self.connection).await {
+        let Searched {
+            found,
+            complete,
+            has_reviews,
+        } = match search(state, &self.connection).await {
             Ok(result) => result,
             Err(trouble) => return trouble.for_job(),
         };
@@ -237,13 +255,17 @@ impl Job for Pull {
                 .execute(ctx.db())
                 .await?;
         }
+        // Here and in the apps, a request that isn't there by then is a new one. So what GitHub gave
+        // only a part of is shown, and nothing more.
+        let synced = (known.is_some() || has_reviews).then_some(now);
         sqlx::query("UPDATE github_syncs SET synced_at = $2, due_at = $3 WHERE connection_id = $1")
             .bind(id)
-            .bind(now)
+            .bind(synced)
             .bind(now + EVERY_MS)
             .execute(ctx.db())
             .await?;
-        if changed || known.is_none() {
+        // The apps wait for the first whole answer, also if it has nothing else than the part before.
+        if changed || known.is_none() && synced.is_some() {
             ctx.emit(personal(&owner), "github.queue", json!({}));
         }
         ctx.commit().await

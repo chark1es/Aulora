@@ -301,9 +301,9 @@ fn on_clock(when: &When) -> Option<DateTime> {
     })
 }
 
-/// The start and end of something that lasts as long as the draft, and begins at this time on
+/// The start and end of a series that lasts as long as the draft, and begins at this time on
 /// its clock.
-fn beginning(draft: &Draft, local: DateTime) -> Option<(When, When)> {
+fn beginning(series: &Series<'_>, draft: &Draft, local: DateTime) -> Option<(When, When)> {
     match (&draft.start, &draft.end) {
         (When::Day { .. }, When::Day { .. }) => {
             let (from, to) = (on_clock(&draft.start)?, on_clock(&draft.end)?);
@@ -321,7 +321,11 @@ fn beginning(draft: &Draft, local: DateTime) -> Option<(When, When)> {
                 zone: other,
             },
         ) => {
-            let begins = zone(a).to_zoned(local).ok()?.timestamp().as_millisecond();
+            let zone = zone(a);
+            let begins = match series.stays(local, &zone) {
+                Some(at) => at,
+                None => zone.to_zoned(local).ok()?.timestamp().as_millisecond(),
+            };
             let time = |at, zone: &String| When::Time {
                 at,
                 zone: zone.clone(),
@@ -438,8 +442,13 @@ pub(super) async fn plan(ctx: &mut Ctx, ask: &Ask<'_>, found: &Found) -> Result<
             let moves = match shift(&series, original, &shown, draft)? {
                 None => None,
                 Some(shift) => {
-                    let first = shift.of(series.first()).ok_or_else(unknown)?;
-                    let (start, end) = beginning(draft, first).ok_or_else(unknown)?;
+                    let (start, end) = if series.at_first() == Some(original) {
+                        // They have said themselves at which moment it begins.
+                        (draft.start.clone(), draft.end.clone())
+                    } else {
+                        let first = shift.of(series.first()).ok_or_else(unknown)?;
+                        beginning(&series, draft, first).ok_or_else(unknown)?
+                    };
                     // Google forgets which single times were deleted when a series moves.
                     let gone = cancelled(ctx, ask.calendar, &whole.id, i64::MIN).await?;
                     let lines = leaving_out(&series, lines, &gone).map_err(refused)?;
@@ -588,6 +597,44 @@ pub(super) fn text(value: &Value, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Clocks go back in Berlin on 31 October 2027, so 2:30 comes twice.
+    #[test]
+    fn a_longer_series_still_begins_in_the_second_of_two_equal_hours() {
+        let at = |text: &str| text.parse::<Timestamp>().unwrap().as_millisecond();
+        let time = |at, zone: &str| When::Time {
+            at,
+            zone: zone.into(),
+        };
+        let hour = 3_600_000;
+        let second = at("2027-10-31T02:30:00+01:00");
+        let berlin = "Europe/Berlin";
+        let (start, end) = (time(second, berlin), time(second + hour, berlin));
+        let series = Series::new(&start, &end, berlin).unwrap();
+        // Somebody makes a later week longer, or moves it.
+        let week = at("2027-11-14T02:30:00+01:00");
+        let shown = series.time(week).unwrap();
+        let planned = |from: i64, minutes: i64, zone: &str| {
+            let draft = Draft {
+                title: "Night".into(),
+                description: String::new(),
+                location: String::new(),
+                start: time(from, zone),
+                end: time(from + minutes * 60_000, zone),
+            };
+            let shift = shift(&series, week, &shown, &draft).unwrap().unwrap();
+            let first = shift.of(series.first()).unwrap();
+            beginning(&series, &draft, first).unwrap()
+        };
+        let longer = (time(second, berlin), time(second + 2 * hour, berlin));
+        assert_eq!(planned(week, 120, berlin), longer);
+        let half = hour / 2;
+        let moved = (
+            time(second + half, berlin),
+            time(second + half + hour, berlin),
+        );
+        assert_eq!(planned(week + half, 60, berlin), moved);
+    }
 
     #[test]
     fn a_plan_counts_only_on_the_series_that_somebody_saw() {

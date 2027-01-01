@@ -27,7 +27,7 @@ use aulora_api::{
     Command, Id, Query,
     access::Readers,
     chat::{
-        Delete, Edit, FollowThread, GetThread, History, Locate, MarkRead, Message, MessagesById,
+        Correct, Delete, FollowThread, GetThread, History, Locate, MarkRead, Message, MessagesById,
         Pin, Pins, React, SeeThread, SendMessage, Typing, UnreadCounts,
     },
 };
@@ -189,5 +189,5 @@ kinds! {
 
 kinds! {
     Act, Changer, change:
-    Delete, Edit, FollowThread, MarkRead, Pin, React, SeeThread
+    Correct, Delete, FollowThread, MarkRead, Pin, React, SeeThread
 }

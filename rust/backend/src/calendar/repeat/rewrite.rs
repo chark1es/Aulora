@@ -149,7 +149,7 @@ pub fn leaving_out(
 }
 
 /// Every line with the times of the series, which move like this. `to` is the series as it is
-/// then.
+/// then. A moment stays what it is if nothing moves.
 pub fn moved(
     series: &Series<'_>,
     lines: &[String],
@@ -172,7 +172,7 @@ pub fn moved(
             *text = without(text, &["UNTIL"], Some(format!("UNTIL={until}")));
         }
     }
-    let moment = |at: i64| to.at(shift.of(series.local(at)?)?);
+    let moment = |at: i64| series.moved(at, shift, to);
     for list in [&mut all.added, &mut all.left_out] {
         let there = list.iter().map(|at| moment(*at)).collect::<Option<_>>();
         *list = there.ok_or(Why::Unknown)?;
@@ -202,7 +202,7 @@ fn moved_until(series: &Series<'_>, until: Until, shift: Shift, to: &Series<'_>)
             let local = TimeZone::UTC.to_datetime(Timestamp::from_millisecond(at).ok()?);
             format!("{}Z", stamp(shift.of(local)?))
         }
-        Until::Moment(at) => utc(to.at(shift.of(series.local(at)?)?)?)?,
+        Until::Moment(at) => utc(series.moved(at, shift, to)?)?,
     })
 }
 
@@ -295,10 +295,27 @@ impl Series<'_> {
         self.at(self.first)
     }
 
+    /// The moment at which the series begins if that stays as it is: at this time on the clock of
+    /// this zone. `None` if it begins at another one, or takes whole days.
+    pub fn stays(&self, local: DateTime, zone: &TimeZone) -> Option<i64> {
+        let is_same = self.zone.as_ref().is_some_and(|(_, own)| own == zone);
+        self.begins.filter(|_| is_same && local == self.first)
+    }
+
+    /// Where a moment is when the series moves like this, and is `to` then.
+    fn moved(&self, at: i64, shift: Shift, to: &Self) -> Option<i64> {
+        let zone = |series: &Self| series.zone.as_ref().map(|(_, tz)| tz.clone());
+        if shift == Shift::default() && zone(self) == zone(to) {
+            return Some(at);
+        }
+        to.at(shift.of(self.local(at)?)?)
+    }
+
     /// The same from one of its times on.
     pub fn from(&self, at: i64) -> Self {
         Self {
             first: self.local(at).unwrap_or(self.first),
+            begins: self.begins.map(|_| at),
             zone: self.zone.clone(),
             calendar: self.calendar.clone(),
             length: self.length,
@@ -486,6 +503,37 @@ mod tests {
         assert_eq!(before.len(), after.len());
         let apart = before.iter().zip(&after).map(|(old, new)| new - old);
         assert!(apart.into_iter().all(|apart| apart == 51 * HOUR / 2));
+    }
+
+    /// Clocks go back in Berlin on 31 October 2027, so 2:30 comes twice. Nothing changes but how
+    /// long each time takes.
+    #[test]
+    fn a_moment_in_the_hour_that_comes_twice_stays_the_one_it_is() {
+        let second = at("2027-10-31T02:30:00+01:00");
+        let old = (time(second), time(second + HOUR));
+        let new = (time(second), time(second + 2 * HOUR));
+        let series = Series::new(&old.0, &old.1, "Europe/Berlin").unwrap();
+        let to = Series::new(&new.0, &new.1, "Europe/Berlin").unwrap();
+        let own = lines(&[
+            "RRULE:FREQ=WEEKLY;UNTIL=20271031T013000Z",
+            "EXDATE:20271031T013000Z",
+        ]);
+        let there = moved(&series, &own, Shift::default(), &to).unwrap();
+        assert_eq!(there, own);
+
+        let berlin = TimeZone::get("Europe/Berlin").unwrap();
+        let first = series.first();
+        assert_eq!(series.at_first(), Some(second));
+        assert_eq!(series.stays(first, &berlin), Some(second));
+        assert_eq!(series.stays(first, &TimeZone::UTC), None);
+        let later = Shift::between(first, first.date().at(3, 0, 0, 0)).unwrap();
+        assert_eq!(series.stays(later.of(first).unwrap(), &berlin), None);
+
+        // The half that goes on from such a time begins with it.
+        let start = at("2027-10-24T02:30:00+02:00");
+        let whole = (time(start), time(start + HOUR));
+        let series = Series::new(&whole.0, &whole.1, "Europe/Berlin").unwrap();
+        assert_eq!(series.from(second).at_first(), Some(second));
     }
 
     /// The day and the clock can move in opposite directions.

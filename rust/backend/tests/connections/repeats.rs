@@ -101,7 +101,12 @@ pub fn times(event: &Value) -> Vec<Time> {
     } else {
         tz.to_datetime(moment(&event["start"]))
     };
+    let begins = instant(&event["start"]).unwrap();
     let at = |local: DateTime| {
+        // The first time says itself which of two equal hours it is in.
+        if local == first {
+            return begins;
+        }
         let tz = if whole { TimeZone::UTC } else { tz.clone() };
         tz.to_timestamp(local).unwrap().as_millisecond()
     };

@@ -1,6 +1,8 @@
 //! One open channel or conversation: its stream, its messages, who is typing
 //! and what was read. It lives as long as its view.
-use crate::{counts::counts, line::Line, linked, parcel::Parcels, search, shelf, when};
+use crate::{
+    correct::Text, counts::counts, line::Line, linked, parcel::Parcels, search, shelf, when,
+};
 use aulora_api::{
     Id,
     access::{Channel, Permission},
@@ -62,6 +64,8 @@ pub struct Room {
     subscription: StoredValue<Option<Subscription>, LocalStorage>,
     /// Messages that wait for their files.
     pub parcels: Parcels,
+    /// Grows with each message that is new or changed.
+    heard: RwSignal<u32>,
 }
 
 /// A message that somebody wants to go to.
@@ -114,6 +118,7 @@ impl Room {
             closed: RwSignal::new(false),
             subscription: StoredValue::new_local(None),
             parcels: Parcels::new(),
+            heard: RwSignal::new(0),
         };
         room.start();
         room.watch();
@@ -310,6 +315,7 @@ impl Room {
                 self.read.set(Some(read));
                 self.quoted.update_value(BTreeSet::clear);
                 self.main.show(found.window);
+                self.heard.update(|n| *n = n.wrapping_add(1));
                 self.wanted.update_value(|wanted| {
                     if let Some(wanted) = wanted {
                         wanted.is_done = false;
@@ -375,6 +381,20 @@ impl Room {
         }
     }
 
+    /// What a message says now, if it is here. Tracks.
+    pub fn text(&self, message: &Id) -> Option<Text> {
+        self.heard.track();
+        let root = self.root.get().filter(|root| root.id == *message);
+        let lines = [Some(self.main), self.thread.get()];
+        let lines = lines.into_iter().flatten().filter(Line::alive);
+        let found = lines.filter_map(|line| line.message(line.row_of(message)?));
+        // A list that isn't up to date can have an older one.
+        let newest = found
+            .chain(root)
+            .max_by_key(|found| (found.deleted_at.is_some(), found.revision()));
+        newest.as_ref().and_then(Text::of)
+    }
+
     /// Whether someone is reading here now.
     fn looking(&self) -> bool {
         self.visible.get_untracked() && page_shown().get_untracked()
@@ -406,6 +426,7 @@ impl Room {
                 self.root_heard.set_value(true);
             }
         }
+        self.heard.update(|n| *n = n.wrapping_add(1));
         self.typists.update(|t| t.wrote(&message.author));
         if is_heard && !own && message.system.is_none() {
             let (room, shell, author) = (*self, self.shell, message.author.clone());

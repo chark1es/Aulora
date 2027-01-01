@@ -10,6 +10,16 @@ fn replied(root: &Message) -> Replied {
     replies.map_or((0, 0), |own| (own.count, own.last_at))
 }
 
+/// The thread of a notice that is over once this person has seen the mention in it.
+fn mention_in(shown: &Shown) -> Option<&Id> {
+    match &shown.place {
+        Place::Thread { thread, .. } if shown.seq < 0 && shown.id.starts_with("message:") => {
+            Some(thread)
+        }
+        _ => None,
+    }
+}
+
 impl One {
     pub(super) fn say(
         &self,
@@ -241,16 +251,29 @@ impl One {
         let from = self.threads_looked.unwrap_or(since.max(server - FRESH));
         let last = self.threads.iter().map(|one| replied(&one.root).1).max();
         self.threads_looked = Some(last.map_or(from, |last| last.max(from)));
+        self.stirs += 1;
+        self.threads_at = self.stirs;
         self.look_at_replies(from, cx);
-        self.look_behind(behind, from.max(self.behind_looked));
         // Seen on another device.
         let seen = self.threads.iter().filter(|one| !one.mentioned);
-        let seen: Vec<Id> = seen.map(|one| one.root.id.clone()).collect();
-        self.hide(cx, |one| match &one.place {
-            Place::Thread { thread, .. } => {
-                one.id.starts_with("message:") && one.seq < 0 && seen.contains(thread)
-            }
-            _ => false,
+        let seen: Vec<(Id, i64)> = seen.map(|one| (one.root.id.clone(), i64::MAX)).collect();
+        self.hide_seen(&seen, cx);
+        let shown = self.book.iter().flat_map(|book| &book.shown);
+        let chase = shown.filter_map(|one| Some((mention_in(one)?.clone(), one.at)));
+        let is_here = |thread: &Id| self.threads.iter().any(|one| one.root.id == *thread);
+        self.chase = chase.filter(|(thread, _)| !is_here(thread)).collect();
+        self.chasing = CHASE;
+        self.look_behind(behind, from.max(self.behind_looked));
+        // Any reply can be gone, also the last one of a thread that isn't in the list any more.
+        self.look_for_deleted(|place| matches!(place, Place::Thread { .. }));
+    }
+
+    /// Takes away the notices of mentions in these threads, which came up to this time.
+    fn hide_seen(&mut self, seen: &[(Id, i64)], cx: &mut Cx<'_>) {
+        self.hide(cx, |one| {
+            let mut seen = seen.iter();
+            mention_in(one)
+                .is_some_and(|thread| seen.any(|(own, until)| own == thread && one.at <= *until))
         });
     }
 
@@ -259,18 +282,31 @@ impl One {
     fn look_behind(&mut self, next: Option<ThreadCursor>, from: i64) {
         let Some(mut next) = next else { return };
         if next.last.at <= from {
-            if !next.mentioned {
-                return;
+            if next.mentioned {
+                // None of the others with a mention has news. Those without one begin with the latest.
+                next.mentioned = false;
+                next.last.at = i64::MAX;
+            } else {
+                // Nobody knows yet whether the mention in a notice was seen on another device. Then
+                // its thread is among these, and its last reply isn't older than that.
+                let oldest = self.chase.iter().map(|(_, at)| *at).min();
+                if self.chasing == 0 || oldest.is_none_or(|oldest| next.last.at < oldest) {
+                    return;
+                }
+                self.chasing -= 1;
             }
-            // None of the others with a mention has news. Those without one begin with the latest.
-            next.mentioned = false;
-            next.last.at = i64::MAX;
         }
         self.want(Question::Behind(next, from));
     }
 
-    pub(super) fn behind(&mut self, page: &ThreadPage, from: i64, cx: &Cx<'_>) {
+    pub(super) fn behind(&mut self, page: &ThreadPage, from: i64, cx: &mut Cx<'_>) {
         let server = cx.server(self.number);
+        // Another mention can have come since the server made this page.
+        let seen = page.items.iter().filter(|one| !one.mentioned);
+        let seen = seen.map(|one| (one.root.id.clone(), replied(&one.root).1));
+        self.hide_seen(&seen.collect::<Vec<_>>(), cx);
+        let is_here = |thread: &Id| page.items.iter().any(|one| one.root.id == *thread);
+        self.chase.retain(|(thread, _)| !is_here(thread));
         let mut asks = vec![];
         for one in &page.items {
             let last = replied(&one.root).1;
@@ -396,6 +432,7 @@ impl One {
     ) {
         let server = cx.server(self.number);
         let root = view.root;
+        let since = burst.since.unwrap_or(self.stirs);
         let account = cx.accounts.account(self.number);
         if account.is_none_or(|own| own.lists().channel(&root.channel).is_none()) {
             return;
@@ -421,6 +458,7 @@ impl One {
         if let Some(said) = said.filter(|said| said.turn == Some(turn)) {
             said.message = message;
         }
+        let mut fresh = vec![];
         for message in news.into_iter().filter(|message| message.at > from) {
             let reason = match message.mentions_me {
                 // They have seen it elsewhere.
@@ -430,13 +468,74 @@ impl One {
                 false if view.following => Reason::Message,
                 false => continue,
             };
-            self.reply(&root.channel, &root.id, reason, message, cx);
+            fresh.push((reason, message));
+        }
+        self.announce(&root.channel, fresh, since, cx);
+    }
+
+    /// Announces replies, if nothing has changed there since the question for them left. Otherwise
+    /// any of them can be deleted by now, so the server is asked once more.
+    fn announce(
+        &mut self,
+        channel: &Id,
+        mut fresh: Vec<(Reason, Message)>,
+        since: u32,
+        cx: &mut Cx<'_>,
+    ) {
+        if !self.has_changed(channel, since) {
+            for (reason, message) in fresh {
+                self.reply(channel, reason, message, cx);
+            }
+            return;
+        }
+        let server = cx.server(self.number);
+        let is_listed = self.threads_at > since;
+        fresh.retain(|(reason, message)| {
+            let id = format!("message:{}", message.id);
+            let book = self.book.as_ref();
+            let is_decided = book.is_some_and(|book| book.is_decided(&id, server));
+            // They have seen it on another device meanwhile.
+            let is_seen =
+                |one: &Followed| Some(&one.root.id) == message.thread.as_ref() && !one.mentioned;
+            let is_seen =
+                is_listed && *reason == Reason::Mention && self.threads.iter().any(is_seen);
+            !is_decided && !is_seen
+        });
+        for some in fresh.chunks(MAX_MESSAGES) {
+            self.want(Question::Replies(channel.clone(), some.to_vec()));
+        }
+    }
+
+    /// The server has said which of these replies are still there, and what they say now.
+    pub(super) fn still_there(
+        &mut self,
+        channel: &Id,
+        fresh: &[(Reason, Message)],
+        there: &[Message],
+        since: u32,
+        cx: &mut Cx<'_>,
+    ) {
+        for (reason, old) in fresh {
+            let now = there.iter().find(|one| one.id == old.id);
+            if let Some(now) = now.filter(|one| one.deleted_at.is_none()) {
+                self.reply(channel, *reason, now.clone(), cx);
+            }
+        }
+        // Nobody asks a third time before they are announced, or a busy channel would never end that.
+        if self.has_changed(channel, since) {
+            self.look_for_deleted(|place| matches!(place, Place::Thread { .. }));
         }
     }
 
     /// Replies in threads that this person has nothing to do with. Of each thread the newest,
     /// and not more than a few.
-    pub(super) fn loose_replies(&mut self, channel: &Id, replies: LooseReplies, cx: &mut Cx<'_>) {
+    pub(super) fn loose_replies(
+        &mut self,
+        channel: &Id,
+        replies: LooseReplies,
+        since: u32,
+        cx: &mut Cx<'_>,
+    ) {
         // They may have chosen something else meanwhile.
         let Some(looked) = self.loose.get_mut(channel) else {
             return;
@@ -455,22 +554,18 @@ impl One {
         let mut newest: Vec<(Id, Message)> = newest.into_iter().collect();
         sort(&mut newest, |(_, a), (_, b)| a.seq < b.seq);
         let first = newest.len().saturating_sub(GROUP);
-        for (thread, message) in newest.drain(first..) {
-            self.reply(channel, &thread, Reason::Message, message, cx);
-        }
+        let fresh = newest.drain(first..);
+        let fresh = fresh.map(|(_, message)| (Reason::Message, message));
+        self.announce(channel, fresh.collect(), since, cx);
     }
 
-    fn reply(
-        &mut self,
-        channel: &Id,
-        thread: &Id,
-        reason: Reason,
-        message: Message,
-        cx: &mut Cx<'_>,
-    ) {
+    fn reply(&mut self, channel: &Id, reason: Reason, message: Message, cx: &mut Cx<'_>) {
+        let Some(thread) = message.thread.clone() else {
+            return;
+        };
         let place = Place::Thread {
             channel: channel.clone(),
-            thread: thread.clone(),
+            thread,
             message: Some(message.id.clone()),
         };
         let id = format!("message:{}", message.id);
@@ -754,7 +849,7 @@ impl One {
         self.requested = None;
         // What is on its way was asked for the account before.
         let old = self.asks.iter().filter_map(|(ticket, asked)| {
-            matches!(asked, Asked::Own(Question::Queue)).then_some(*ticket)
+            matches!(asked, Asked::Own(Question::Queue, _)).then_some(*ticket)
         });
         if let (Some(last), Some(at)) = (old.max(), Question::Queue.whole()) {
             self.newest[at] = last + 1;
@@ -768,7 +863,8 @@ impl One {
     pub(super) fn asks_whose(&self) -> bool {
         let is_it = |one: &Question| *one == Question::Connections;
         let mut asks = self.asks.values();
-        self.todo.iter().any(is_it) || asks.any(|one| matches!(one, Asked::Own(one) if is_it(one)))
+        self.todo.iter().any(is_it)
+            || asks.any(|one| matches!(one, Asked::Own(one, _) if is_it(one)))
     }
 
     pub(super) fn all_reviews(&mut self, queue: Queue, cx: &mut Cx<'_>) {

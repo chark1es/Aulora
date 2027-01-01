@@ -60,7 +60,7 @@ pub fn module() -> Module {
         .job::<cleanup::Purge>()
         .cleanup::<cleanup::Personal>()
         .command::<api::SendMessage>()
-        .command::<api::Edit>()
+        .command::<api::Correct>()
         .command::<api::Delete>()
         .command::<api::Pin>()
         .command::<api::React>()

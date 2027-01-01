@@ -14,6 +14,8 @@ types are in [`chat.rs`](../../../crates/api/src/chat.rs). Who may do what comes
   that devices and search indexes forget it too.
 - **Counts are never stored.** Unread messages and mentions are counted from the messages each time, up
   to 100. A thread's own numbers change with each reply and deletion.
+- **An edit never goes over a text that its author hasn't seen.** A client says with `seen` which revision
+  was changed, and another one is a conflict. Each edit moves the revision on, also within a millisecond.
 - **Mentions** are settled when a message is sent. An edit names nobody new.
 - **Nobody is told what was dropped** from a mention, or a hidden channel would show itself.
 

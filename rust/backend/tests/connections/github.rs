@@ -342,6 +342,68 @@ async fn the_queue_has_what_waits_for_each_person() {
     world.server.close().await;
 }
 
+/// The first search takes GitHub too long, and it gives only a part. The rest isn't new.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_answer_that_is_only_a_part_makes_no_old_request_new() {
+    let Some((world, _, _)) = world().await else {
+        return;
+    };
+    let hers = json!([{"id": 3, "login": "nora"}]);
+    let incomplete = |is_so: bool| world.net.octo.lock().unwrap().incomplete = is_so;
+    let ask = |number: u64| {
+        let mut octo = world.net.octo.lock().unwrap();
+        octo.open("octo/app", number, true, 2, "An old change");
+        octo.change("octo/app", number, "requested_reviewers", hers.clone());
+    };
+    {
+        let mut octo = world.net.octo.lock().unwrap();
+        octo.person(3, "nora");
+        octo.repos.get_mut("octo/app").unwrap().people.push(3);
+    }
+    let nora = world.member("nora").await;
+    ask(41);
+    incomplete(true);
+    let heard = async || {
+        let events = "stream_events WHERE stream = 'user:nora' AND kind = 'github.queue'";
+        world.count(events).await
+    };
+    world
+        .connect(&nora, Service::Github, Access::Write, "3")
+        .await;
+    world.drain().await;
+    // What is there is shown, and nobody says that it is everything.
+    let part = queue(&world, &nora).await;
+    assert_eq!((part.items.len(), part.synced_at), (1, None));
+    ask(42);
+    world.advance(15 * MINUTE);
+    world.drain().await;
+    let part = queue(&world, &nora).await;
+    assert_eq!((part.items.len(), part.synced_at), (2, None));
+
+    // Nothing else has changed, and the apps hear of it all the same.
+    incomplete(false);
+    let before = heard().await;
+    world.advance(15 * MINUTE);
+    world.drain().await;
+    let whole = queue(&world, &nora).await;
+    assert_eq!(whole.items.len(), 2);
+    assert_eq!(whole.synced_at, Some(world.server.now()));
+    assert_eq!(heard().await, before + 1);
+    let told = "for_you WHERE user_id = 'nora'";
+    assert_eq!(world.count(told).await, 0);
+
+    // From now on a part is enough to know a new one by.
+    incomplete(true);
+    ask(43);
+    world.advance(15 * MINUTE);
+    world.drain().await;
+    let after = queue(&world, &nora).await;
+    assert_eq!(after.items.len(), 3);
+    assert_eq!(after.synced_at, Some(world.server.now()));
+    assert_eq!(world.count(told).await, 1);
+    world.server.close().await;
+}
+
 /// GitHub gives a hundred at a time. Here it gives one.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_long_queue_is_read_to_its_end() {
