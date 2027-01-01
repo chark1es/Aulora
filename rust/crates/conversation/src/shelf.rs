@@ -78,6 +78,10 @@ impl Keep {
 pub struct Unfinished {
     /// Messages that are being changed, with their new text.
     pub edits: Vec<(Id, String)>,
+    /// What those go over: the [`Message::revision`] that the person saw last. One that isn't here
+    /// counts as the text that was sent, so that nobody replaces another one without a question.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    seen: Vec<(Id, i64)>,
     /// The messages that drafts reply to, by the name of the draft's slot. Only their IDs:
     /// a message can be deleted meanwhile, and then its words must not stay in here.
     quotes: Vec<(String, Id)>,
@@ -86,7 +90,21 @@ pub struct Unfinished {
 impl Unfinished {
     pub(crate) fn new(edits: Vec<(Id, String)>, quotes: impl Iterator<Item = (Slot, Id)>) -> Self {
         let quotes = quotes.map(|(slot, id)| (slot.name(), id)).collect();
-        Self { edits, quotes }
+        Self {
+            edits,
+            seen: vec![],
+            quotes,
+        }
+    }
+
+    /// With the revision that each edit goes over.
+    pub(crate) fn over(self, seen: Vec<(Id, i64)>) -> Self {
+        Self { seen, ..self }
+    }
+
+    pub(crate) fn seen(&self, message: &Id) -> i64 {
+        let found = self.seen.iter().find(|(own, _)| own == message);
+        found.map_or(0, |(_, seen)| *seen)
     }
 
     pub(crate) fn quotes(&self) -> impl Iterator<Item = (Slot, Id)> {
@@ -101,10 +119,17 @@ impl Unfinished {
     /// With what somebody has begun since, without knowing of this.
     pub(crate) fn and(mut self, since: &Self) -> Self {
         for (message, text) in &since.edits {
+            let mut seen = since.seen(message);
             match self.edits.iter_mut().find(|(own, _)| own == message) {
-                Some((_, old)) => *old = both("", text, old),
+                Some((_, old)) => {
+                    *old = both("", text, old);
+                    // Both are in there, so it is as old as the older one.
+                    seen = seen.min(self.seen(message));
+                }
                 None => self.edits.push((message.clone(), text.clone())),
             }
+            self.seen.retain(|(own, _)| own != message);
+            self.seen.push((message.clone(), seen));
         }
         self.quotes
             .retain(|(slot, _)| since.quotes.iter().all(|(own, _)| own != slot));

@@ -13,6 +13,8 @@ const TOKEN: &str = "aulora.guest";
 const CODE: &str = "aulora.guest.code";
 /// Which link the visit began with. It is a small part of the code, so it opens nothing.
 const LINK: &str = "aulora.guest.link";
+/// Somebody has opened half a link while a visit goes on, and hasn't said yet what they want.
+const BROKEN: &str = "aulora.guest.broken";
 /// What is behind them, or a reload would show their room.
 const BACKGROUND: &str = "aulora.guest.background";
 const BROWSER: &str = "aulora.guest.browser";
@@ -48,6 +50,18 @@ pub fn keep_code(code: &str) {
 
 pub fn forget_code() {
     forget(CODE);
+}
+
+pub fn is_broken() -> bool {
+    get(BROKEN).is_some()
+}
+
+pub fn keep_broken() {
+    set(BROKEN, "1");
+}
+
+pub fn forget_broken() {
+    forget(BROKEN);
 }
 
 /// The secret of a visit that goes on.

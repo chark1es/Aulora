@@ -19,7 +19,7 @@ pub use self::{
     choosing::Choosing,
     known::{Picture, name, picture},
     list::{Group, Listed, Of},
-    notes::Noted,
+    notes::{Noted, keeps_note},
     people::{People, Say, Step},
     places::{Offer, Question, blocked, offers},
 };

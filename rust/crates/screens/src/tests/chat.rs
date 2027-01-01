@@ -441,7 +441,10 @@ fn a_message_can_be_answered_changed_and_deleted() {
     phone.write("text two");
     phone.send();
     let call = phone.left("chat.edit").remove(0);
-    assert_eq!(call["args"], json!({"message": "m2", "body": "text two"}));
+    assert_eq!(
+        call["args"],
+        json!({"message": "m2", "body": "text two", "seen": 0})
+    );
     // What was there before the edit is back.
     let field = phone.board().field;
     assert!(!field.is_edit);

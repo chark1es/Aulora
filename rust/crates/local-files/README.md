@@ -41,4 +41,5 @@ can have others in their place, and then the download begins again.
 A finished download never takes the place of anything, also not of an empty file or of another download that is done at the
 same moment. The system gives it its name in one step that fails if the name is taken, and then it gets the next number.
 Where a disk can't do that, it gets a second name first. If it can't do that either, the file keeps its unfinished name with
-all that is in it, and `download::told` says so. Neither a part of a file nor an empty one ever has the final name.
+all that is in it, and `download::told` says so, and how to rename it. So don't `forget` it then, before the person takes the
+download away. Neither a part of a file nor an empty one ever has the final name.

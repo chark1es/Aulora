@@ -117,6 +117,14 @@ pub struct Message {
     pub system: Option<System>,
 }
 
+impl Message {
+    /// Which text this is, for [`Correct::seen`]. Each edit has a higher one, and zero is the text
+    /// that was sent.
+    pub fn revision(&self) -> i64 {
+        self.edited_at.unwrap_or(0)
+    }
+}
+
 /// Neighbouring messages, oldest first. Deleted ones are among them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -303,6 +311,20 @@ macro_rules! requests {
     )*};
 }
 
+/// [`Correct`] without a look at what the message says by then, for a program that alone writes its
+/// own messages, such as a bot. A person who changes what they read sends the other one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Edit {
+    pub message: Id,
+    pub body: String,
+}
+
+impl Command for Edit {
+    const NAME: &'static str = Correct::NAME;
+    type Output = ();
+}
+
 requests! { Command:
     /// To post a reply to the channel too, send the text a second time without
     /// `thread`.
@@ -320,10 +342,14 @@ requests! { Command:
         #[serde(default)]
         mentions: Mentions,
     }
-    /// Changes the text and nothing else. Nobody is notified again.
-    Edit("chat.edit") -> () {
+    /// Changes the text and nothing else. Nobody is notified again. It is a conflict if the message
+    /// has another text by then than the one that was changed. Show both, and ask.
+    Correct("chat.edit") -> () {
         message: Id,
         body: String,
+        /// The [`Message::revision`] that the person saw. Without it the text goes over any other.
+        #[serde(default)]
+        seen: Option<i64>,
     }
     /// Removes the text, the files and the reactions for good.
     Delete("chat.delete") -> () {

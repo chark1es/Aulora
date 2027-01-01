@@ -64,6 +64,9 @@ Google counts UTF-16 units over a whole tab, with one more for each table, row a
 paragraphs and characters. The server keeps the tree, so clients never see Google's places. If the sizes in a
 tab don't add up to what Google says, it can be read and not edited.
 
+A link to a place in the document itself begins with `#` and has Google's name of that place. Nobody can open it here, but
+whoever compares two readings sees that it leads to another heading.
+
 ## An edit of a Doc
 
 1. The server plans it on the revision that the person saw. It remembers those for half an hour.
@@ -120,7 +123,11 @@ as a view of an Excel file. `EditGoogle` takes the same `SheetEdit` steps. Texts
    does that by itself.**
 
 **What a column is called counts for a number far down in it too.** So the first ten rows are read and remembered with every
-window that doesn't begin at the top.
+window that doesn't begin at the top. They also go to the client with it, as more cells of the same sheet. A client that
+compares two readings by itself, before it tries a formula once more, sees in them that the column has another name.
+
+**A format says how much a number is, and not only of what.** `"€"#,##0,` shows 20,000 euros as 20, so after a save that is
+another format than `"€"0`. So is one with another limit, such as `[>999]`.
 
 **What isn't certain:** if somebody writes into the same cell between steps 1 and 2, which are about a second
 apart, their text is overwritten, and neither of them is told. Google keeps it in the version history. The same
@@ -149,7 +156,9 @@ rows, and text with several looks in one cell. What is there stays as it is.
 `ReadGoogle` gives the same `Content::Deck` as a view of a PowerPoint file, and `EditGoogle` takes the same
 `SlideEdit` steps: text and its looks, order of slides, new, copied and removed slides, places and paint of shapes.
 Google names slides and shapes by texts that stay. The wire's numbers are places in the revision that was read, and
-the server knows which name each one has. A shape inside a group says where it is on the slide.
+the server knows which name each one has. A shape inside a group says where it is on the slide. **So two readings on the
+wire don't say whether a slide is still the same one,** nor whether a colour of the theme is: a client never goes on by
+itself from a revision that isn't proven.
 
 **An edit is made only to the revision that it was planned for** (`requiredRevisionId`), so nothing of anybody else's
 is overwritten, not even within a second. If there is a newer one, the server finds the same slides, shapes and

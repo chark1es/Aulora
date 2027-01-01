@@ -5,17 +5,20 @@ use super::{
     backup, coolify, database, host, jobs, may_delete_objects,
     replaced::{comment_on, kept_mark, put_aside, set_aside},
     replaced_since,
-    restore::{Restore, end_own_run, exchange, quiet, renew_streams, returned, sealed_versions},
+    restore::{
+        Mode, Report, Restore, end_own_run, exchange, quiet, renew_streams, returned,
+        sealed_versions,
+    },
     why_it_matters,
 };
 use crate::support::{Fixture, KEY, call, server_with};
 use crate::{
-    Clock, Ctx, Env, HttpClient, Module, Outbound, Reply, Request, Result, Sending, Settings,
-    State, access,
+    Caller, Clock, Ctx, Env, HttpClient, Module, Outbound, Reply, Request, Result, Sending,
+    Settings, State, access,
     attachments::NoBackup,
     execute, installation,
     keys::{self, Away},
-    modules, run_next, start, start_serving,
+    modules, new_id, reseal, run_next, start, start_serving, token_hash,
     view::query,
 };
 use aulora_api::{
@@ -193,9 +196,57 @@ impl Installation {
         Restore::with(&self.env, settings).await.unwrap()
     }
 
+    /// With other keys than those of now.
+    async fn restore_with(&self, env: &Env) -> Restore<'_> {
+        let settings = Settings {
+            env: env.clone(),
+            ..self.settings("https://team.example")
+        };
+        Restore::with(&self.env, settings).await.unwrap()
+    }
+
     async fn connect(&self) -> PgPool {
         let server = database::Connection::from_env(&self.env, "DATABASE_URL").unwrap();
         server.pool().await.unwrap()
+    }
+
+    /// As the owner of its tables, in one of the databases.
+    async fn own(&self, database: &str) -> PgPool {
+        let owner = database::Connection::from_env(&self.env, "AULORA_MIGRATION_DATABASE_URL");
+        let owner = owner.unwrap().with_database(database);
+        owner.pool().await.unwrap()
+    }
+
+    /// Somebody owns the server and sends it a command, so that there is a receipt.
+    async fn use_it(&self, state: &State) {
+        let (owner, now) = (Id::new("owner").unwrap(), state.now());
+        let token = "token-synthetic";
+        sqlx::query("INSERT INTO users (id, created_at) VALUES ('owner', $1)")
+            .bind(now)
+            .execute(state.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO sessions (id, user_id, token_hash, created_at, expires_at, proven_at,
+                proven_by) VALUES ($1, 'owner', $2, $3, $3 + 86400000, $3, 'password')",
+        )
+        .bind(new_id(now).as_str())
+        .bind(token_hash(token))
+        .bind(now)
+        .execute(state.pool())
+        .await
+        .unwrap();
+        let mut ctx = Ctx::begin(state, None).await.unwrap();
+        access::account_created(&mut ctx, &owner, "owner@example.com", true, &[])
+            .await
+            .unwrap();
+        access::claim_owner(&mut ctx, &owner, "Team").await.unwrap();
+        ctx.commit().await.unwrap();
+        let mut db = state.pool().acquire().await.unwrap();
+        let caller = Caller::authenticate(&mut db, token, now).await.unwrap();
+        drop(db);
+        let command = call("op-synthetic", now, &RequestBackup {});
+        execute(state, &caller, &command).await.unwrap();
     }
 }
 
@@ -466,6 +517,12 @@ async fn the_way_back_from_a_restore_needs_the_key_of_then() {
     let origin = "https://team.example";
     // The first start notes a proof of the first key.
     let state = place.begin(origin).await.unwrap();
+    let mut tx = state.pool().begin().await.unwrap();
+    let events = vec![("synthetic", json!({})), ("synthetic", json!({}))];
+    crate::command::publish(&mut tx, "old", events, 1)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
     state.pool().close().await;
     let live = format!("db_{}", place.suffix);
     let kept = format!("{live}_before_20261228t030000z");
@@ -493,6 +550,23 @@ async fn the_way_back_from_a_restore_needs_the_key_of_then() {
         let restore = Restore::with(&place.env, settings).await.unwrap();
         restore.undo(force).await.unwrap()
     };
+    // Everything that a way back changes in the events.
+    let streams = async |database: &str| -> (i64, i64, i64, i64) {
+        let pool = place.own(database).await;
+        let found = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM stream_events),
+                (SELECT head FROM stream_heads WHERE stream = 'old'),
+                (SELECT streams_from FROM installation),
+                (SELECT last_value FROM file_revisions_id_seq)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        found
+    };
+    let before = streams(&kept).await;
+    assert_eq!((before.0, before.1), (2, 2));
     // Also not by force, because no server starts without the active key.
     for force in [false, true] {
         let report = undo(without.clone(), force).await;
@@ -502,19 +576,199 @@ async fn the_way_back_from_a_restore_needs_the_key_of_then() {
             "{report:?}"
         );
     }
-    assert!(
-        database::database_exists(&place.admin, &kept)
-            .await
-            .unwrap()
-    );
+    assert_eq!(streams(&kept).await, before, "nothing was changed");
     // With what `auloractl key remove` saved, it goes.
     let saved = json!({"1": {"AULORA_ENCRYPTION_KEY": KEY}}).to_string();
     let report = undo(without.with("AULORA_RETIRED_KEYS", &saved), false).await;
     assert!(report.exchanged, "{report:?}");
+    let after = streams(&live).await;
+    assert!(after.0 == 0 && after.1 > 2 && after.2 > before.2 && after.3 > before.3);
     let state = place.begin(origin).await.unwrap();
     assert_eq!(state.keys().active_version().as_deref(), Some("1"));
     state.pool().close().await;
     assert_eq!(place.restore().await.forget().await.unwrap().len(), 1);
+    place.remove().await;
+}
+
+/// Everything else has moved to the new key. Without the old one a device that sends its command
+/// once more gets no answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receipt_alone_still_needs_the_key_that_made_it() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let origin = "https://team.example";
+    let state = place.begin(origin).await.unwrap();
+    place.use_it(&state).await;
+    let another = aulora_operator::install::random_key().unwrap();
+    let without = place
+        .env
+        .with("AULORA_ENCRYPTION_KEY", &another)
+        .with("AULORA_ENCRYPTION_KEY_VERSION", "2");
+    let old = json!({"1": {"AULORA_ENCRYPTION_KEY": KEY}}).to_string();
+    let with = without.with("AULORA_RETIRED_KEYS", &old);
+    keys::rotate_to(&state, &with).await.unwrap();
+    let long = Duration::from_secs(40);
+    while reseal::step(&state, long).await.unwrap() {}
+    let left = reseal::uses(&state, "1").await.unwrap();
+    assert!(left.iter().all(|one| one.ends), "{left:?}");
+    assert!(left.iter().any(|one| one.place == "receipts.digest"));
+    state.pool().close().await;
+
+    let live = format!("db_{}", place.suffix);
+    let kept = format!("{live}_before_20261228t030000z");
+    // What a trial and a restore look at.
+    let sha = "ab".repeat(32);
+    let manifest: Manifest = serde_json::from_value(json!({
+        "format": 1, "name": "20261228T030000Z", "createdAt": 0, "serverVersion": "2.0.0",
+        "origin": origin, "migration": 1, "keys": [], "missing": [],
+        "dump": {"sha256": sha, "bytes": 100}, "objects": {},
+    }))
+    .unwrap();
+    let look = async |env: &Env| {
+        let mut report = Report::default();
+        let restore = place.restore_with(env).await;
+        restore
+            .inspect(&live, &manifest, &mut report)
+            .await
+            .unwrap();
+        report
+    };
+    let needs = |report: &Report| report.problems.iter().any(|p| p.contains("key version 1"));
+    let is_idle = |report: &Report| {
+        let mut notes = report.notes.iter();
+        notes.any(|note| note.contains("nothing in it needs key version 1"))
+    };
+    let report = look(&without).await;
+    assert!(
+        needs(&report) && !is_idle(&report) && !report.locked,
+        "{report:?}"
+    );
+    let report = look(&with).await;
+    assert!(report.passed(), "{report:?}");
+
+    // The same database is the way back from a restore.
+    let restore = place.restore().await;
+    let copy = restore.scratch().await.unwrap();
+    exchange(&place.admin, &live, &copy.name, &kept)
+        .await
+        .unwrap();
+    restore.discard(copy).await.unwrap();
+    let restore = place.restore_with(&without).await;
+    let report = restore.undo(false).await.unwrap();
+    assert!(
+        !report.exchanged && needs(&report) && !is_idle(&report),
+        "{report:?}"
+    );
+    let restore = place.restore_with(&with).await;
+    let report = restore.undo(false).await.unwrap();
+    assert!(report.exchanged, "{report:?}");
+
+    // A month later it has ended, and then nothing needs the key.
+    let pool = place.own(&live).await;
+    for sql in ["DELETE FROM receipts", "DELETE FROM email_proofs"] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    pool.close().await;
+    let report = look(&without).await;
+    assert!(report.passed() && is_idle(&report), "{report:?}");
+    assert_eq!(place.restore().await.forget().await.unwrap().len(), 1);
+    place.remove().await;
+}
+
+/// It looks at neither files nor owners and keeps everybody signed in, so it is for nothing but the
+/// end of an update that failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rewind_takes_only_the_backup_of_the_update_that_is_on_trial() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let state = place.begin("https://team.example").await.unwrap();
+    place.claim().await;
+    state.pool().close().await;
+    let root = std::env::temp_dir().join(format!("aulora-{:032x}", rand::random::<u128>()));
+    let env = place.env.with("BACKUP_DIR", root.to_str().unwrap());
+    let restore = Restore::with(&env, place.settings("https://team.example"));
+    let restore = restore.await.unwrap();
+    let (earlier, right) = ("20261227T030000Z", "20261228T030000Z");
+    let manifest = |name: &str, workspace: Option<&str>| -> Manifest {
+        let sha = "ab".repeat(32);
+        serde_json::from_value(json!({
+            "format": 1, "name": name, "createdAt": 0, "serverVersion": "2.0.0",
+            "origin": "https://other.example", "workspace": workspace, "migration": 1,
+            "keys": [], "missing": [], "dump": {"sha256": sha, "bytes": 100}, "objects": {},
+        }))
+        .unwrap()
+    };
+    let refuses = async |name: &str, workspace: Option<&str>, word: &str| {
+        let refused = restore.leads_back(&manifest(name, workspace)).await;
+        let refused = format!("{:#}", refused.unwrap_err());
+        assert!(
+            refused.contains(word) && refused.contains("--replace"),
+            "{refused}"
+        );
+    };
+    // Two updates, and a backup by hand after them.
+    for (at, name, trigger) in [
+        (1_i64, earlier, "update"),
+        (2, right, "update"),
+        (3, "20261229T030000Z", "manual"),
+    ] {
+        sqlx::query(
+            "INSERT INTO backup_runs (id, trigger, state, requested_at, name)
+             VALUES ($1, $2, 'succeeded', $3, $1)",
+        )
+        .bind(name)
+        .bind(trigger)
+        .bind(at)
+        .execute(&place.server)
+        .await
+        .unwrap();
+    }
+    // The last update was accepted, and people have written since.
+    refuses(right, Some("synthetic"), "no update is on trial").await;
+    installation::set_trial(&place.server, Some(1))
+        .await
+        .unwrap();
+    for other in [earlier, "20261229T030000Z", "20261230T030000Z"] {
+        refuses(other, Some("synthetic"), right).await;
+    }
+    for other in [Some("another"), None] {
+        refuses(right, other, "another server").await;
+    }
+    let good = manifest(right, Some("synthetic"));
+    restore.leads_back(&good).await.unwrap();
+
+    // The command itself asks that first, and no force helps.
+    for name in [earlier, right] {
+        let run = root.join("runs").join(name);
+        std::fs::create_dir_all(&run).unwrap();
+        let text = serde_json::to_vec(&manifest(name, Some("synthetic"))).unwrap();
+        std::fs::write(run.join("manifest.json"), text).unwrap();
+    }
+    let refused = restore.run(earlier, Mode::Rewind, true).await.unwrap_err();
+    assert!(refused.to_string().contains(right), "{refused:#}");
+    // The right one goes on, and here its dump is missing.
+    let report = restore.run(right, Mode::Rewind, true).await.unwrap();
+    assert!(
+        !report.exchanged && report.problems[0].contains("dump"),
+        "{report:?}"
+    );
+
+    // Without its key no server would start with the old data either.
+    let live = format!("db_{}", place.suffix);
+    let mut report = Report::default();
+    restore.can_start(&live, &mut report).await.unwrap();
+    assert!(report.passed() && !report.locked, "{report:?}");
+    let another = aulora_operator::install::random_key().unwrap();
+    let settings = Settings {
+        env: place.env.with("AULORA_ENCRYPTION_KEY", &another),
+        ..place.settings("https://team.example")
+    };
+    let wrong = Restore::with(&env, settings).await.unwrap();
+    wrong.can_start(&live, &mut report).await.unwrap();
+    assert!(report.locked, "{report:?}");
+    std::fs::remove_dir_all(root).unwrap();
     place.remove().await;
 }
 

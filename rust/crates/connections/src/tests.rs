@@ -968,6 +968,51 @@ fn a_comment_is_never_lost_and_never_called_sent_too_early() {
 }
 
 #[test]
+fn a_comment_that_was_removed_goes_when_another_one_arrives() {
+    let mut app = App::connected();
+    let page = |all: std::ops::RangeInclusive<u64>, more: bool| {
+        let items: Vec<_> = all.map(comment).collect();
+        json!({"items": items, "more": more})
+    };
+    app.call(|services, accounts, now| services.open_thread(accounts, &subject(), false, now));
+    app.answer("/github/comments", page(1..=50, true));
+    app.call(|services, accounts, now| services.more_talk(accounts, &subject(), now));
+    app.answer("/github/comments", page(51..=53, false));
+
+    let name = comment_draft(&subject());
+    app.call(|services, accounts, now| services.open_draft(accounts, &name, now));
+    app.call(|services, accounts, now| services.typed(accounts, &name, "Fine.".into(), now));
+    app.call(|services, accounts, now| services.comment(accounts, &subject(), now));
+    app.deliver(json!("m1"));
+    app.answer(
+        "github.sent",
+        json!({"state": "sent", "url": "https://x.example"}),
+    );
+    // Somebody has removed the second and the 52nd, so one has moved to the first page.
+    let numbers = |all: &[u64]| {
+        all.iter()
+            .map(|number| comment(*number))
+            .collect::<Vec<_>>()
+    };
+    let mut first: Vec<u64> = (1..=51).collect();
+    first.remove(1);
+    app.answer(
+        "/github/comments",
+        json!({"items": numbers(&first), "more": true}),
+    );
+    app.answer(
+        "/github/comments",
+        json!({"items": numbers(&[53, 54]), "more": false}),
+    );
+    let thread = app.services.github().thread(&subject()).unwrap();
+    let shown: Vec<u64> = thread.comments.items().iter().map(|one| one.id).collect();
+    let expected: Vec<u64> = first.into_iter().chain([53, 54]).collect();
+    assert_eq!(shown, expected);
+    // Nothing more is asked for.
+    assert!(!app.is_asked("/github/comments"));
+}
+
+#[test]
 fn whoever_wrote_a_comment_decides_when_nobody_knows_whether_it_arrived() {
     let mut app = App::connected();
     let name = comment_draft(&subject());
@@ -2017,6 +2062,76 @@ fn a_start_reminds_again_of_what_is_still_to_come() {
 }
 
 #[test]
+fn an_event_that_was_moved_to_soon_still_reminds() {
+    let reminders = |app: &App| -> Vec<String> {
+        let all = app.says.iter().filter_map(|say| match say {
+            Say::Remind(entry) => Some(entry.title.clone()),
+            _ => None,
+        });
+        all.collect()
+    };
+    let mut app = App::connected();
+    let call = START + HOUR;
+    app.answer("calendar.list", work());
+    let before = events(&[
+        event("Call", call + 2 * HOUR),
+        event("Lunch", call + 3 * HOUR),
+    ]);
+    app.answer("calendar.events", before);
+    // The app is closed, and somebody brings the call forward. It starts five minutes before that.
+    app.ticks += (55 * MINUTE).unsigned_abs();
+    app.epoch += 55 * MINUTE;
+    app.restart();
+    assert!(reminders(&app).is_empty(), "what was kept is old");
+    app.reconnect();
+    app.links(&[github("c1"), calendar("c2", "write")]);
+    app.answer("calendar.list", work());
+    let now = events(&[event("Call", call), event("Lunch", call + 3 * HOUR)]);
+    app.answer("calendar.events", now.clone());
+    assert_eq!(reminders(&app), ["Call"]);
+    // Once, however often the list comes.
+    app.event("user:mira", "calendar", json!({}));
+    app.answer("calendar.events", now);
+    app.pass(MINUTE);
+    app.call(Services::tick);
+    assert_eq!(reminders(&app), ["Call"]);
+
+    // The same while it runs. One that has begun by then comes too late.
+    let soon = app.now().unix + 3 * MINUTE;
+    app.event("user:mira", "calendar", json!({}));
+    let moved = [
+        event("Call", call),
+        event("Lunch", soon),
+        event("Gone", START),
+    ];
+    app.answer("calendar.events", events(&moved));
+    assert_eq!(reminders(&app), ["Call", "Lunch"]);
+}
+
+#[test]
+fn another_setting_reminds_of_nothing_at_once_whenever_the_events_come() {
+    let count = |app: &App| {
+        let reminders = app.says.iter().filter(|say| matches!(say, Say::Remind(_)));
+        reminders.count()
+    };
+    let soon = events(&[event("Call", START + 30 * MINUTE)]);
+    let mut app = App::connected();
+    app.call(|services, accounts, now| services.set_reminder(accounts, Some(60), now));
+    app.answer("calendar.list", work());
+    app.answer("calendar.events", soon.clone());
+    assert_eq!(count(&app), 0);
+
+    let mut app = App::connected();
+    app.answer("calendar.list", work());
+    app.answer("calendar.events", soon.clone());
+    app.call(|services, accounts, now| services.set_reminder(accounts, None, now));
+    app.call(|services, accounts, now| services.set_reminder(accounts, Some(60), now));
+    app.event("user:mira", "calendar", json!({}));
+    app.answer("calendar.events", soon);
+    assert_eq!(count(&app), 0);
+}
+
+#[test]
 fn a_reminder_chosen_before_the_disk_answers_counts() {
     let mut app = App::connected();
     app.call(|services, accounts, now| services.set_reminder(accounts, Some(5), now));
@@ -2702,6 +2817,69 @@ fn a_link_is_shown_once_and_the_server_sees_only_its_code() {
     let guests = app.services.guests();
     assert_eq!(guests.problem(), Some("Guests are turned off."));
     assert!(guests.made(&hosted).is_none() && !guests.is_making());
+}
+
+/// A link for the roofers, as the server lists it.
+fn guest_link(name: &str, change: &Value) -> Value {
+    let mut link = json!({
+        "id": name, "createdBy": "mira", "createdAt": START, "expiresAt": START + HOUR,
+        "maxUses": 5, "uses": 0, "revoked": false, "paused": false, "label": "Roofers",
+    });
+    let change = change.as_object().unwrap().clone();
+    link.as_object_mut().unwrap().extend(change);
+    link
+}
+
+#[test]
+fn a_link_that_is_over_can_not_be_copied_any_more() {
+    let hosted = Hosted::Meeting(id("roadmap"));
+    let is_there = |app: &App| app.services.guests().made(&hosted).is_some();
+    let made = || {
+        let mut app = App::online();
+        app.snapshot("meetings", meetings(&[self::hosted()]));
+        app.call(|services, accounts, now| services.open_guests(accounts, &hosted, now));
+        app.answer("guests.links", json!([]));
+        let new = NewLink {
+            hosted: hosted.clone(),
+            label: "Roofers".into(),
+            life_ms: HOUR,
+            max_uses: 5,
+        };
+        app.call(|services, accounts, now| services.make_link(accounts, new, now));
+        app.done("guests.create_link", guest_link("new", &json!({})));
+        let both = [guest_link("new", &json!({})), guest_link("old", &json!({}))];
+        app.answer("guests.links", json!(both));
+        assert!(is_there(&app));
+        app
+    };
+    let revoke = |app: &mut App, link: &str| {
+        let link = id(link);
+        app.call(|services, accounts, now| services.revoke_link(accounts, link, now));
+    };
+    // Before the list says it, and only once the server has done it.
+    let mut app = made();
+    revoke(&mut app, "old");
+    app.done("guests.revoke_link", json!(null));
+    assert!(is_there(&app), "that was another one");
+    revoke(&mut app, "new");
+    assert!(is_there(&app));
+    app.done("guests.revoke_link", json!(null));
+    assert!(!is_there(&app));
+
+    // Somebody else revoked it, or it has let in as many as it may.
+    for change in [json!({"revoked": true}), json!({"uses": 5})] {
+        let mut app = made();
+        app.call(|services, accounts, now| services.open_guests(accounts, &hosted, now));
+        app.answer("guests.links", json!([guest_link("new", &change)]));
+        assert!(!is_there(&app), "{change}");
+    }
+
+    // Its time is over, and nobody says so.
+    let mut app = made();
+    app.pass(HOUR - MINUTE);
+    assert!(is_there(&app));
+    app.pass(2 * MINUTE);
+    assert!(!is_there(&app));
 }
 
 #[test]

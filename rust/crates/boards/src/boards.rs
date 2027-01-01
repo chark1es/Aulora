@@ -277,6 +277,7 @@ impl Boards {
                 .keys()
                 .any(|place| self.left.contains_key(place))
             || !self.edits.is_empty()
+            || self.cards.values().any(Sheet::waits_for_store)
             || self.has_loose_mail()
             || self.boards.values().any(Open::is_busy)
             || self.uploads.iter().any(|own| !own.has_failed())
@@ -1206,8 +1207,19 @@ impl Boards {
         };
         sheet.replace(found);
         sheet.fresh = fresh;
+        self.forget_older(card);
         self.ask_files(card);
         self.out.say(Say::Card(card.clone()));
+    }
+
+    /// An answer about older comments goes on where the ones here ended when it was asked for. With
+    /// others here, there would be a gap between them that nobody sees.
+    fn forget_older(&mut self, card: &Id) {
+        self.asks
+            .retain(|_, asked| !matches!(asked, Asked::Older(own) if own == card));
+        if let Some(sheet) = self.cards.get_mut(card) {
+            sheet.loading = false;
+        }
     }
 
     /// Texts that someone writes stand beside what the card has now.
@@ -1268,10 +1280,17 @@ impl Boards {
         if let Some(board) = board.clone().filter(is_open) {
             // The store has the last words too then, and the board shows them. If that goes as
             // well, they are handed back with it.
-            let fields = self.has_fields(card);
-            let sheet = self.cards.get_mut(card).filter(|_| fields);
-            if let Some(text) = sheet.and_then(|sheet| sheet.forms.keep(now.ticks, true)) {
-                self.keep_words(board, Words::Card(card.clone()), text);
+            let of = Words::Card(card.clone());
+            let waits = self.cards.get(card).filter(|own| own.waits_for_store());
+            if let Some(text) = waits.map(|sheet| sheet.forms.text()) {
+                // It hasn't said yet what it has of this card, and that stays too.
+                let left = self.left_of(&board, &of).to_owned();
+                self.keep_words(board, of, Forms::<crate::Spot>::joined(text, left));
+            } else if self.has_fields(card)
+                && let Some(sheet) = self.cards.get_mut(card)
+                && let Some(text) = sheet.forms.keep(now.ticks, true)
+            {
+                self.keep_words(board, of, text);
             }
             let _ = self.empty_card(card, words::CARD_GONE);
             self.stop_uploads(|upload| upload.card == *card);
@@ -1312,6 +1331,7 @@ impl Boards {
         sheet.redraw();
         sheet.files.clear();
         sheet.due = None;
+        self.forget_older(card);
         self.out.say(Say::Card(card.clone()));
         rescued
     }
@@ -1646,7 +1666,10 @@ impl Boards {
     /// Lets go of what nobody looks at any more, once all of it has its answer.
     fn sweep(&mut self, now: Now) {
         let idle = |sheet: &&Sheet| {
-            sheet.holds == 0 && !self.edits.contains_key(&sheet.id) && !sheet.forms.is_saving()
+            sheet.holds == 0
+                && !self.edits.contains_key(&sheet.id)
+                && !sheet.forms.is_saving()
+                && !sheet.waits_for_store()
         };
         let cards: Vec<Id> = self
             .cards
@@ -1664,6 +1687,7 @@ impl Boards {
         }
         self.write_down(now, true);
         for card in cards {
+            self.forget_older(&card);
             if let Some(sheet) = self.cards.remove(&card) {
                 self.out.wants.push(Want::Leave(card_stream(&card)));
                 if let Some(board) = &sheet.board {

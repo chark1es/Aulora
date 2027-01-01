@@ -305,7 +305,7 @@ fn pdf(
     if let Some(head) = head {
         let current = aulora_pdf::Document::open(head, limits).map_err(moved)?;
         // What somebody takes off is known by its name and its text. What is new belongs to
-        // what is under it.
+        // what is under it, and that can be what somebody has filled in.
         let pages: BTreeSet<usize> = marks.iter().map(aulora_pdf::Mark::page).collect();
         let pages: Vec<usize> = pages.into_iter().collect();
         if !current.shows_same(&document, &pages).map_err(moved)? {

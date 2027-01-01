@@ -8,7 +8,7 @@ use aulora_api::{
     meetings::Meeting,
 };
 use aulora_client_connections::{
-    calendar::{Entry, REMIND, Span, ahead, entries, remind, remindable},
+    calendar::{Entry, REMIND, Span, ahead, entries, overdue, remind, remindable},
     day::{DAY, HOUR, Offset, start_of},
 };
 use serde::{Deserialize, Serialize};
@@ -51,6 +51,10 @@ pub struct Agenda {
     chosen: bool,
     /// Until when the reminders were looked at, once the events were here.
     checked: i64,
+    /// The marks of the events that were looked at then. Another one can be due already when this
+    /// device hears of it. Nothing after another setting, as long as no event is here: whatever
+    /// comes first counts as known then.
+    looked: Option<BTreeSet<String>>,
     /// What someone was reminded of, as long as a notice of it can be there.
     reminded: Vec<Entry>,
 }
@@ -76,6 +80,7 @@ impl Agenda {
             minutes: Some(REMIND),
             chosen: false,
             checked: i64::MIN,
+            looked: Some(BTreeSet::new()),
             reminded: vec![],
         }
     }
@@ -169,6 +174,7 @@ impl Agenda {
         self.chosen = true;
         // Nothing comes at once because of another setting.
         self.checked = ctx.server;
+        self.looked = self.near.get().map(|_| self.marks());
         let text = minutes.map_or("never".into(), |minutes| minutes.to_string());
         ctx.step.jobs.push(Job::write(REMINDER, text));
         ctx.changed(Part::Calendar);
@@ -281,17 +287,33 @@ impl Agenda {
         self.remind(ctx);
     }
 
+    /// The marks of all events that someone can be reminded of.
+    fn marks(&self) -> BTreeSet<String> {
+        let entries = self.near_entries();
+        remindable(&entries).map(|entry| entry.key.mark()).collect()
+    }
+
     /// Reminds of what is due since the last time. The first time that is everything that
-    /// hasn't begun yet, because the notices from before a start are gone.
+    /// hasn't begun yet, because the notices from before a start are gone. An event that wasn't
+    /// here or was at another time until now can be due since before that.
     fn remind(&mut self, ctx: &mut Ctx<'_>) {
         if !self.chosen || self.near.get().is_none() {
             return;
         }
         let (since, now) = (self.checked, ctx.server);
         self.checked = now.max(since);
+        let marks = self.marks();
+        let known = self.looked.replace(marks);
         let Some(minutes) = self.minutes else { return };
         let all = self.near_entries();
-        for entry in remind(&all, minutes, since, now).0 {
+        let is_known = |entry: &Entry| {
+            let known = known.as_ref();
+            known.is_none_or(|known| known.contains(&entry.key.mark()))
+                || self.reminded.iter().any(|one| one.key == entry.key)
+        };
+        let mut due = remind(&all, minutes, since, now).0;
+        due.extend(overdue(&all, minutes, since, now, is_known));
+        for entry in due {
             self.reminded.push(entry.clone());
             ctx.step.says.push(Say::Remind(Box::new(entry.clone())));
         }
@@ -320,9 +342,7 @@ impl Agenda {
     pub fn remindable(&self) -> Option<(i64, BTreeSet<String>)> {
         let list = self.near.get().filter(|list| !list.more && !list.limited)?;
         let since = list.since.map_or(self.around.0, |at| at.max(self.around.0));
-        let entries = self.near_entries();
-        let marks = remindable(&entries).map(|entry| entry.key.mark());
-        Some((since, marks.collect()))
+        Some((since, self.marks()))
     }
 
     /// Only times matter for these, so any zone does.

@@ -241,6 +241,8 @@ struct Rig {
     says: Vec<Say>,
     /// The store can't do anything now.
     broken: bool,
+    /// It is busy with something else, and these wait for it.
+    held: Option<VecDeque<Job>>,
     wake: Option<u64>,
     ids: u32,
     /// The outbox of the account, which outlives the app.
@@ -260,6 +262,7 @@ impl Rig {
             wants: vec![],
             says: vec![],
             broken: false,
+            held: None,
             wake: None,
             ids: 0,
             outbox: vec![],
@@ -318,7 +321,20 @@ impl Rig {
 
     /// The store does one job after the other, in the order in which they were handed out.
     fn take(&mut self, out: Out) {
-        let mut jobs = self.sort(out);
+        let jobs = self.sort(out);
+        match &mut self.held {
+            Some(held) => held.extend(jobs),
+            None => self.work(jobs),
+        }
+    }
+
+    /// The store has time again.
+    fn frees(&mut self) {
+        let jobs = self.held.take().unwrap();
+        self.work(jobs);
+    }
+
+    fn work(&mut self, mut jobs: VecDeque<Job>) {
         while let Some(job) = jobs.pop_front() {
             let back = if self.broken {
                 job.without_store()
@@ -1479,6 +1495,59 @@ fn only_ones_own_comments_can_be_changed_and_older_ones_can_be_loaded() {
     assert!(!rig.sheet().has_older());
 }
 
+/// The old answer goes on where the comments ended then. By now others are here, and nobody would
+/// see that some between them are missing.
+#[test]
+fn an_answer_about_older_comments_is_only_for_those_that_it_goes_on_from() {
+    let at = |name: &str| Cursor {
+        at: 5,
+        id: id(name).to_string(),
+    };
+    let page = |names: &[&str], next: Option<&str>| CommentPage {
+        comments: names.iter().map(|k| comment(k, "noor", k)).collect(),
+        next: next.map(at),
+    };
+    let whole = |comments: CommentPage| CardSnapshot {
+        comments,
+        ..whole(card())
+    };
+    let names = |rig: &Rig| -> Vec<String> {
+        let all = rig.sheet().comments().iter();
+        all.map(|own| own.id.to_string()).collect()
+    };
+    for closes in [true, false] {
+        let mut rig = Rig::ready();
+        rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+        rig.arrives("card:c1", 1, whole(page(&["k3", "k2"], Some("k2"))));
+        rig.quiet();
+        rig.call(|boards, now| boards.load_older(&id("c1"), now));
+        let (old, _) = rig.asked();
+        assert!(rig.sheet().is_loading_older());
+        // Somebody writes another one, and the card comes anew.
+        if closes {
+            rig.call(|boards, now| boards.close_card(&id("c1"), now));
+            rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+        }
+        rig.arrives("card:c1", 2, whole(page(&["k4", "k3"], Some("k3"))));
+        assert!(!rig.sheet().is_loading_older());
+        rig.quiet();
+        rig.answers(old, page(&["k1"], None));
+        assert_eq!(names(&rig), ["k4", "k3"]);
+        assert!(rig.sheet().has_older(), "k2 isn't here");
+
+        rig.call(|boards, now| boards.load_older(&id("c1"), now));
+        let (ask, question) = rig.asked();
+        let wanted = aulora_api::board::Comments {
+            card: id("c1"),
+            before: Some(at("k3")),
+        };
+        assert_eq!(question, Question::from(wanted));
+        rig.answers(ask, page(&["k2", "k1"], None));
+        assert_eq!(names(&rig), ["k4", "k3", "k2", "k1"]);
+        assert!(!rig.sheet().has_older() && !rig.sheet().is_loading_older());
+    }
+}
+
 /// The same person changes one comment on two devices.
 #[test]
 fn a_comment_that_was_changed_elsewhere_is_never_written_over_unseen() {
@@ -1711,6 +1780,63 @@ fn words_on_a_card_that_is_closed_come_back_too() {
     rig.restart();
     rig.closes("workspace");
     assert!(rig.rescued().is_empty());
+}
+
+/// The server was faster than the store, so somebody can write on the card before anybody knows
+/// what is left there from before.
+#[test]
+fn a_card_that_closes_before_the_store_has_answered_keeps_its_words() {
+    for (left, comes_back) in [(false, false), (true, false), (true, true)] {
+        let mut rig = Rig::ready();
+        if left {
+            rig.open_card();
+            rig.write(Spot::Notes, "Bring tar");
+            rig.call(|boards, now| boards.close_card(&id("c1"), now));
+            assert!(rig.boards.card(&id("c1")).is_none());
+        }
+        rig.held = Some(VecDeque::new());
+        rig.open_card();
+        rig.write(Spot::Comment, "Who has a ladder?");
+        rig.call(|boards, now| boards.close_card(&id("c1"), now));
+        rig.waits(5000);
+        assert!(rig.boards.is_busy(), "nothing else has these words");
+        if comes_back {
+            rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+            assert_eq!(rig.sheet().text(&Spot::Comment), "Who has a ladder?");
+        }
+        rig.frees();
+        assert_eq!(rig.boards.card(&id("c1")).is_some(), comes_back);
+        rig.waits(5000);
+        assert!(!rig.boards.is_busy());
+
+        rig.restart();
+        rig.open();
+        rig.call(|boards, now| boards.open_card(&id("c1"), Some(&id("b")), now));
+        assert_eq!(rig.sheet().text(&Spot::Comment), "Who has a ladder?");
+        let notes = if left { "Bring tar" } else { "Bring nails" };
+        assert_eq!(rig.sheet().text(&Spot::Notes), notes);
+    }
+}
+
+/// The same, and somebody deletes the card meanwhile.
+#[test]
+fn words_on_a_card_that_goes_before_the_store_has_answered_stay_on_its_board() {
+    let mut rig = Rig::ready();
+    rig.held = Some(VecDeque::new());
+    rig.open_card();
+    rig.write(Spot::Comment, "Who has a ladder?");
+    let gone = CardChange {
+        id: id("c1"),
+        card: None,
+    };
+    rig.event("board:b", 2, "card", gone);
+    rig.closes("card:c1");
+    let there = stray("Comment on a card", "Who has a ladder?");
+    assert_eq!(rig.strays(), there);
+    rig.frees();
+    assert_eq!(rig.strays(), there);
+    rig.comes_back();
+    assert_eq!(rig.strays(), there);
 }
 
 #[test]

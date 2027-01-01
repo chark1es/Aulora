@@ -3,7 +3,7 @@
 
 use aulora_api::{
     Id,
-    board::{Card, Comment, Link, LinkKind, Priority},
+    board::{Card, Comment, Link, LinkKind, MAX_FILES, Priority},
 };
 use aulora_boards::{NewComment, Sheet, Spot, StrayKey, github_name};
 use aulora_client_board::Rights;
@@ -328,6 +328,7 @@ impl Seen<'_> {
         if card.files.is_empty() && coming.is_empty() && own.is_empty() && !may {
             return;
         }
+        let has_room = self.boards.file_places(id) > own.len();
         list.heading("Files");
         for file in &card.files {
             let key = format!("file {file}");
@@ -395,7 +396,11 @@ impl Seen<'_> {
             };
             list.tap(&key, name, detail, Act::Stop(file.file), "Stop");
         }
-        if may {
+        if may && !has_room {
+            // Nobody should take a photo that the card then refuses.
+            let words = format!("A card can have up to {MAX_FILES} files.");
+            list.row("full", "This card is full", words);
+        } else if may {
             for (key, words, source) in [
                 ("new photo", "Add a photo", Source::Photos),
                 ("new file", "Add a file", Source::Files),

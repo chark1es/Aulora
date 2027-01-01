@@ -1,6 +1,7 @@
 //! What can be done with one message, in one dialog. It works the same with a
 //! mouse, a keyboard and a finger. The menu of a right click offers the same.
 use crate::{
+    correct::{Base, Sent, Text},
     dialogs::{Late, late},
     line::Line,
     reactors::ReactorList,
@@ -9,11 +10,11 @@ use crate::{
 };
 use aulora_api::{
     Id,
-    chat::{Delete, Edit, Message, Pin, React},
+    chat::{Correct, Delete, Message, MessagesById, Pin, React},
 };
 use aulora_client_chat::{Rights, text};
 use aulora_web_identity::{act, run};
-use aulora_web_shell::{Draft, Rewrite, Route};
+use aulora_web_shell::{Draft, Route, Shell, Storage};
 use aulora_web_ui::{
     Confirm, Dialog, For, Icon, IconButton, Menu, MenuItem, Show, TextArea, icons, once_drawn,
 };
@@ -326,6 +327,21 @@ pub(crate) fn MessageDialogs(actions: Actions) -> impl IntoView {
     }
 }
 
+thread_local! {
+    /// The last text that was sent for each message.
+    static SENT: ArcRwSignal<Vec<Sent>> = ArcRwSignal::new(vec![]);
+}
+
+/// What the server says that a message says.
+async fn look(shell: Shell, message: &Id) -> Option<Text> {
+    let messages = vec![message.clone()];
+    let found = shell.http().ask(&MessagesById { messages }).await.ok()?;
+    found
+        .iter()
+        .find(|one| one.id == *message)
+        .and_then(Text::of)
+}
+
 /// Another text for a message. It is kept like a draft until it is saved or discarded.
 #[component]
 fn Correction(actions: Actions) -> impl IntoView {
@@ -341,14 +357,112 @@ fn Correction(actions: Actions) -> impl IntoView {
     };
     let has_files = !own.attachments.is_empty();
     let draft = Draft::new(shell, chat_stream(&room.id()), edit_slot(&own.id));
-    let id = StoredValue::new(own.id);
-    let rewrite = Rewrite::new(draft, own.body.unwrap_or_default());
+    let id = StoredValue::new(own.id.clone());
+    let all = SENT.with(ArcRwSignal::clone);
+    let on_way = all.clone();
+    // Also from an editor of this message that was closed meanwhile.
+    let sent = Memo::new(move |_| {
+        on_way.with(|all| {
+            let found = all
+                .iter()
+                .find(|one| id.with_value(|id| one.message == *id));
+            found.cloned()
+        })
+    });
+    let is_saving = move || sent.with(|sent| sent.as_ref().is_some_and(|sent| !sent.is_saved));
+    // What the server said when somebody asked, for a list that hasn't heard of it.
+    let asked = RwSignal::new(None::<Text>);
+    let now = Memo::new(move |_| {
+        let here = id.with_value(|id| room.text(id));
+        here.into_iter()
+            .chain(asked.get())
+            .max_by_key(|text| text.revision)
+    });
+    let first = now.get_untracked().or_else(|| Text::of(&own));
+    let base = RwSignal::new(Base::new(first.unwrap_or_default()));
+    Effect::new(move |_| {
+        let (now, sent) = (now.get(), sent.get());
+        let mut next = base.get_untracked();
+        if next.hears(now.as_ref(), sent.as_ref()) {
+            base.set(next);
+        }
+    });
+
+    let left = draft.text.get_untracked();
+    let begun = sent.with_untracked(|sent| {
+        base.with_untracked(|base| {
+            let is_left = !left.is_empty() && base.is_changed(sent.as_ref(), &left);
+            let way = sent.as_ref().filter(|sent| !sent.is_saved);
+            match way {
+                _ if is_left => (left.clone(), true),
+                Some(way) => (way.body.clone(), false),
+                None => (base.words(sent.as_ref()).to_owned(), false),
+            }
+        })
+    });
+    let (text, is_restored) = (RwSignal::new(begun.0), RwSignal::new(begun.1));
+    let is_changed = Memo::new(move |_| {
+        let (sent, text) = (sent.get(), text.get());
+        base.with(|base| base.is_changed(sent.as_ref(), &text))
+    });
+    let last = StoredValue::new(left);
+    Effect::new(move |_| {
+        let kept = if is_changed.get() {
+            text.get()
+        } else {
+            String::new()
+        };
+        let there = draft.text.get();
+        if there != last.get_value() && there != kept {
+            last.set_value(there.clone());
+            // Nothing stands there any more once the server has it.
+            if !there.is_empty() {
+                // This browser says only now what it has, and what was typed since is below that.
+                is_restored.set(true);
+                text.set(there);
+            }
+            return;
+        }
+        last.set_value(kept.clone());
+        if there != kept {
+            draft.text.set(kept);
+        }
+    });
+    // Without a store it is gone with the page.
+    let storage = shell.storage();
+    shell.protect(Signal::derive(move || {
+        is_changed.get() && storage.get() == Storage::MemoryOnly
+    }));
+
+    // The same person can have changed it on another device, or a moderator.
+    let theirs = Memo::new(move |_| {
+        let (now, sent, text) = (now.get(), sent.get(), text.get());
+        base.with(|base| base.theirs(now.as_ref(), sent.as_ref(), &text))
+    });
+    // Nobody knows any more what it said when they began, so they see what it says now.
+    let earlier = move || {
+        let words = sent.with(|sent| base.with(|base| base.words(sent.as_ref()).to_owned()));
+        (is_restored.get() && is_changed.get()).then(|| {
+            view! {
+                <p class="hint">
+                    "You began this change earlier. It isn't saved yet. The message says now:"
+                </p>
+                <p class="text">{words}</p>
+            }
+        })
+    };
     let problem = RwSignal::new(None::<String>);
-    let save = move |event: SubmitEvent| {
-        event.prevent_default();
-        let body = rewrite
-            .text
-            .with_untracked(|text| text::trimmed(text).to_owned());
+    let send = move || {
+        // One after the other. What is typed meanwhile stays in the field.
+        if untrack(is_saving) {
+            return;
+        }
+        if !is_changed.get_untracked() {
+            editing.set(false);
+            return;
+        }
+        let words = text.get_untracked();
+        let body = text::trimmed(&words).to_owned();
         match text::check(&body) {
             // Files need no words.
             Err(text::Unsendable::Empty) if has_files => problem.set(None),
@@ -362,32 +476,131 @@ fn Correction(actions: Actions) -> impl IntoView {
             }
             Ok(()) => problem.set(None),
         }
-        let (message, sending) = (id.get_value(), rewrite.sends());
+        let message = id.get_value();
+        let now = now.get_untracked();
+        let over = base.with_untracked(|base| base.over(now.as_ref()));
+        // The server has the last one, and its revision isn't here yet.
+        let unheard = sent.get_untracked().filter(|sent| over <= sent.over);
+        let all = all.clone();
+        all.update(|all| {
+            all.retain(|one| one.message != message);
+            all.push(Sent {
+                message: message.clone(),
+                over,
+                body: body.clone(),
+                is_saved: false,
+            });
+        });
+        if draft.text.with_untracked(|kept| *kept != words) {
+            draft.text.set(words.clone());
+        }
+        let forgets = draft.forgets();
         spawn_local(async move {
-            if act(shell, &Edit { message, body }).await.is_some() && sending.done() {
-                editing.try_set(false);
+            let mut over = over;
+            if let Some(unheard) = unheard
+                && let Some(now) = look(shell, &message).await
+            {
+                if now.body == unheard.body {
+                    over = now.revision;
+                }
+                // If it is from somebody else, the server refuses this.
+                asked.try_set(Some(now));
+            }
+            let command = Correct {
+                message: message.clone(),
+                body,
+                seen: Some(over),
+            };
+            let is_saved = act(shell, &command).await.is_some();
+            // First, so that whoever has the same words in a field knows that they are saved.
+            all.update(|all| {
+                all.retain(|one| is_saved || one.message != message);
+                for one in all.iter_mut().filter(|one| one.message == message) {
+                    (one.over, one.is_saved) = (over, true);
+                }
+            });
+            let in_field = text.try_get_untracked();
+            match in_field {
+                // Somebody else can have been first.
+                Some(_) if !is_saved => {
+                    let now = look(shell, &message).await;
+                    if now.is_some() {
+                        asked.try_set(now);
+                    }
+                }
+                Some(in_field) if in_field == words => {
+                    draft.clear();
+                    editing.try_set(false);
+                }
+                // What was typed since is a change of what was just saved.
+                Some(_) => {}
+                None if is_saved => forgets(),
+                None => {}
             }
         });
     };
+    let send = StoredValue::new_local(send);
+    let save = move |event: SubmitEvent| {
+        event.prevent_default();
+        if theirs.with_untracked(Option::is_none) {
+            send.with_value(|send| send());
+        }
+    };
+    let replace = move |_| {
+        if let Some(now) = now.get_untracked() {
+            base.update(|base| base.accepts(now));
+            send.with_value(|send| send());
+        }
+    };
+    let leave = move |_| {
+        draft.clear();
+        editing.set(false);
+    };
+    let discard = move |_| {
+        let words = sent.with_untracked(|sent| {
+            base.with_untracked(|base| base.words(sent.as_ref()).to_owned())
+        });
+        text.set(words);
+    };
     view! {
         <form on:submit=save>
-            <Show when=move || rewrite.is_restored.get()>
-                <p class="hint">"You began this change earlier. It isn't saved yet."</p>
-            </Show>
-            <TextArea label="Text" value=rewrite.text />
+            {earlier} <TextArea label="Text" value=text />
             <p class="problem" role="alert">
                 {move || problem.get()}
             </p>
-            <div class="actions">
-                <button class="button primary" type="submit">
-                    "Save"
-                </button>
-                <Show when=move || rewrite.is_changed.get()>
-                    <button class="button" type="button" on:click=move |_| rewrite.discard()>
-                        "Discard my changes"
-                    </button>
-                </Show>
-            </div>
+            <p class="hint" role="status">
+                {move || if is_saving() { "Saving…" } else { "" }}
+            </p>
+            <Show
+                when=move || theirs.with(Option::is_some)
+                fallback=move || {
+                    view! {
+                        <div class="actions">
+                            <button class="button primary" type="submit">
+                                "Save"
+                            </button>
+                            <Show when=move || is_changed.get()>
+                                <button class="button" type="button" on:click=discard>
+                                    "Discard my changes"
+                                </button>
+                            </Show>
+                        </div>
+                    }
+                }
+            >
+                <div class="theirs" role="status">
+                    <p>"This message was changed somewhere else meanwhile. It says now:"</p>
+                    <p class="text">{move || theirs.get()}</p>
+                    <div class="actions">
+                        <button class="button" type="button" on:click=replace>
+                            "Replace it with mine"
+                        </button>
+                        <button class="button" type="button" on:click=leave>
+                            "Leave it"
+                        </button>
+                    </div>
+                </div>
+            </Show>
         </form>
     }
     .into_any()

@@ -1,6 +1,7 @@
 //! What the server knows about the signed-in account itself.
 use aulora_api::identity::{GetMe, Me};
 use aulora_web_shell::{Shared, Shell};
+use aulora_web_ui::Latest;
 use leptos::{prelude::*, task::spawn_local};
 use std::cell::Cell;
 
@@ -8,6 +9,7 @@ use std::cell::Cell;
 pub struct Account {
     shell: Shell,
     me: Shared<Option<Me>>,
+    asked: Latest,
 }
 
 thread_local! {
@@ -18,6 +20,7 @@ pub(crate) fn begin(shell: Shell) {
     let account = Account {
         shell,
         me: Shared::new(None),
+        asked: Latest::default(),
     };
     ACCOUNT.set(Some(account));
     let user = shell.account();
@@ -43,13 +46,18 @@ impl Account {
     /// Asks again, after a change.
     pub fn refresh(&self) {
         let account = *self;
+        let asked = account.asked.begin();
         spawn_local(async move {
             let Ok(found) = account.shell.http().ask(&GetMe {}).await else {
                 return;
             };
             // Someone else can have signed in meanwhile.
             let same = |user: &Option<aulora_api::Id>| user.as_ref() == Some(&found.user);
-            if account.shell.user().with_untracked(same) {
+            // What was asked before the last change can still say what was there before that. It is
+            // only better than nothing.
+            let is_news =
+                account.asked.is_last(asked) || account.me.with_untracked(Option::is_none);
+            if is_news && account.shell.user().with_untracked(same) {
                 account.me.set(Some(found));
             }
         });

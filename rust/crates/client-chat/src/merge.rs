@@ -231,6 +231,45 @@ fn beside(base: &str, mine: &str, theirs: &str) -> String {
     )
 }
 
+/// Everywhere in `base` that the change to `new` can have been. Of two equal letters nobody can say
+/// which one is the new one, and then it is the place of both.
+fn changed(base: &str, new: &str) -> Range<usize> {
+    let same = |(a, b): &(char, char)| a == b;
+    let length = |pairs: &mut dyn Iterator<Item = (char, char)>| -> usize {
+        pairs.take_while(same).map(|(c, _)| c.len_utf8()).sum()
+    };
+    let first = length(&mut base.chars().zip(new.chars()));
+    let last = length(&mut base.chars().rev().zip(new.chars().rev()));
+    let end = base.len() - last;
+    let start = first.min(end).min(new.len() - last);
+    // What is gone can have begun anywhere from there to `first`.
+    let gone = (first + base.len()).saturating_sub(new.len());
+    start..end.max(first).max(gone)
+}
+
+/// The same as [`carry`] for what is sent without anybody looking at it. Nothing if the two changes
+/// are about the same place, or right beside each other: then somebody has to choose. Whether both
+/// orders give the same text says nothing about that. Of `Room 一`, one can have made `Room 二` and
+/// the other `Room 二二`, and nobody meant `Room 二二二`.
+pub fn carry_apart(base: &str, mine: &str, theirs: &str) -> Option<String> {
+    if mine == base || mine == theirs {
+        return Some(theirs.to_owned());
+    }
+    if theirs == base {
+        return Some(mine.to_owned());
+    }
+    let (text, is_back) = merged(base, mine, theirs, |[base, mine, theirs]| {
+        if base.is_empty() {
+            return None;
+        }
+        let (base, mine, theirs) = (base.join("\n"), mine.join("\n"), theirs.join("\n"));
+        let (own, other) = (changed(&base, &mine), changed(&base, &theirs));
+        let is_apart = own.end < other.start || other.end < own.start;
+        is_apart.then(|| vec![beside(&base, &mine, &theirs)])
+    })?;
+    (!is_back).then_some(text)
+}
+
 /// `now` and `left` were both made of `base`, and neither knew of the other. This is the text with
 /// both changes, or nothing if they exclude each other: then somebody has to choose. They do if they
 /// changed the same line, each in its own way, or put something else at the same place. So do two
@@ -429,6 +468,62 @@ mod tests {
         assert_eq!(carry("a\nb", "a\nx\nb", "a\ny\nb"), "a\nx\ny\nb");
         assert_eq!(carry("a\nb\nc", "a\nb地\nc", "a\nc"), "a\n地\nc");
         assert_eq!(carry("a\nb\nc", "a\nc", "a\nb\nc\nd"), "a\nc\nd");
+    }
+
+    #[test]
+    fn two_changes_of_one_place_are_never_sent_as_one() {
+        for (base, mine, theirs) in [
+            // Each of these gives the same text in both orders.
+            ("Room 一", "Room 二", "Room 二二"),
+            ("Room ", "Room 二", "Room 二二"),
+            ("Room 1", "Room 2", "Room 22"),
+            ("10 kg", "11 kg", "111 kg"),
+            ("一", "二", "二二"),
+            // The new letter can be on either side of the old one, and theirs is on one of them.
+            ("1", "11", "21"),
+            ("1", "11", "12"),
+            // These don't.
+            ("Room 一", "Room 二", "Room 三"),
+            ("maps", "ropemaps", "boots, maps"),
+            ("one two", "one 2", "one"),
+            // One is right beside the other.
+            ("abc", "aXc", "abY"),
+            // One takes away the line that the other one is about.
+            ("a\nb\nc", "a\nb地\nc", "a\nc"),
+            // A line at the same place.
+            ("a\nb", "a\nx\nb", "a\ny\nb"),
+        ] {
+            assert_eq!(carry_apart(base, mine, theirs), None, "{mine} and {theirs}");
+            assert_eq!(carry_apart(base, theirs, mine), None, "{theirs} and {mine}");
+        }
+        // Only the two orders agree here, which is why nobody may go by that.
+        let (base, mine, theirs) = ("Room 一", "Room 二", "Room 二二");
+        assert_eq!(carry(base, mine, theirs), carry(base, theirs, mine));
+    }
+
+    #[test]
+    fn two_changes_of_different_places_are_one_text() {
+        for (base, mine, theirs, both) in [
+            (
+                "maps",
+                "ロープmaps",
+                "maps and water",
+                "ロープmaps and water",
+            ),
+            ("one two three", "1 two three", "one two 3", "1 two 3"),
+            ("one two three", "two three", "one two", "two"),
+            ("a\nb", "a地\nb", "a\nb\nc", "a地\nb\nc"),
+            // Nobody else wrote, or both wrote the same.
+            ("Room 一", "Room 二", "Room 一", "Room 二"),
+            ("Room 一", "Room 一", "Room 二二", "Room 二二"),
+            ("Room 一", "Room 二", "Room 二", "Room 二"),
+            ("", "maps", "", "maps"),
+        ] {
+            let found = carry_apart(base, mine, theirs);
+            assert_eq!(found.as_deref(), Some(both), "{mine} and {theirs}");
+            let found = carry_apart(base, theirs, mine);
+            assert_eq!(found.as_deref(), Some(both), "{theirs} and {mine}");
+        }
     }
 
     #[test]

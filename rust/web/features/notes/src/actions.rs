@@ -1,17 +1,18 @@
 //! What someone does with a whole note, a folder or a tag.
 use crate::shelf::Shelf;
 use aulora_api::{
-    Id,
+    Command, Id,
     notes::{
         ArchiveNote, CreateFolder, CreateNote, CreateTag, DeleteFolder, DeleteNote, DeleteTag,
         Folder, MoveFolder, NoteSummary, RenameFolder, Tag,
     },
 };
 use aulora_client_notes::{Retag, Shelves};
-use aulora_web_identity::run;
-use aulora_web_shell::Route;
+use aulora_web_identity::{act, run};
+use aulora_web_shell::{Route, Shell};
 use aulora_web_ui::{Choice, Dialog, For, Question, Show, TextField, Toggle};
-use leptos::prelude::*;
+use leptos::{prelude::*, task::spawn_local};
+use std::pin::Pin;
 
 const FIRST_COLOR: &str = "#c2410c";
 
@@ -50,33 +51,150 @@ fn places(shelf: Shelf, none: &str, leave_out: impl Fn(&Id) -> bool) -> Vec<(Str
     all
 }
 
+/// A form that makes something new under the name in its field, one after the other. Somebody can
+/// write on while they wait, or close it and begin with the next one. So an answer clears and closes
+/// only what it is about.
+#[derive(Clone, Copy)]
+struct Making {
+    shell: Shell,
+    open: RwSignal<bool>,
+    name: RwSignal<String>,
+    /// What is on its way.
+    sent: RwSignal<Option<String>>,
+    /// What the server has, while the form stays open.
+    made: RwSignal<Option<String>>,
+    /// Another number each time that it opens.
+    round: StoredValue<u32>,
+}
+
+impl Making {
+    fn new(shell: Shell, open: RwSignal<bool>) -> Self {
+        let this = Self {
+            shell,
+            open,
+            name: RwSignal::new(String::new()),
+            sent: RwSignal::new(None),
+            made: RwSignal::new(None),
+            round: StoredValue::new(0),
+        };
+        Effect::new(move |_| {
+            if open.get() {
+                this.round.update_value(|round| *round += 1);
+                this.made.set(None);
+            }
+        });
+        this
+    }
+
+    /// `is_same` says of everything beside the name whether it still is what was sent. `done` hears
+    /// of what was made only if they still wait for it.
+    fn send<C: Command<Output = Id>>(
+        self,
+        command: C,
+        is_same: impl Fn() -> bool + 'static,
+        done: impl FnOnce(Id) + 'static,
+    ) {
+        let shell = self.shell;
+        let work = async move { act(shell, &command).await };
+        self.send_as(Box::pin(work), Box::new(is_same), Box::new(done));
+    }
+
+    /// The client has this code once for all of them. `work` begins here, or never.
+    fn send_as(
+        self,
+        work: Pin<Box<dyn Future<Output = Option<Id>>>>,
+        is_same: Box<dyn Fn() -> bool>,
+        done: Box<dyn FnOnce(Id)>,
+    ) {
+        // The second of two quick presses would make another one.
+        if self.sent.with_untracked(Option::is_some) {
+            return;
+        }
+        let (name, round) = (self.name.get_untracked(), self.round.get_value());
+        self.made.set(None);
+        self.sent.set(Some(name.clone()));
+        spawn_local(async move {
+            let made = work.await;
+            // Nothing is left of its page.
+            if self.sent.try_set(None).is_some() {
+                return;
+            }
+            let Some(id) = made else { return };
+            let is_same = self.name.with_untracked(|now| *now == name) && is_same();
+            if is_same {
+                self.name.set(String::new());
+            }
+            if !self.open.get_untracked() {
+                return;
+            }
+            if is_same && self.round.get_value() == round {
+                self.open.set(false);
+                done(id);
+            } else {
+                self.made.set(Some(name));
+            }
+        });
+    }
+
+    fn waits(self) -> bool {
+        self.sent.with(Option::is_some)
+    }
+
+    fn said(self) -> String {
+        if let Some(name) = self.sent.get() {
+            return format!("Creating “{}”…", name.trim());
+        }
+        let Some(name) = self.made.get() else {
+            return String::new();
+        };
+        let name = name.trim();
+        if self.name.with(|now| now.trim().is_empty()) {
+            format!("“{name}” is there now.")
+        } else {
+            format!("“{name}” is there now. What you have written since then isn't.")
+        }
+    }
+}
+
+/// The end of such a form.
+#[component]
+fn Create(making: Making) -> impl IntoView {
+    view! {
+        <p class="hint" role="status">
+            {move || making.said()}
+        </p>
+        <button
+            class="button primary"
+            type="submit"
+            aria-disabled=move || making.waits().to_string()
+        >
+            "Create"
+        </button>
+    }
+}
+
 /// Title and folder. The text follows on its own page.
 #[component]
 pub fn NewNote(open: RwSignal<bool>, shelf: Shelf, folder: Signal<Option<Id>>) -> impl IntoView {
     let shell = shelf.shell;
-    let title = RwSignal::new(String::new());
+    let making = Making::new(shell, open);
     let create = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let command = CreateNote {
-            title: title.get_untracked(),
+            title: making.name.get_untracked(),
             body: String::new(),
             folder: folder.get_untracked(),
             tags: vec![],
         };
         let from = shell.route().get_untracked();
-        run(shell, command, move |id| {
-            title.try_set(String::new());
-            open.try_set(false);
-            shell.follow(from.as_ref(), &Route::Note(id));
-        });
+        let goes = move |id| shell.follow(from.as_ref(), &Route::Note(id));
+        making.send(command, || true, goes);
     };
     view! {
         <Dialog open title="New note">
             <form on:submit=create>
-                <TextField label="Title" value=title />
-                <button class="button primary" type="submit">
-                    "Create"
-                </button>
+                <TextField label="Title" value=making.name />
+                <Create making />
             </form>
         </Dialog>
     }
@@ -84,17 +202,14 @@ pub fn NewNote(open: RwSignal<bool>, shelf: Shelf, folder: Signal<Option<Id>>) -
 
 #[component]
 pub fn NewFolder(open: RwSignal<bool>, shelf: Shelf, parent: Signal<Option<Id>>) -> impl IntoView {
-    let name = RwSignal::new(String::new());
+    let making = Making::new(shelf.shell, open);
     let create = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let command = CreateFolder {
-            name: name.get_untracked(),
+            name: making.name.get_untracked(),
             parent: parent.get_untracked(),
         };
-        run(shelf.shell, command, move |_| {
-            name.try_set(String::new());
-            open.try_set(false);
-        });
+        making.send(command, || true, |_| {});
     };
     let inside = move || {
         let parent = parent.get()?;
@@ -106,10 +221,8 @@ pub fn NewFolder(open: RwSignal<bool>, shelf: Shelf, parent: Signal<Option<Id>>)
         <Dialog open title="New folder">
             {move || inside().map(|name| view! { <p>"Inside " <strong>{name}</strong></p> })}
             <form on:submit=create>
-                <TextField label="Name" value=name />
-                <button class="button primary" type="submit">
-                    "Create"
-                </button>
+                <TextField label="Name" value=making.name />
+                <Create making />
             </form>
         </Dialog>
     }
@@ -117,27 +230,24 @@ pub fn NewFolder(open: RwSignal<bool>, shelf: Shelf, parent: Signal<Option<Id>>)
 
 #[component]
 pub fn NewTag(open: RwSignal<bool>, shelf: Shelf) -> impl IntoView {
-    let name = RwSignal::new(String::new());
+    let making = Making::new(shelf.shell, open);
     let color = RwSignal::new(FIRST_COLOR.to_owned());
     let create = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
+        let chosen = color.get_untracked();
         let command = CreateTag {
-            name: name.get_untracked(),
-            color: color.get_untracked(),
+            name: making.name.get_untracked(),
+            color: chosen.clone(),
         };
-        run(shelf.shell, command, move |_| {
-            name.try_set(String::new());
-            open.try_set(false);
-        });
+        let is_same = move || color.with_untracked(|color| *color == chosen);
+        making.send(command, is_same, |_| {});
     };
     view! {
         <Dialog open title="New tag">
             <form on:submit=create>
-                <TextField label="Name" value=name />
+                <TextField label="Name" value=making.name />
                 <TextField label="Color" kind="color" value=color />
-                <button class="button primary" type="submit">
-                    "Create"
-                </button>
+                <Create making />
             </form>
         </Dialog>
     }
@@ -164,8 +274,9 @@ fn follow<T: Clone + Send + Sync + 'static>(chosen: RwSignal<Option<T>>) -> RwSi
 pub fn NoteDialog(
     shelf: Shelf,
     chosen: RwSignal<Option<Id>>,
-    /// The revision of the text that stands beside this. It can come after what the list knows, and
-    /// nobody deletes a text that they haven't seen.
+    /// The revision of the text that stands beside this, or nothing while that isn't here. It can
+    /// come after what the list knows, and nobody deletes a text that they haven't seen. The list
+    /// itself shows no text, so it leaves this out.
     #[prop(optional)]
     shown: Option<Signal<Option<i64>>>,
 ) -> impl IntoView {
@@ -201,10 +312,14 @@ pub fn NoteDialog(
     };
     let asking = RwSignal::new(None::<Id>);
     let sure = follow(asking);
+    let is_unseen = Memo::new(move |_| shown.is_some_and(|shown| shown.with(Option::is_none)));
     let about = Callback::new(move |()| {
         let note = shelf.note(&asking.get()?)?;
-        let shown = shown.and_then(|shown| shown.get());
-        Some((note.id, shown.unwrap_or(note.revision)))
+        let revision = match shown {
+            Some(shown) => shown.get()?,
+            None => note.revision,
+        };
+        Some((note.id, revision))
     });
     let delete = Callback::new(move |seen: Option<(Id, i64)>| {
         let Some((note, revision)) = seen else {
@@ -246,7 +361,11 @@ pub fn NoteDialog(
                     <button
                         class="button danger"
                         type="button"
+                        aria-disabled=move || is_unseen.get().to_string()
                         on:click=move |_| {
+                            if is_unseen.get_untracked() {
+                                return;
+                            }
                             asking.set(chosen.get_untracked());
                             open.set(false);
                         }
@@ -255,6 +374,9 @@ pub fn NoteDialog(
                     </button>
                 </Show>
             </div>
+            <Show when=move || deletes.get() && is_unseen.get()>
+                <p class="hint">"You can delete this note once its text is here."</p>
+            </Show>
         </Dialog>
         <Question
             open=sure

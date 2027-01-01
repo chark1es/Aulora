@@ -10,7 +10,11 @@
 //! alarms are set again after a restart. What an event is called is private, and that file is sealed
 //! with a key that never leaves Android's key store.
 
-use std::{cell::RefCell, fs, path::PathBuf};
+use std::{
+    cell::RefCell,
+    fs,
+    path::{Path, PathBuf},
+};
 
 use aulora_client_notices::{Cue, Kind, Notice, Place};
 use aulora_screens::alerts::{ReminderFile, Reminders as List, mark};
@@ -169,22 +173,53 @@ impl Reminders {
         let Some(all) = self.all.take() else {
             return true;
         };
-        let file = folder.join(FILE);
         let (list, now) = (ReminderFile::new(folder).read(), app::unix());
         let all = all.into_iter().filter(|one| one.is_wanted(&list, now));
         let all: Vec<_> = all.collect();
-        if !all.is_empty()
-            && let Ok(text) = serde_json::to_vec(&all)
-        {
-            match seal(env, OWN, &text) {
-                Ok(sealed) if replace(&file, &sealed).is_ok() => return true,
-                Ok(_) => {}
-                Err(_) => env.exception_clear(),
-            }
+        if !all.is_empty() && write(env, folder, &all) {
+            return true;
         }
-        let _ = fs::remove_file(&file);
+        let _ = fs::remove_file(folder.join(FILE));
         all.is_empty()
     }
+
+    /// Android has shown this one, so it doesn't come once more after a restart of the phone. One
+    /// whose moment came while the phone was off is still in the file, and comes then.
+    fn shown(&self, env: &mut Env, one: &Reminder) {
+        let Some(folder) = &self.folder else { return };
+        let Some(left) = without(self.read(env), one) else {
+            return;
+        };
+        if left.is_empty() {
+            let _ = fs::remove_file(folder.join(FILE));
+        } else {
+            // If that fails, the others matter more than seeing this one twice.
+            write(env, folder, &left);
+        }
+    }
+}
+
+/// The words of these in place of what is in the file. False if that stayed as it was.
+fn write(env: &mut Env, folder: &Path, all: &[Reminder]) -> bool {
+    let Ok(text) = serde_json::to_vec(all) else {
+        return false;
+    };
+    match seal(env, OWN, &text) {
+        Ok(sealed) => replace(&folder.join(FILE), &sealed).is_ok(),
+        Err(_) => {
+            env.exception_clear();
+            false
+        }
+    }
+}
+
+/// All but this very one. Nothing if it isn't among them: another one for the same event is still to
+/// come.
+fn without(mut all: Vec<Reminder>, one: &Reminder) -> Option<Vec<Reminder>> {
+    let is_it = |own: &Reminder| (&own.id, own.at, own.mark) == (&one.id, one.at, one.mark);
+    let at = all.iter().position(is_it)?;
+    all.remove(at);
+    Some(all)
 }
 
 fn alarms<'local>(env: &mut Env<'local>, context: &Context) -> Result<AlarmManager<'local>> {
@@ -276,7 +311,8 @@ pub fn hear(
     let one = text.and_then(|text| serde_json::from_str::<Reminder>(&text).ok());
     // A phone that nobody touched can be very late.
     if let Some(one) = one.filter(|one| one.is_wanted(&list, app::unix())) {
-        notices::show(env, context, &one.notice())?;
+        notices::show(env, context, &one.clone().notice())?;
+        Reminders::new(Some(folder)).shown(env, &one);
     }
     Ok(true)
 }
@@ -334,6 +370,46 @@ mod tests {
         other.title = "Retro".into();
         assert!(!one.is_wanted(&list(1_000, mark(&other)), 500));
         assert!(!one.is_wanted(&List::default(), 500));
+    }
+
+    /// Somebody can restart the phone before the event, after they have seen the reminder or while
+    /// its moment passes.
+    #[test]
+    fn only_a_reminder_that_was_not_shown_comes_after_a_restart_of_the_phone() {
+        let one = Reminder::of(1_000, &notice());
+        let other = Reminder {
+            id: "own:calendar/event/2027-01-15~2f".into(),
+            ..one.clone()
+        };
+        let list: serde_json::Map<String, serde_json::Value> = [&one, &other]
+            .into_iter()
+            .map(|one| {
+                let own = serde_json::json!({
+                    "owner": "mira", "at": one.at, "shows": "full", "cue": "mention",
+                    "mark": one.mark,
+                });
+                (one.id.clone(), own)
+            })
+            .collect();
+        let list: List = serde_json::from_value(list.into()).unwrap();
+        let comes = |all: &[Reminder]| -> Vec<String> {
+            let all = all.iter().filter(|one| one.is_wanted(&list, 1_500));
+            all.map(|one| one.id.clone()).collect()
+        };
+        let all = vec![one.clone(), other.clone()];
+        // The phone was off at the moment of both.
+        assert_eq!(comes(&all), [one.id.clone(), other.id.clone()]);
+        let left = without(all.clone(), &one).unwrap();
+        assert_eq!(comes(&left), std::slice::from_ref(&other.id));
+        // Once is enough.
+        assert_eq!(without(left.clone(), &one), None);
+        // Its words have changed since the alarm was set, so that one is still to come.
+        let old = Reminder {
+            mark: one.mark ^ 1,
+            ..one
+        };
+        assert_eq!(without(all, &old), None);
+        assert_eq!(without(left, &other), Some(vec![]));
     }
 
     #[test]

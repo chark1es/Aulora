@@ -1,8 +1,9 @@
 use crate::{
     Kept, Servers, Shared, View,
-    draft::{Arrived, Left},
+    draft::{Arrived, Editor, Left},
     own,
     rescue::{self, Rescued},
+    rewrites::Rewrites,
     worker::Worker,
 };
 use aulora_api::{Config, Id};
@@ -15,6 +16,7 @@ use aulora_web_client::{
 use aulora_web_storage::{Local, Saving};
 use aulora_web_ui::px;
 use leptos::{prelude::*, task::spawn_local};
+use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeSet,
@@ -79,6 +81,13 @@ pub(crate) struct Opening {
     pub owed: bool,
 }
 
+/// Somebody who wants to hear of something that happens to this account alone.
+struct Heed {
+    id: u64,
+    kind: &'static str,
+    then: Rc<dyn Fn(&Value)>,
+}
+
 /// The whole shell. It is cheap to copy, and every copy is the same shell.
 #[derive(Clone, Copy)]
 pub struct Shell {
@@ -115,6 +124,11 @@ pub struct Shell {
     pub(crate) left: StoredValue<Vec<Left>>,
     /// The last words that the server got from a view that was gone by then.
     pub(crate) arrived: RwSignal<Arrived>,
+    /// New texts for something that was sent already, and the views that have one of these places
+    /// open.
+    pub(crate) rewrites: StoredValue<Rewrites>,
+    pub(crate) editors: StoredValue<Vec<Editor>>,
+    heeds: StoredValue<Vec<Heed>, LocalStorage>,
     next_hold: StoredValue<u64>,
     announcement: Shared<String>,
     saving: Shared<Saving>,
@@ -167,6 +181,9 @@ impl Shell {
             unsaved: RwSignal::new(vec![]),
             left: StoredValue::new(vec![]),
             arrived: RwSignal::new(Arrived::default()),
+            rewrites: StoredValue::new(Rewrites::default()),
+            editors: StoredValue::new(vec![]),
+            heeds: StoredValue::new_local(vec![]),
             next_hold: StoredValue::new(0),
             announcement: Shared::new(String::new()),
             saving: Shared::new(Saving::Saved),
@@ -322,8 +339,7 @@ impl Shell {
     /// While `unsaved` is true, the browser asks before it closes the page, and the view that
     /// this is called in isn't dropped. Call it once there. Outside of a view, none is dropped.
     pub fn protect(&self, unsaved: Signal<bool>) {
-        let id = self.next_hold.with_value(|id| *id);
-        self.next_hold.set_value(id + 1);
+        let id = self.number();
         let (shell, held) = (*self, self.unsaved);
         let within = use_context::<Within>().map(|within| within.0);
         let ends = move || {
@@ -349,6 +365,45 @@ impl Shell {
             }
         });
         on_cleanup(ends);
+    }
+
+    /// A number that nothing else in the shell has.
+    pub(crate) fn number(&self) -> u64 {
+        let id = self.next_hold.with_value(|id| *id);
+        self.next_hold.set_value(id + 1);
+        id
+    }
+
+    /// Runs `then` each time that something of this kind happens to this account alone, such as
+    /// "note", for as long as the view lives that this is called in. It gets what the server says
+    /// of it, or null if some of these were missed and nobody knows which.
+    pub fn heeds(&self, kind: &'static str, then: impl Fn(&Value) + 'static) {
+        let (id, heeds) = (self.number(), self.heeds);
+        let then = Rc::new(then);
+        heeds.update_value(|all| all.push(Heed { id, kind, then }));
+        on_cleanup(move || {
+            heeds.try_update_value(|all| all.retain(|own| own.id != id));
+        });
+    }
+
+    /// For whoever follows the account's own stream. Without a kind, some of it was missed.
+    pub fn happened(&self, kind: Option<&str>, data: &Value) {
+        let wanted = self.heeds.with_value(|all| {
+            let wanted = all
+                .iter()
+                .filter(|own| kind.is_none_or(|kind| kind == own.kind));
+            let wanted = wanted.map(|own| (own.id, own.then.clone()));
+            wanted.collect::<Vec<_>>()
+        });
+        for (id, then) in wanted {
+            // One of them can end the view of the next.
+            if self
+                .heeds
+                .with_value(|all| all.iter().any(|own| own.id == id))
+            {
+                untrack(|| then(data));
+            }
+        }
     }
 
     // What the frame uses.
@@ -572,6 +627,7 @@ impl Shell {
         self.rescued.set(vec![]);
         self.left.set_value(vec![]);
         self.arrived.update(Arrived::clear);
+        self.rewrites.update_value(Rewrites::clear);
     }
 
     fn welcome(&self, user: Id) {

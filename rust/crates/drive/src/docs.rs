@@ -2,7 +2,10 @@
 //! after part, and what someone types is written there in their own name. There is no stream for
 //! them, so an open one is looked at again from time to time.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use aulora_api::{
     Failure, Id,
@@ -13,7 +16,8 @@ use aulora_api::{
     },
 };
 use aulora_client_edit::{
-    same::is_only_mine,
+    grid::Area,
+    same::{Seen, is_kept, is_only_mine, touches},
     structure::{is_structure, needs_version, waits},
 };
 use aulora_client_files::{
@@ -42,8 +46,8 @@ const FIRST_CELLS: Cells = Cells {
     count: (200, 26),
 };
 
-/// So many readings of cells are known, and so many of them are read again before something leaves
-/// that needs the very version.
+/// So many readings of cells are known, and no more than so many of them are read again before something
+/// leaves that needs the very version. If more would have to be, somebody is asked.
 const KNOWN: usize = 12;
 const LOOKED: usize = 4;
 /// After so many versions that others have made meanwhile, somebody is asked.
@@ -53,6 +57,7 @@ const LANDED: usize = 64;
 
 const TRASHED: &str = "This document is in Google’s trash.";
 const CHANGED: &str = "Others have changed the document since you looked at it.";
+const UNKNOWN: &str = "Nobody can tell from here whether what this reads is still as you saw it. Look at those cells again before you save this.";
 const BUSY: &str = "Others are writing in this document all the time. Try again.";
 const ODD: &str = "Google sent something odd. Try again.";
 const CANT_EDIT: &str = "This document can’t be changed here.";
@@ -108,14 +113,34 @@ impl Known {
         let Cells { at, count } = self.cells;
         view::cells(doc, &self.tab, at, count, own?.size?)
     }
+
+    /// The cells that were really asked for: a sheet can end before, or have too many at once.
+    fn seen(&self, doc: &Id) -> Option<Seen> {
+        let own = self.tabs.iter().find(|tab| tab.id == self.tab);
+        let (rows, columns) = own?.size?;
+        Some(Seen {
+            area: Area::named(&self.question(doc)?.range?)?,
+            size: (rows as usize, columns as usize),
+        })
+    }
+
+    /// Whether all that another one shows is in this one, too.
+    fn covers(&self, other: &Self, doc: &Id) -> bool {
+        let both = || self.seen(doc).zip(other.seen(doc));
+        self.tab == other.tab
+            && (self.cells == other.cells
+                || both().is_some_and(|(own, other)| own.area.holds(&other.area)))
+    }
 }
 
 /// The known cells are read once more, one part after the other.
 struct Check {
     round: u64,
+    /// What waits. If somebody types more meanwhile, other cells can count.
+    of: Edits,
     left: Vec<Known>,
-    /// Those that are read, as they are now.
-    done: Vec<Known>,
+    /// Those that are read, as they were and as they are now.
+    done: Vec<(Known, Known)>,
     /// The first of them, which mostly is what is on screen.
     first: Option<(Cells, GoogleContent)>,
 }
@@ -158,6 +183,8 @@ pub struct Doc {
     read_from: Option<usize>,
     next_from: Option<usize>,
     known: Vec<Known>,
+    /// Sheets and cells in them that somebody has seen, and that nobody here can compare any more.
+    forgotten: Vec<(String, Area)>,
     /// The revision that was on screen when the first thing that isn't saved was typed.
     since: Option<String>,
     /// The version that was read again, and has nothing new in it.
@@ -426,6 +453,7 @@ impl Docs {
                 read_from: None,
                 next_from: None,
                 known: vec![],
+                forgotten: vec![],
                 since: None,
                 checked: None,
                 quiet: false,
@@ -831,7 +859,7 @@ impl Docs {
         if let (Ok(EditedGoogle::Saved { .. }), Some(batch)) = (&answer, batch) {
             if is_structure(&batch) {
                 // What was read before has other places.
-                doc.known.clear();
+                doc.forget(|_| true);
             }
             doc.landed.push(batch);
             doc.let_go();
@@ -1012,7 +1040,7 @@ impl Docs {
         (doc.session, doc.leaves, doc.look_at) = (None, None, None);
         // An answer that is still on its way belongs to nothing.
         (doc.all, doc.round, doc.check) = (All::default(), 0, None);
-        (doc.quiet, doc.known) = (false, vec![]);
+        (doc.quiet, doc.known, doc.forgotten) = (false, vec![], vec![]);
         doc.fresh = Fresh::Gone(why.to_owned());
         doc.tries = None;
         hub.say(Say::Doc(id.clone()));
@@ -1068,6 +1096,11 @@ impl Docs {
     }
 }
 
+/// It can be on a sheet that they don't look at now.
+fn others_changed(tab: &str) -> String {
+    format!("Others have changed “{tab}” since you looked at it.")
+}
+
 fn revision_of(session: &Session) -> Option<String> {
     match session.target() {
         Target::Google { revision, .. } => Some(revision.clone()),
@@ -1109,10 +1142,47 @@ impl Doc {
         if let Some(old) = same.map(|old| old.revision.clone()) {
             self.becomes(&old, &new.revision);
         }
-        if self.known.len() == KNOWN {
-            self.known.remove(0);
+        if self.known.len() >= KNOWN {
+            self.make_room();
+        }
+        if let Some(seen) = new.seen(&self.id) {
+            let is_here = |(tab, area): &(String, Area)| *tab == new.tab && seen.area.holds(area);
+            self.forgotten.retain(|own| !is_here(own));
         }
         self.known.push(new);
+    }
+
+    /// Lets go of a reading. One that a later one shows as well isn't missed.
+    fn make_room(&mut self) {
+        let (known, id) = (&self.known, &self.id);
+        let is_old = |at: &usize| {
+            let mut later = known[at + 1..].iter();
+            later.any(|own| own.covers(&known[*at], id))
+        };
+        match (0..known.len()).find(is_old) {
+            Some(at) => drop(self.known.remove(at)),
+            None => {
+                let mut first = true;
+                self.forget(|_| std::mem::take(&mut first));
+            }
+        }
+    }
+
+    /// These readings can't be compared any more. What was seen in them is remembered: **what somebody has
+    /// looked at never counts as if they hadn't.**
+    fn forget(&mut self, goes: impl FnMut(&Known) -> bool) {
+        let all = std::mem::take(&mut self.known).into_iter();
+        let (gone, kept): (Vec<Known>, Vec<Known>) = all.partition(goes);
+        self.known = kept;
+        for known in gone {
+            let Some(seen) = known.seen(&self.id) else {
+                continue;
+            };
+            let own = (known.tab, seen.area);
+            if !self.forgotten.contains(&own) {
+                self.forgotten.push(own);
+            }
+        }
     }
 
     /// Lets go of what every reading that counts has in it. After too many saves without a new one
@@ -1121,9 +1191,10 @@ impl Doc {
         if self.check.is_some() {
             return;
         }
-        if self.landed.len() > LANDED {
-            (self.read_from, self.next_from) = (None, None);
-            self.known.clear();
+        if let Some(from @ 1..) = self.landed.len().checked_sub(LANDED) {
+            self.read_from = self.read_from.filter(|own| *own >= from);
+            self.next_from = self.next_from.filter(|own| *own >= from);
+            self.forget(|known| known.from < from);
         }
         let known = self.known.iter().map(|known| known.from);
         let others = [self.read_from, self.next_from].into_iter().flatten();
@@ -1145,45 +1216,104 @@ impl Doc {
 
     /// Whether these cells are as they were, but for what was saved from here.
     fn has_only_mine(&self, old: &Known, new: &GoogleContent) -> bool {
-        let mine = self.landed.get(old.from..).unwrap_or_default();
-        old.tabs == new.tabs && is_only_mine(&old.content, &new.content, &old.tab, mine)
+        let (mine, seen) = (self.mine_since(old), old.seen(&self.id));
+        let (before, now) = (&old.content, &new.content);
+        old.tabs == new.tabs && is_only_mine(before, now, &old.tab, mine, seen.as_ref())
     }
 
-    /// The cells that whoever typed first what waits had seen until then. What is on screen comes
-    /// first.
-    fn seen_before(&self) -> Vec<Known> {
+    /// What was saved from here and isn't in this reading.
+    fn mine_since(&self, known: &Known) -> &[Edits] {
+        self.landed.get(known.from..).unwrap_or_default()
+    }
+
+    /// All that somebody has seen of a spreadsheet, each part once: as it was when they typed what waits,
+    /// which is said of it, and otherwise as they have last seen it.
+    fn views(&self) -> Vec<(&Known, bool)> {
         let Some(since) = &self.since else {
             return vec![];
         };
         let newest = self.became(since);
-        let mut all: Vec<Known> = vec![];
-        for known in self.known.iter().rev() {
-            let mut others = all.iter();
-            let is_new = others.all(|own| own.tab != known.tab || own.cells != known.cells);
-            let belongs = self.became(&known.revision) == newest;
-            if all.len() < LOOKED && is_new && belongs && known.question(&self.id).is_some() {
-                all.push(known.clone());
+        let mut all: Vec<(&Known, bool)> = vec![];
+        for wanted in [true, false] {
+            for known in self.known.iter().rev() {
+                let is_then = self.became(&known.revision) == newest;
+                let is_there = all.iter().any(|(own, _)| own.covers(known, &self.id));
+                if is_then == wanted && !is_there {
+                    all.push((known, is_then));
+                }
             }
         }
-        let is_shown =
-            |known: &Known| Some(known.tab.as_str()) == self.tab() && known.cells == self.asked;
-        all.sort_by_key(|known| !is_shown(known));
         all
     }
 
+    /// What has to be read again before these steps can go to another version by themselves: the cells
+    /// that they change, as whoever typed them had seen them, and all that their formulas read. What is on
+    /// screen comes first.
+    ///
+    /// **Nothing that somebody has seen is left out without a word.** If a formula reads more than is
+    /// known here, or doesn't say what it reads, all that they have seen counts. `None` if not all of it
+    /// can be compared: then somebody has to look.
+    fn to_compare(&self, edits: &Edits) -> Option<Vec<Known>> {
+        let needs = touches(edits)?;
+        let views = self.views().into_iter();
+        let views = views.map(|(known, is_then)| Some((known, is_then, known.seen(&self.id)?)));
+        let views = views.collect::<Option<Vec<_>>>()?;
+        // Google doesn't tell capitals apart there.
+        let is_on = |tab: &str, sheet: &str| tab.to_lowercase() == sheet.to_lowercase();
+        let mut wanted = BTreeSet::new();
+        for own in &needs.writes {
+            let here = views.iter().position(|(known, is_then, seen)| {
+                *is_then && is_on(&known.tab, &own.sheet) && seen.shows(own)
+            });
+            wanted.insert(here?);
+        }
+        let mut needs_all = needs.reads.is_none();
+        for (sheet, area) in needs.reads.iter().flatten() {
+            let mut is_held = false;
+            for (at, (known, _, seen)) in views.iter().enumerate() {
+                if is_on(&known.tab, sheet) && seen.area.meets(area) {
+                    is_held |= seen.holds(area);
+                    wanted.insert(at);
+                }
+            }
+            needs_all |= !is_held;
+        }
+        if needs_all {
+            if !self.forgotten.is_empty() {
+                return None;
+            }
+            wanted.extend(0..views.len());
+        }
+        if wanted.is_empty() || wanted.len() > LOOKED {
+            return None;
+        }
+        let mut all: Vec<Known> = wanted.iter().map(|at| views[*at].0.clone()).collect();
+        let is_shown =
+            |known: &Known| Some(known.tab.as_str()) == self.tab() && known.cells == self.asked;
+        all.sort_by_key(|known| !is_shown(known));
+        Some(all)
+    }
+
     /// What leaves next is only for the very version that somebody has read, and that isn't the one
-    /// that it would go to. After a restart nobody knows what they had read: then the server says it.
+    /// that it would go to. **Or it reads a part that they have seen in an older one:** the server would take
+    /// it for the newest then, and nobody has looked whether that part still is the same. After a restart
+    /// nobody knows what they had read: then the server says it.
     fn needs_reading(&self) -> bool {
         let Some(session) = &self.session else {
             return false;
         };
-        let waiting = session.unsaved().filter(|_| session.sent().is_none());
+        let waiting = session.unsaved().filter(needs_version);
+        let Some(edits) = waiting.filter(|_| session.sent().is_none()) else {
+            return false;
+        };
+        if session.state() != State::Unsaved || self.since.is_none() {
+            return false;
+        }
         let goes_to = revision_of(session);
-        session.state() == State::Unsaved
-            && waiting.is_some_and(|edits| needs_version(&edits))
-            && goes_to != self.since
-            && goes_to != self.checked
-            && !self.seen_before().is_empty()
+        let is_new = goes_to != self.since && goes_to != self.checked;
+        let is_older = |known: &Known| Some(&known.revision) != goes_to.as_ref();
+        let parts = || self.to_compare(&edits).unwrap_or_default();
+        is_new || parts().iter().any(is_older)
     }
 
     /// Whether a new reading can say that nobody has to look at what has stopped.
@@ -1204,9 +1334,12 @@ impl Doc {
             _ => false,
         };
         let is_here = match (&unsaved, session.target()) {
-            (Edits::Workbook(_), _) => !self.seen_before().is_empty(),
+            (Edits::Workbook(_), _) => self.to_compare(&unsaved).is_some(),
+            // Steps count slides and boxes, and two that look the same can have changed places. Neither
+            // that nor a colour of the theme is in what is read here. Google has proved it if nobody else
+            // was there, so somebody was.
+            (Edits::Deck(_), _) => false,
             (_, Target::Google { tab, .. }) => {
-                // A presentation has no tabs.
                 let same = tab.as_deref().is_none_or(|tab| self.tab() == Some(tab));
                 self.read_from.is_some() && self.reading.is_some() && same
             }
@@ -1232,12 +1365,14 @@ impl Doc {
     }
 
     fn begin_check(&mut self, hub: &mut Hub) {
-        let left = self.seen_before();
-        if left.is_empty() {
-            return self.ask(hub, None);
-        }
+        let unsaved = self.unsaved();
+        let of = unsaved.and_then(|edits| Some((self.to_compare(&edits)?, edits)));
+        let Some((left, of)) = of else {
+            return self.ask(hub, None, UNKNOWN);
+        };
         self.check = Some(Check {
             round: hub.number(),
+            of,
             left,
             done: vec![],
             first: None,
@@ -1262,26 +1397,48 @@ impl Doc {
             self.rounds += 1;
             return match self.rounds < ROUNDS {
                 true => self.begin_check(hub),
-                false => self.ask(hub, None),
+                false => self.ask(hub, None, CHANGED),
             };
         }
         let old = check.left.remove(0);
         let same = cells.can_edit && self.has_only_mine(&old, &cells);
         let revision = cells.revision.clone();
         let new = Known::new(&cells, old.cells, self.landed.len());
-        check.done.push(new);
         let first = check.first.take().unwrap_or((old.cells, cells));
         if !same {
-            self.ask(hub, Some(first));
-        } else if check.left.is_empty() {
-            // They have all that was saved until now, so nothing older counts any more.
-            self.known = check.done;
-            self.goes_on_from(hub, revision, now);
-        } else {
+            return self.ask(hub, Some(first), &others_changed(&old.tab));
+        }
+        check.done.push((old, new));
+        if !check.left.is_empty() {
             check.first = Some(first);
             self.check = Some(check);
-            self.ask_known(hub);
+            return self.ask_known(hub);
         }
+        let Check { of, done, .. } = check;
+        if self.unsaved().as_ref() != Some(&of) {
+            // Somebody has typed more, and that can be about other cells.
+            return self.begin_check(hub);
+        }
+        let is_lost = done
+            .iter()
+            .find(|(old, new)| !self.is_kept(old, new, &of))
+            .map(|(old, _)| others_changed(&old.tab));
+        if let Some(others) = is_lost {
+            return self.ask(hub, Some(first), &others);
+        }
+        // These have all that was saved until now, so nothing older counts of the same cells.
+        let id = self.id.clone();
+        let is_new = |known: &Known| !done.iter().any(|(_, new)| new.covers(known, &id));
+        self.known.retain(is_new);
+        self.known.extend(done.into_iter().map(|(_, new)| new));
+        self.goes_on_from(hub, revision, now);
+    }
+
+    /// Whether what these steps take away is as it was.
+    fn is_kept(&self, old: &Known, new: &Known, next: &Edits) -> bool {
+        let both = (&*old.content, &*new.content);
+        let seen = old.seen(&self.id);
+        seen.is_some_and(|seen| is_kept(both, &old.tab, self.mine_since(old), next, &seen))
     }
 
     /// A document was read again. `old` is what was on screen, with all but the saves after `from`.
@@ -1291,7 +1448,7 @@ impl Doc {
             let mine = self.landed.get(from..).unwrap_or_default();
             new.can_edit
                 && (&old.tab, &old.tabs) == (&new.tab, &new.tabs)
-                && is_only_mine(&old.content, &new.content, &old.tab, mine)
+                && is_only_mine(&old.content, &new.content, &old.tab, mine, None)
         });
         self.failed = 0;
         if let Some(revision) = self.revision().filter(|_| same).map(str::to_owned) {
@@ -1315,15 +1472,14 @@ impl Doc {
         self.write_down(hub);
     }
 
-    /// Something is another, or nobody can say it. Whoever typed it looks at it as it is now.
-    fn ask(&mut self, hub: &mut Hub, now: Option<(Cells, GoogleContent)>) {
+    /// Something is another, or nobody can say it. Whoever typed it looks at it as it is now. What they
+    /// had seen before stays known: nobody has looked at the other sheets for them.
+    fn ask(&mut self, hub: &mut Hub, now: Option<(Cells, GoogleContent)>, why: &str) {
         (self.quiet, self.failed, self.again_at) = (false, 0, None);
         if let Some(session) = &mut self.session {
-            session.ask(CHANGED.into());
+            session.ask(why.into());
         }
         self.write_down(hub);
-        // What was known before says nothing any more.
-        self.known.clear();
         let is_shown = |(at, cells): &(Cells, GoogleContent)| {
             *at == self.asked && Some(cells.tab.as_str()) == self.tab()
         };
@@ -1348,7 +1504,7 @@ impl Doc {
         self.next = None;
         match Trouble::of(Some(why)) {
             Trouble::Gone | Trouble::Moved(_) | Trouble::Refused(_) => {
-                self.ask(hub, None);
+                self.ask(hub, None, CHANGED);
                 // It says whether the document is still there.
                 self.looking = false;
                 self.look(hub);

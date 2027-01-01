@@ -31,7 +31,7 @@ use crate::{
     Agenda, Back, Ctx, GitHub, Goal, Guests, Letter, Linked, Links, Making, Meetings, Part, Say,
     Shown, Step, Subject, Transcripts, Wish,
     cabinet::{Came, Job, LETTERS, Place},
-    drafts::{Drafts, Release},
+    drafts::{Drafts, Release, is_anew},
     github::Look,
     letters::{End, Letters},
 };
@@ -121,8 +121,8 @@ pub(crate) enum Then {
     Calendar,
     /// The server says whether there is a calendar for the copy.
     Copy,
-    /// The links for guests.
-    Links,
+    /// This link for guests is over.
+    Revoked(Id),
     /// The transcripts that someone reads.
     Transcript,
     /// What others see of the links in this message.
@@ -480,7 +480,7 @@ impl Services {
     fn done(&mut self, ctx: &mut Ctx<'_>, op: &Id, result: Result<&Value, &Failure>) {
         if self.links.done(ctx, op, result.map(drop))
             || self.meetings.done(ctx, op, result)
-            || self.guests.done(ctx, op, result.map(drop))
+            || self.guests.done(ctx, op, result)
         {
             return;
         }
@@ -507,7 +507,7 @@ impl Services {
             }),
             (Err(failure), _) => ctx.tell(failure.message.clone()),
             (Ok(_), Then::Calendar) => self.agenda.refresh(ctx),
-            (Ok(_), Then::Links) => self.guests.again(ctx),
+            (Ok(_), Then::Revoked(link)) => self.guests.revoked(ctx, &link),
             (Ok(_), Then::Transcript) => self.transcripts.refresh(ctx),
             (Ok(Value::Bool(false)), Then::Copy) => ctx.tell(NO_CALENDAR),
             (Ok(_), _) => {}
@@ -1572,6 +1572,13 @@ impl Services {
     /// Whether everything of it is written down.
     pub fn is_draft_saved(&self, name: &str) -> bool {
         self.drafts.is_saved(name)
+    }
+
+    /// Whether somebody begins anew with this text, instead of going on with what was there. Whoever
+    /// collects what is typed has to pass it on at once then, or a comment keeps the account that
+    /// the one before it was begun with. An empty text is such a beginning too.
+    pub fn begins_anew(before: &str, now: &str) -> bool {
+        is_anew(before, now)
     }
 
     /// Empty text forgets it.

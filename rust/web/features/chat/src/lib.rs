@@ -5,6 +5,7 @@ mod actions;
 mod arrange;
 mod channel_menu;
 mod conversation;
+mod correct;
 mod counts;
 mod dialogs;
 mod directory;

@@ -31,6 +31,7 @@ use aulora_web_shell::{Draft, Place, Shell, UNSETTLED, UNSTORED};
 use aulora_web_ui::{Confirm, For, Show, TextArea, icon, icons};
 use aulora_web_workspace::{copy, document, workspace};
 use leptos::{prelude::*, task::spawn_local};
+use std::hash::Hash;
 
 /// So many lines of a file are drawn at first.
 const FEW: usize = 400;
@@ -48,6 +49,10 @@ struct Thread {
     reviews: List<Review>,
     lines: List<ReviewComment>,
     files: List<File>,
+    /// Whether the changes are on screen, and not the conversation.
+    changed: RwSignal<bool>,
+    /// The paths of the files whose lines somebody reads.
+    opened: StoredValue<Vec<String>>,
 }
 
 impl Thread {
@@ -83,6 +88,21 @@ impl Thread {
         if self.kind == Kind::Pull {
             self.load_reviews(1);
             self.load_lines(1);
+        }
+    }
+
+    /// Reads everything again. The files belong to the commits of before, so they never stand
+    /// beside what is new.
+    fn refresh(self) {
+        self.load();
+        if self.kind != Kind::Pull {
+            return;
+        }
+        if self.changed.get_untracked() {
+            self.load_files(1);
+        } else {
+            // They are read when somebody looks at them.
+            self.files.clear();
         }
     }
 
@@ -123,7 +143,7 @@ impl Thread {
             number,
             page,
         };
-        self.files.load(self.shell, page, fetch);
+        self.files.load_anew(self.shell, page, fetch);
     }
 
     fn next_talk(self) {
@@ -147,10 +167,12 @@ impl Thread {
 
     /// The end of the conversation is another one now.
     fn commented(self) {
-        let end = self.comments.pages.with_untracked(|pages| pages.end());
-        if let Some(page) = end {
-            self.load_comments(page);
-        }
+        let (repository, number) = (self.repository.get_value(), self.number);
+        self.comments.load_again(self.shell, move |page| Comments {
+            repository: repository.clone(),
+            number,
+            page,
+        });
     }
 
     fn when(self, text: &str) -> String {
@@ -246,9 +268,10 @@ fn conversation(thread: Thread) -> AnyView {
     .into_any()
 }
 
-/// One changed file. Its lines are drawn when someone opens it.
-fn file(one: File) -> AnyView {
-    let open = RwSignal::new(false);
+/// One changed file. Its lines are drawn when someone opens it. It is drawn anew with each other
+/// patch, and stays open then.
+fn file(one: File, opened: StoredValue<Vec<String>>) -> AnyView {
+    let open = RwSignal::new(opened.with_value(|all| all.contains(&one.path)));
     let whole = RwSignal::new(false);
     let mut name = match &one.previous_path {
         Some(old) => format!("{old} → {}", one.path),
@@ -312,13 +335,24 @@ fn file(one: File) -> AnyView {
             )
         })
     };
+    let toggle = move |_| {
+        let is_open = !open.get_untracked();
+        let path = one.with_value(|one| one.path.clone());
+        opened.update_value(|all| {
+            all.retain(|own| *own != path);
+            if is_open {
+                all.push(path);
+            }
+        });
+        open.set(is_open);
+    };
     view! {
         <li class="stack">
             <button
                 class="place"
                 type="button"
                 aria-expanded=move || open.get().to_string()
-                on:click=move |_| open.update(|open| *open = !*open)
+                on:click=toggle
             >
                 {name}
             </button>
@@ -328,9 +362,17 @@ fn file(one: File) -> AnyView {
     .into_any()
 }
 
+/// Everything that is drawn of it. The same file is another one after the next commit.
+fn shown_as(one: &File) -> impl Hash + use<> {
+    let (path, previous) = (one.path.clone(), one.previous_path.clone());
+    let about = (one.status.clone(), one.additions, one.deletions);
+    (path, previous, about, one.patch.clone())
+}
+
 fn changes(thread: Thread) -> AnyView {
     let files = thread.files;
-    if !files.pages.with_untracked(|pages| pages.is_begun()) {
+    let is_coming = files.busy.get_untracked();
+    if !is_coming && !files.pages.with_untracked(|pages| pages.is_begun()) {
         thread.load_files(1);
     }
     let next = move || files.next().unwrap_or(1);
@@ -343,8 +385,8 @@ fn changes(thread: Thread) -> AnyView {
             {move || files.busy.get().then_some("Loading…")}
         </p>
         <ul role="list" class="stack" aria-label="Changed files">
-            <For each=move || files.items() key=|one: &File| one.path.clone() let(one)>
-                {file(one)}
+            <For each=move || files.items() key=shown_as let(one)>
+                {file(one, thread.opened)}
             </For>
         </ul>
         {foot(files.busy, files.problem, more, move || thread.load_files(next()))}
@@ -666,6 +708,8 @@ pub fn thread(
         reviews: List::new(),
         lines: List::new(),
         files: List::new(),
+        changed: RwSignal::new(false),
+        opened: StoredValue::new(vec![]),
     };
     thread.load();
     let title = {
@@ -685,7 +729,7 @@ pub fn thread(
             shell.retitle();
         }
     });
-    let changed = RwSignal::new(false);
+    let changed = thread.changed;
     let making = RwSignal::new(false);
     let here = Memo::new(move |_| thread.detail.with(Option::is_some));
     let boards = Memo::new(move |_| {
@@ -768,7 +812,7 @@ pub fn thread(
                     class="button"
                     type="button"
                     disabled=move || thread.busy.get()
-                    on:click=move |_| thread.load()
+                    on:click=move |_| thread.refresh()
                 >
                     {icon(icons::REFRESH)} "Refresh"
                 </button>

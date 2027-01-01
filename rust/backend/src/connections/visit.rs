@@ -357,11 +357,12 @@ async fn receive(
         return Ok(Err("wrong_account"));
     }
     let handoff = secret();
-    // The session may have ended meanwhile, or everything that this account had ever granted: see
-    // `revoke`.
+    // The session may have ended meanwhile, or everything that this account had ever granted: until
+    // now the visit has the accounts of which `revoke` says that, one on each line.
     let kept = sqlx::query(
         "UPDATE connection_visits v SET code_hash = $2, gift = $3, account_id = $4
-         WHERE v.id = $1 AND v.account_id IS DISTINCT FROM $4
+         WHERE v.id = $1
+            AND (v.account_id IS NULL OR $4 <> ALL (string_to_array(v.account_id, chr(10))))
             AND EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id
             WHERE s.id = v.session_id AND s.revoked_at IS NULL AND s.expires_at > $5
                 AND u.disabled_at IS NULL)",

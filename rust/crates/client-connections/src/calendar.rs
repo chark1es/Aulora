@@ -515,6 +515,22 @@ pub fn remind(entries: &[Entry], minutes: u16, since: i64, now: i64) -> (Vec<&En
     (due, next)
 }
 
+/// Those whose reminder was due by `since` without anybody here knowing of them: somebody has moved
+/// the event to soon, or what this device had kept of it was old. Only what hasn't begun yet.
+/// `is_known` says of the others that [`remind`] has had its chance with them.
+pub fn overdue(
+    entries: &[Entry],
+    minutes: u16,
+    since: i64,
+    now: i64,
+    is_known: impl Fn(&Entry) -> bool,
+) -> Vec<&Entry> {
+    reminders(entries, minutes)
+        .filter(|(entry, from, at)| *at <= since.min(now) && *from > now && !is_known(entry))
+        .map(|(entry, ..)| entry)
+        .collect()
+}
+
 /// Whether someone can change an event here, and otherwise why not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -879,6 +895,21 @@ pub(crate) mod tests {
         assert!(ahead(early).is_empty());
         // The computer slept until the event was over.
         assert_eq!(titles(early - 1, from + HOUR), (vec![], None));
+    }
+
+    #[test]
+    fn an_event_that_nobody_knew_of_reminds_until_it_begins() {
+        let from = at("2027-06-24", 600);
+        let entries = all(&[timed("Call", from, from + HOUR)], &[]);
+        let early = from - 10 * MINUTE;
+        let count =
+            |since, now, is_known: bool| overdue(&entries, 10, since, now, |_| is_known).len();
+        assert_eq!(count(early + MINUTE, early + MINUTE, false), 1);
+        assert_eq!(count(early + MINUTE, early + MINUTE, true), 0);
+        // This one isn't due yet, or `remind` has it.
+        assert_eq!(count(early - MINUTE, early - MINUTE, false), 0);
+        assert_eq!(count(early - MINUTE, early + MINUTE, false), 0);
+        assert_eq!(count(from, from, false), 0, "it has begun");
     }
 
     #[test]

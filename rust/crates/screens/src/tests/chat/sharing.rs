@@ -155,3 +155,156 @@ fn it_waits_for_the_accounts_and_needs_one() {
     let said = "Sign in first, then share it again.";
     assert_eq!(status(&mut client), said);
 }
+
+/// Two people are signed in at this server, or one person at two servers.
+fn two(accounts: Vec<Kept>) -> Phone {
+    let users: Vec<Id> = accounts.iter().map(|one| one.user.clone()).collect();
+    let (client, out) = started(Ok(Saved {
+        accounts,
+        visit: None,
+    }));
+    let mut phone = Phone::before(client, &out, BTreeMap::new());
+    let sockets = out.iter().filter_map(|one| match one {
+        Do::Open { socket, .. } => Some(*socket),
+        _ => None,
+    });
+    let sockets: Vec<u64> = sockets.collect();
+    phone.settle(out);
+    let mut general = channel("general", "text", 0);
+    general["permissions"] = json!(Permissions::ALL.bits().to_string());
+    for (name, socket) in users.iter().zip(sockets) {
+        phone.socket = socket;
+        phone.hear(Server::Welcome {
+            epoch: NOW.unix,
+            user: name.clone(),
+            session: id("s1"),
+        });
+        phone.hear(snapshot(&format!("user:{name}"), user(true, &[], false)));
+        let general = std::slice::from_ref(&general);
+        phone.hear(snapshot("workspace", workspace(&[], general)));
+    }
+    phone
+}
+
+/// The sessions of both are over, by their sockets.
+fn end_both(phone: &mut Phone, sockets: [u64; 2]) {
+    for socket in sockets {
+        phone.socket = socket;
+        let reason = Some(SessionOver::RanOut);
+        phone.hear(Server::SignInRequired { reason });
+    }
+}
+
+fn headings(phone: &mut Phone) -> Vec<String> {
+    phone.share("shared", 0);
+    let rows = view(&mut phone.client).rows.into_iter();
+    let titles = rows.filter(|row| row.is_heading).map(|row| row.title);
+    let titles = titles.collect();
+    phone.act(&Action::Back);
+    titles
+}
+
+fn workspaces(phone: &mut Phone) -> Vec<String> {
+    phone.act(&Action::Switch);
+    titles(&mut phone.client)
+}
+
+const NAMES: &str = "/v2/query/people.by_id";
+
+#[test]
+fn two_people_in_one_workspace_are_told_apart() {
+    for (theo, wanted) in [
+        (
+            "Theo Park",
+            ["Ridgeline (Mira Holt)", "Ridgeline (Theo Park)"],
+        ),
+        // Two can have the same name.
+        (
+            "Mira Holt",
+            ["Ridgeline (Mira Holt, mira)", "Ridgeline (Mira Holt, theo)"],
+        ),
+    ] {
+        let mut phone = two(vec![kept("mira"), kept("theo")]);
+        // Nobody has said what they are called.
+        let ids = ["Ridgeline (mira)", "Ridgeline (theo)"];
+        assert_eq!(workspaces(&mut phone), ids);
+        assert_eq!(headings(&mut phone), ids);
+        let names = json!([
+            person("mira", "Mira Holt", None),
+            person("theo", theo, None),
+        ]);
+        assert!(phone.answer(NAMES, names), "the phone asks");
+        assert_eq!(workspaces(&mut phone), wanted);
+        assert_eq!(headings(&mut phone), wanted);
+
+        // Each heading has the way to its own account below it.
+        phone.share("shared", 0);
+        let rows = view(&mut phone.client).rows;
+        let all = phone.client.accounts.all();
+        let numbers: Vec<u64> = all.iter().map(|own| own.number).collect();
+        for (at, number) in numbers.iter().enumerate() {
+            assert_eq!(rows[2 * at].title, wanted[at]);
+            let tap = rows[2 * at + 1].tap.clone().unwrap().0;
+            assert_eq!(tap, Action::ShareIn(*number, id("general")));
+        }
+        phone.act(&Action::Back);
+        // Whoever goes there sees whose list it is.
+        phone.act(&Action::OpenWorkspace(numbers[1]));
+        assert_eq!(view(&mut phone.client).shape.title, wanted[1]);
+    }
+}
+
+/// Removing one of them deletes what its person hasn't sent.
+#[test]
+fn the_question_before_removing_an_account_says_whose_it_is() {
+    for is_named in [true, false] {
+        let mut phone = two(vec![kept("mira"), kept("theo")]);
+        if is_named {
+            let names = json!([
+                person("mira", "Mira Holt", None),
+                person("theo", "Theo Park", None),
+            ]);
+            assert!(phone.answer(NAMES, names));
+        }
+        let last = phone.socket;
+        let sockets = phone.out.iter().filter_map(|one| match one {
+            Do::Open { socket, .. } => Some(*socket),
+            _ => None,
+        });
+        let sockets: Vec<u64> = sockets.collect();
+        assert_eq!(sockets.last(), Some(&last));
+        end_both(&mut phone, [sockets[0], sockets[1]]);
+        let wanted = if is_named {
+            ["Ridgeline (Mira Holt)", "Ridgeline (Theo Park)"]
+        } else {
+            // Nobody can ask any more.
+            ["Ridgeline (mira)", "Ridgeline (theo)"]
+        };
+        assert_eq!(workspaces(&mut phone), wanted);
+        let all = phone.client.accounts.all();
+        let numbers: Vec<u64> = all.iter().map(|own| own.number).collect();
+        for (number, title) in numbers.into_iter().zip(wanted) {
+            phone.act(&Action::OpenWorkspace(number));
+            assert_eq!(view(&mut phone.client).shape.title, title);
+            phone.press("Remove from this phone");
+            let question = format!("Remove {title} from this phone?");
+            assert_eq!(view(&mut phone.client).shape.title, question);
+            phone.act(&Action::Back);
+        }
+    }
+}
+
+#[test]
+fn two_workspaces_with_one_name_say_where_they_are() {
+    let other = Kept {
+        origin: Origin::parse("https://team.example.com").unwrap(),
+        ..kept("mira")
+    };
+    let mut phone = two(vec![kept("mira"), other]);
+    let wanted = [
+        "Ridgeline (chat.example.org)",
+        "Ridgeline (team.example.com)",
+    ];
+    assert_eq!(workspaces(&mut phone), wanted);
+    assert_eq!(headings(&mut phone), wanted);
+}

@@ -325,6 +325,87 @@ test("a guest link is shown once, leads to the meeting, and can be revoked", asy
   await context.close();
 });
 
+/** Makes a link for somebody, in the dialog that is open. Returns what there is to copy. */
+async function invites(dialog, name) {
+  const shown = async () => (await dialog.locator("code").allTextContents())[0];
+  const before = await shown();
+  await dialog.getByRole("textbox", { name: /^Name of the link/ }).fill(name);
+  await button(dialog, "Make a link").click();
+  await expect.poll(async () => (await shown()) ?? before).not.toBe(before);
+  return shown();
+}
+
+test("a link that was just revoked can't be copied any more", async ({ owner }) => {
+  const meeting = await planned(owner, "Short notice");
+  const page = await owner.open(`/meetings/${meeting}`);
+  await button(view(page), "Invite a guest").click();
+  const dialog = page.getByRole("dialog", { name: "Guests" });
+  const links = dialog.getByRole("list", { name: "Links" });
+  const first = await invites(dialog, "For Ada");
+  await expect(links).toContainText("For Ada");
+  const second = await invites(dialog, "For Ben");
+  expect(second).not.toBe(first);
+  await expect(links).toContainText("For Ben");
+  // The one before is over, and this one isn't.
+  await button(links, "Revoke the link: For Ada").click();
+  await expect(links.getByRole("listitem").filter({ hasText: "For Ada" })).toContainText("Revoked");
+  await expect(dialog.locator("code")).toHaveText(second);
+  // The dialog stays open all the time.
+  await button(links, "Revoke the link: For Ben").click();
+  await expect(links.getByRole("listitem").filter({ hasText: "For Ben" })).toContainText("Revoked");
+  await expect(dialog.locator("code")).toHaveCount(0);
+  await expect(button(dialog, "Copy the link")).toHaveCount(0);
+});
+
+test.describe("with answers that change places", () => {
+  // It would ask for the list itself, and no route sees that.
+  test.use({ serviceWorkers: "block" });
+
+  test("an older list of links never takes the place of a newer one", async ({ owner }) => {
+    const meeting = await planned(owner, "Slow house");
+    const page = await owner.open(`/meetings/${meeting}`);
+    // The server answers at once, and the test says when each answer arrives.
+    const held = [];
+    await page.route("**/v2/query/guests.links", async (route) => {
+      const response = await route.fetch();
+      await new Promise((arrives) => held.push(arrives));
+      await route.fulfill({ response });
+    });
+    const answers = (count) => expect.poll(() => held.length).toBe(count);
+    const arrives = async (at) => {
+      const done = page.waitForEvent("requestfinished", (one) => one.url().endsWith("guests.links"));
+      held[at]();
+      await done;
+      // Long enough for the page to have drawn it.
+      await page.waitForTimeout(300);
+    };
+    await button(view(page), "Invite a guest").click();
+    const dialog = page.getByRole("dialog", { name: "Guests" });
+    const links = dialog.getByRole("list", { name: "Links" });
+    await answers(1);
+    await invites(dialog, "For Ada");
+    await answers(2);
+    await arrives(1);
+    await expect(links).toContainText("For Ada");
+    // From before the link was made.
+    await arrives(0);
+    await expect(links).toContainText("For Ada");
+
+    await invites(dialog, "For Ben");
+    await answers(3);
+    await button(links, "Revoke the link: For Ada").click();
+    await answers(4);
+    await arrives(3);
+    const ada = links.getByRole("listitem").filter({ hasText: "For Ada" });
+    await expect(ada).toContainText("Revoked");
+    await expect(links).toContainText("For Ben");
+    // From before it was revoked.
+    await arrives(2);
+    await expect(ada).toContainText("Revoked");
+    await expect(button(links, "Revoke the link: For Ada")).toHaveCount(0);
+  });
+});
+
 test("meetings leave the client when the workspace switches them off", async ({ owner }) => {
   const page = await owner.open("/chat");
   const link = page

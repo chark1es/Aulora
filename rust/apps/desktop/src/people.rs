@@ -1027,13 +1027,17 @@ impl People {
         answer
     }
 
-    /// Which of these texts the store has in its drafts, once it is done with all that it was given
-    /// before. No answer comes without a store.
-    pub fn stored(&self, number: u64, words: Vec<String>) -> async_channel::Receiver<Vec<String>> {
+    /// Which of these words the store has where they belong, once it is done with all that it was given
+    /// before. Two that are the same count twice. No answer comes without a store.
+    pub fn stored(
+        &self,
+        number: u64,
+        words: Vec<unsaved::Unkept>,
+    ) -> async_channel::Receiver<Vec<String>> {
         let (sender, answer) = async_channel::bounded(1);
         let look = move |store: &mut Store| {
             let has = words.into_iter().filter(|own| unsaved::holds(store, own));
-            has.collect::<Vec<_>>()
+            has.map(|own| own.text).collect::<Vec<_>>()
         };
         self.desk.store(number, look, move |found| {
             let _ = sender.try_send(found);
@@ -1792,9 +1796,10 @@ impl People {
         self.desk.is_held(number)
     }
 
-    /// The account goes on where it was.
+    /// The account goes on where it was, or whoever has signed in to it again meanwhile does.
     pub fn release(&mut self, number: u64, cx: &mut Context<Self>) {
-        self.desk.release(number);
+        let step = self.desk.release(number);
+        self.follow(step, cx);
         cx.notify();
     }
 

@@ -274,6 +274,51 @@ test("turning notifications on says so when the client didn't arrive whole, and 
   }
 });
 
+test("a check for notifications that fails says so, and is made again", async ({
+  owner,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium" || phone(), "Only Chromium lets a test allow notifications.");
+  const full = await chromium.launch({ channel: "chromium" });
+  try {
+    const context = await full.newContext({ ignoreHTTPSErrors: true, baseURL: `${SITE}/` });
+    await context.grantPermissions(["notifications"], { origin: SITE });
+    await context.addInitScript(subscribes);
+    const person = new Person(context);
+    await person.post("/v2/auth/sign-in", { email: OWNER.email, password: PASSWORD });
+    const refuse = (route) =>
+      route.fulfill({ status: 503, json: { code: "unavailable", message: "Not today." } });
+    await context.route("**/v2/query/notifications.push", refuse);
+    const page = await person.open("/settings/notifications");
+    const away = section(page, "When Aulora is closed");
+    const lost = away.getByText(/^Aulora couldn't find out/);
+    await expect(lost).toBeVisible();
+    await expect(away.getByText("Looking…")).toHaveCount(0);
+    await expect(away.getByRole("alert")).toHaveText("Not today.");
+    await context.unroute("**/v2/query/notifications.push", refuse);
+    await away.getByRole("button", { name: "Try again" }).click();
+    await away.getByRole("button", { name: "Turn on notifications" }).click();
+    await expect(away.getByText(/^On\. /)).toBeVisible();
+
+    // Without the list of devices nobody knows whether it is still on.
+    await context.route("**/v2/query/notifications.devices", refuse);
+    await page.reload();
+    await expect(lost).toBeVisible();
+    await expect(away.getByText(/^On\. /)).toHaveCount(0);
+    await context.unroute("**/v2/query/notifications.devices", refuse);
+    // The next connection asks again by itself.
+    await stage(owner.context, "outage", { on: true });
+    await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+    await stage(owner.context, "outage", { on: false });
+    await expect(away.getByText(/^On\. /)).toBeVisible({ timeout: 30_000 });
+    await expect(lost).toHaveCount(0);
+    const all = await owner.ask("notifications.devices");
+    for (const { id: device } of all) await owner.run("notifications.revoke_device", { device });
+  } finally {
+    await full.close();
+  }
+});
+
 test("a push wakes the browser while no page is open, and says nothing of what it is about", async ({
   owner,
   member,

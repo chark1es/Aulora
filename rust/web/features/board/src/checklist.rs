@@ -2,7 +2,7 @@
 use crate::{
     card::Whole,
     tools::{Tool, dialog},
-    words::LineForm,
+    words::{LineForm, Lost, forget_line, item_slot, lost_lines},
 };
 use aulora_api::{
     board::{Card, ChecklistItem},
@@ -11,6 +11,7 @@ use aulora_api::{
 use aulora_client_board::{Change, ItemChange, Writing};
 use aulora_web_client::new_id;
 use aulora_web_ui::{Dialog, For, Show, TextField, Toggle, icon, icons};
+use aulora_web_workspace::copy;
 use leptos::{prelude::*, task::spawn_local};
 use serde::{Deserialize, Serialize};
 
@@ -77,6 +78,7 @@ pub fn Checklist(whole: Whole) -> impl IntoView {
             <ul role="list" class="checklist" aria-labelledby=heading.clone()>
                 <For each=move || items.get() key=|item| item.id.clone() children=row />
             </ul>
+            <LostLines whole changing />
             <Show when=move || may.get()>
                 <NewItem whole />
             </Show>
@@ -91,6 +93,80 @@ pub fn Checklist(whole: Whole) -> impl IntoView {
                 },
             )}
         </section>
+    }
+}
+
+/// What somebody wrote in a line that someone else has removed since, until they have decided about
+/// it. Its own form is gone with the line.
+#[component]
+fn LostLines(
+    whole: Whole,
+    /// The line whose form is open. That one says by itself that the line is gone.
+    changing: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let shell = whole.open.shell;
+    // Without what is on its way: a line that this person removes can still come back.
+    let held = Memo::new(move |_| {
+        whole.held(|card| {
+            let all = card.checklist.iter().map(|item| item.id.clone());
+            Some(all.collect::<Vec<_>>())
+        })
+    });
+    let (link, dropped) = (shell.link(), RwSignal::new(0_u32));
+    let lost = Memo::new(move |_| {
+        // The store can open late, and has other words once a form has closed.
+        link.track();
+        dropped.track();
+        let open = changing.get();
+        let Some(held) = held.get() else {
+            return vec![];
+        };
+        let has = |id: &str| open.as_deref() == Some(id) || held.iter().any(|own| own == id);
+        lost_lines(whole, has)
+    });
+    let row = move |one: Lost| {
+        let text = StoredValue::new(one.text.clone());
+        let label = |words: &str| format!("{words}: {}", one.text);
+        let (copies, drops) = (label("Copy"), label("Discard"));
+        let item = one.item;
+        view! {
+            <li class="tile coming">
+                <span>{one.text}</span>
+                <span class="hint">"Someone has removed the line in which you wrote this."</span>
+                <div class="actions">
+                    <button
+                        class="link"
+                        type="button"
+                        aria-label=copies
+                        on:click=move |_| copy(shell, text.get_value())
+                    >
+                        "Copy"
+                    </button>
+                    <button
+                        class="link"
+                        type="button"
+                        aria-label=drops
+                        on:click=move |_| {
+                            forget_line(whole, &item);
+                            dropped.update(|n| *n = n.wrapping_add(1));
+                        }
+                    >
+                        "Discard"
+                    </button>
+                </div>
+            </li>
+        }
+    };
+    view! {
+        <Show when=move || !lost.with(Vec::is_empty)>
+            <ul role="list" class="stack" aria-label="Changes to lines that are gone">
+                <For
+                    each=move || lost.get()
+                    key=|one| (one.item.clone(), one.text.clone())
+                    children=row
+                />
+            </ul>
+        </Show>
     }
 }
 
@@ -166,8 +242,11 @@ fn NewItem(whole: Whole) -> impl IntoView {
     let lines = RwSignal::new(Vec::<Line>::new());
     // Of the line in the field.
     let next = RwSignal::new(new_id().to_string());
-    // What an earlier page left in the field.
+    // What an earlier page left in the field, or what came back into it. The server can have it
+    // under the ID of this line.
     let before = StoredValue::new(String::new());
+    // Whether that was sent from here already.
+    let tried = StoredValue::new(false);
     draft.keeps(
         move || {
             let typed = Typed {
@@ -185,6 +264,7 @@ fn NewItem(whole: Whole) -> impl IntoView {
             if text.with(String::is_empty) {
                 next.set(typed.id);
                 before.set_value(typed.text.clone());
+                tried.set_value(typed.why.is_some());
                 text.set(typed.text);
                 problem.set(typed.why);
             } else if !typed.text.trim().is_empty() {
@@ -213,6 +293,7 @@ fn NewItem(whole: Whole) -> impl IntoView {
         // is another line.
         if next.with(has) {
             next.set(new_id().to_string());
+            tried.set_value(false);
             if before.with_value(|before| text.with_untracked(|text| text == before)) {
                 text.set(String::new());
                 problem.set(None);
@@ -247,6 +328,11 @@ fn NewItem(whole: Whole) -> impl IntoView {
             };
             match is_free {
                 Some(true) => {
+                    // With its ID: nobody knows for certain that the server doesn't have it. If it
+                    // does, the card says so, and sending it again adds no second one.
+                    before.set_value(line.clone());
+                    tried.set_value(true);
+                    next.set(id.clone());
                     text.set(line);
                     problem.set(Some(why));
                     drop(&id);
@@ -276,7 +362,14 @@ fn NewItem(whole: Whole) -> impl IntoView {
         }
         problem.set(None);
         text.set(String::new());
-        let id = next.get_untracked();
+        // Other words are another line, or they would go with the one that the server can have.
+        let is_other = tried.get_value() && before.with_value(|before| *before != wanted);
+        let id = if is_other {
+            new_id().to_string()
+        } else {
+            next.get_untracked()
+        };
+        tried.set_value(false);
         next.set(new_id().to_string());
         lines.update(|lines| {
             lines.push(Line {
@@ -371,7 +464,7 @@ pub fn ItemDialog(
     // Each time that this opens, it is about another line.
     let slot = move || {
         let id = changing.get_untracked().unwrap_or_default();
-        (format!("item:{id}"), "Checklist line of")
+        (item_slot(&id), "Checklist line of")
     };
     // What the line said when this was opened, or what this person has made of it here.
     let seen = StoredValue::new(String::new());

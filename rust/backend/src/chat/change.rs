@@ -12,7 +12,7 @@ use crate::{
 };
 use aulora_api::{
     Id,
-    chat::{Delete, Edit, Pin, System},
+    chat::{Correct, Delete, Pin, System},
 };
 use serde_json::json;
 use sqlx::PgConnection;
@@ -39,7 +39,7 @@ async fn note(ctx: &mut Ctx, action: &str, message: &Id, found: &Stored) -> Resu
     audit(ctx, action, Some(message), metadata).await
 }
 
-impl Handle for Edit {
+impl Handle for Correct {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let (channel, member, found, own) = touch(ctx, &self.message).await?;
         if member.is_archived() {
@@ -52,8 +52,18 @@ impl Handle for Edit {
             return Err(Error::invalid("That line can't be edited."));
         }
         check_body(&self.body, found.has_attachments())?;
+        if self.seen.is_some_and(|seen| seen != found.revision()) {
+            // The same words twice, such as after an answer that got lost.
+            if found.says(&ctx.state, &self.body) {
+                return Ok(());
+            }
+            return Err(Error::conflict(
+                "This message was changed somewhere else meanwhile.",
+            ));
+        }
         let sealed = store::seal(&ctx.state, &channel, &self.body)?;
-        let now = ctx.now;
+        // Two edits at the same moment are two revisions.
+        let now = ctx.now.max(found.revision() + 1);
         sqlx::query("UPDATE messages SET body = $2, edited_at = $3 WHERE id = $1")
             .bind(self.message.as_str())
             .bind(sealed)

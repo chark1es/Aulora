@@ -176,7 +176,7 @@ class Hall {
       const body = route.request().postDataJSON();
       this.asked.push({ name, body });
       const answer = this.github[name];
-      const found = typeof answer === "function" ? answer(body) : answer;
+      const found = typeof answer === "function" ? await answer(body) : answer;
       if (found.code) return route.fulfill({ status: 400, json: found });
       return route.fulfill({ json: found });
     });
@@ -295,6 +295,84 @@ withHall("someone finds a pull request and reads its changes", async ({ page, ha
     .toBe("closed");
 });
 
+withHall("a refresh shows the changes of the last commit", async ({ page, hall }) => {
+  await hall.opens();
+  const path = "src/maps.rs";
+  const now = (call) => page1([
+    {
+      path,
+      previousPath: null,
+      status: "modified",
+      additions: 1,
+      deletions: 1,
+      patch: `@@ -3,2 +3,2 @@\n one\n-slow();\n+${call}();`,
+    },
+  ]);
+  hall.github.files = now("first");
+  await start(page, "/github/ridgeline/maps/pull/7");
+  await button(page, "Changes").click();
+  const named = button(page, `${path} · Changed · +1 −1`);
+  await named.click();
+  const added = view(page).getByRole("list", { name: path, exact: true }).getByRole("listitem").last();
+  await expect(added).toContainText("first();");
+  // The file is the same one, and its lines are others. It stays open.
+  hall.github.files = now("second");
+  await button(page, "Refresh").click();
+  await expect(added).toContainText("second();");
+  await expect(view(page).getByText("first();")).toHaveCount(0);
+
+  // The same if nobody looks at them.
+  await button(page, "Conversation").click();
+  hall.github.files = now("third");
+  await button(page, "Refresh").click();
+  await button(page, "Changes").click();
+  await expect(added).toContainText("third();");
+
+  // An answer from before the refresh comes too late.
+  const gate = Promise.withResolvers();
+  const files = () => hall.asked.filter(({ name }) => name === "files").length;
+  hall.github.files = async () => {
+    await gate.promise;
+    return now("fourth");
+  };
+  const before = files();
+  await button(page, "Refresh").click();
+  await expect.poll(files).toBe(before + 1);
+  hall.github.files = now("fifth");
+  await button(page, "Refresh").click();
+  await expect(added).toContainText("fifth();");
+  gate.resolve();
+  await page.waitForTimeout(500);
+  await expect(added).toContainText("fifth();");
+
+  // If they don't come, nothing old stands there as if it were new.
+  hall.github.files = { code: "unavailable", message: "GitHub is resting." };
+  await button(page, "Refresh").click();
+  await expect(view(page).getByText("GitHub is resting.")).toBeVisible();
+  await expect(named).toHaveCount(0);
+  hall.github.files = now("sixth");
+  await button(page, "Try again").click();
+  await expect(added).toContainText("sixth();");
+});
+
+withHall("a comment that was removed at GitHub goes once one is posted", async ({ page, hall }) => {
+  await hall.opens();
+  let all = ["One", "Two", "Three"].map((body, at) => comment(at + 1, body));
+  hall.github.comments = ({ page }) => page1(all.slice(2 * page - 2, 2 * page), all.length > 2 * page);
+  await start(page, "/github/ridgeline/maps/pull/7");
+  const said = view(page).getByRole("article").getByRole("article").locator(".document-text");
+  await expect(said).toHaveText(["One", "Two"]);
+  await button(page, "Show more").click();
+  await expect(said).toHaveText(["One", "Two", "Three"]);
+  // One is gone from the first page, so what comes after it has moved there.
+  all = [all[0], all[2], comment(4, "Ship it")];
+  await hall.answer("github.comment", "m1");
+  await hall.answer("github.sent", { state: "sent", url: PULL });
+  await view(page).getByRole("textbox", { name: "Write a comment" }).fill("Ship it");
+  await button(page, "Comment").click();
+  await expect(said).toHaveText(["One", "Three", "Ship it"]);
+});
+
 withHall("only what didn't come is asked for again", async ({ page, hall }) => {
   await hall.opens();
   const owner = (id, account) => ({ id, account, selected: true, suspended: false });
@@ -366,6 +444,49 @@ withHall("a list begins anew once access is back", async ({ page, hall }) => {
   await directory.getByRole("button", { name: "Show more owners" }).click();
   await expect(directory.getByRole("heading", { name: "summit" })).toBeVisible();
   expect(asked("installations")).toEqual([1, 2, 1, 2]);
+});
+
+withHall("repositories that come too late stand in nobody's way", async ({ page, hall }) => {
+  await hall.opens();
+  const owner = (id, account) => ({ id, account, selected: true, suspended: false });
+  let may = true;
+  hall.github.installations = ({ page }) => {
+    if (page > 1 && !may) return { code: "not_found", message: "That doesn’t exist there." };
+    const all = page > 1 ? page1([owner(4, "summit")]) : page1([owner(3, "ridgeline")], true);
+    return { ...all, installUrl: null };
+  };
+  const [maps] = hall.github.repositories.items;
+  const named = (name) => ({ ...maps, name, url: `https://github.com/${name}` });
+  const gate = Promise.withResolvers();
+  const asked = [];
+  hall.github.repositories = async ({ installation, page }) => {
+    if (installation === 4) return page1([]);
+    asked.push(page);
+    if (page === 1) return page1([maps], true);
+    // Only the first question about this page takes so long.
+    if (asked.filter((one) => one > 1).length === 1) await gate.promise;
+    return page1([named("ridgeline/huts")]);
+  };
+  await start(page, "/github");
+  const list = page.getByRole("navigation", { name: "Repositories" }).filter({ visible: true });
+  const link = (name) => list.getByRole("link", { name: new RegExp(`^${name}`) });
+  const more = list.getByRole("button", { name: "Show more repositories of ridgeline" });
+  await more.click();
+  await expect.poll(() => asked).toEqual([1, 2]);
+  may = false;
+  await list.getByRole("button", { name: "Show more owners" }).click();
+  await expect(list.getByText("That doesn’t exist there.")).toBeVisible();
+  await expect(link("ridgeline/maps")).toHaveCount(0);
+  may = true;
+  await list.getByRole("button", { name: "Try again" }).click();
+  await expect(link("ridgeline/maps")).toBeVisible();
+  gate.resolve();
+  await page.waitForTimeout(500);
+  await expect(link("ridgeline/maps")).toBeVisible();
+  await expect(link("ridgeline/huts")).toHaveCount(0);
+  await more.click();
+  await expect(link("ridgeline/huts")).toBeVisible();
+  expect(asked).toEqual([1, 2, 1, 2]);
 });
 
 withHall("words that GitHub refuses come back to be sent again", async ({ page, hall }) => {
@@ -799,6 +920,63 @@ withHall("a card is made after someone read what others will see", async ({ page
   await expect(page).toHaveURL(/\/board\/b1\/card\/k1$/);
 });
 
+withHall("a card can be made once its preview has come, in the column that was chosen", async ({
+  page,
+  hall,
+  server,
+}) => {
+  await hall.opens();
+  hall.github.preview = { code: "unavailable", message: "GitHub is resting." };
+  const summary = { id: "b1", name: "Launch", private: false, archived: false, updatedAt: 1 };
+  await hall.stream("boards", [summary]);
+  const board = (...columns) => ({
+    board: {
+      id: "b1",
+      name: "Launch",
+      description: "",
+      columns: columns.map((name) => ({ id: name.toLowerCase(), name })),
+      labels: [],
+      private: false,
+      members: [],
+      creator: "eli",
+      archived: false,
+      createdAt: 1,
+      updatedAt: 1,
+      revision: 1,
+      damaged: false,
+    },
+    cards: [],
+  });
+  await hall.stream("board:b1", board("Soon", "Done"));
+  await hall.answer("board.create_card", "k1");
+  await start(page, "/github/ridgeline/maps/pull/7");
+  await button(page, "Make a card").click();
+  const form = dialog(page, "Make a card");
+  const make = form.getByRole("button", { name: "Make the card" });
+  await expect(form.getByText("GitHub is resting.")).toBeVisible();
+  await expect(form.getByText(/^Looking what others will see/)).toHaveCount(0);
+  await expect(make).toBeDisabled();
+  hall.github.preview = { id: "p1", private: true, shared: shared(PULL, "Faster maps") };
+  await form.getByRole("button", { name: "Try again" }).click();
+  await expect(form).toContainText("Everyone who can see the board will see “Faster maps”");
+  await expect(form.getByText("GitHub is resting.")).toHaveCount(0);
+
+  // The board comes anew after a while without a connection.
+  const column = form.getByLabel("Column");
+  await column.selectOption({ label: "Done" });
+  await server("outage", { on: true });
+  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+  await hall.stream("board:b1", board("Soon", "Now", "Done"), "nothing", {});
+  await server("outage", { on: false });
+  await expect(column.getByRole("option")).toHaveText(["Soon", "Now", "Done"], { timeout: 30_000 });
+  await expect(column).toHaveValue("done");
+  await make.click();
+  await expect(page).toHaveURL(/\/board\/b1\/card\/k1$/);
+  const { log } = await server("log");
+  const made = log.find(({ frame }) => frame?.name === "board.create_card").frame;
+  expect(made.args.column).toBe("done");
+});
+
 withHall("the title of a card is still there after a reload", async ({ page, hall }) => {
   await hall.opens();
   hall.github.preview = { id: "p1", private: true, shared: shared(PULL, "Faster maps") };
@@ -921,6 +1099,47 @@ withHall("an author shows others a title, and takes it back", async ({ page, hal
   await hall.answer("github.cards", []);
   await hall.stream("chat:general", again, "github", { message: "m1" });
   await expect(cards).toContainText("Only you see this, with your account");
+});
+
+withHall("nobody shows others the title of another link than they chose", async ({
+  page,
+  hall,
+  server,
+}) => {
+  await hall.opens();
+  await hall.stream("chat:general", talk(message("m1", 1, "eli", `See ${PULL} and ${ISSUE}`)));
+  const issue = shared(ISSUE, "Slow tiles", { kind: "issue" });
+  hall.github.resolve = [
+    { url: PULL, now: shared(PULL, "Faster maps") },
+    { url: ISSUE, now: issue },
+  ];
+  const gate = Promise.withResolvers();
+  hall.github.preview = async ({ url }) => {
+    if (url !== PULL) return { id: "p12", private: true, shared: issue };
+    await gate.promise;
+    return { id: "p7", private: true, shared: shared(PULL, "Faster maps") };
+  };
+  const previews = () => hall.asked.filter(({ name }) => name === "preview").length;
+  await start(page, "/chat/general");
+  const question = dialog(page, "Show others the title?");
+  const agree = question.getByRole("button", { name: "Show it" });
+  await button(page, "Show others the title of ridgeline/maps#7").click();
+  await expect(agree).toBeDisabled();
+  await expect.poll(previews).toBe(1);
+  await question.getByRole("button", { name: "Close" }).click();
+  await button(page, "Show others the title of ridgeline/maps#12").click();
+  await expect(question).toContainText("“Slow tiles”");
+  // The answer about the first one comes last.
+  gate.resolve();
+  await page.waitForTimeout(500);
+  await expect(question).toContainText("“Slow tiles”");
+  await expect(question).not.toContainText("Faster maps");
+  await hall.answer("github.shareLink", null);
+  await agree.click();
+  await expect(question).toHaveCount(0);
+  const { log } = await server("log");
+  const sent = log.filter(({ frame }) => frame?.name === "github.shareLink");
+  expect(sent.map(({ frame }) => frame.args.preview)).toEqual(["p12"]);
 });
 
 withHall("what waits is asked for again after a long time away", async ({ page, hall, server }) => {

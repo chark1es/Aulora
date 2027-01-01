@@ -5,7 +5,7 @@ use std::rc::Rc;
 use aulora_api::{Id, notes::ArchiveNote};
 use aulora_client_chat::{
     document::Tick,
-    merge::{carry, follow},
+    merge::{carry_apart, follow},
     seen::Seen,
 };
 use aulora_client_notes::{Mark, Text, mark};
@@ -84,11 +84,14 @@ pub(crate) struct NoteView {
     _follows: [Subscription; 5],
 }
 
-/// `had` with what was written here and what somebody else made of it meanwhile. Nothing if both
-/// wrote over the same place: then the one that comes last would stand behind the other.
-fn together(had: &str, mine: &str, there: &str) -> Option<String> {
-    let both = carry(had, mine, there);
-    (both == carry(had, there, mine)).then_some(both)
+/// A part of the note once a word is done that somebody has composed: what it goes over, and what it
+/// says. It `had` a text, and is `mine` now. Somebody else can have made `there` of it meanwhile. If
+/// both are about the same place, nobody guesses, and it goes over what it had.
+fn finished(had: &str, mine: &str, there: &str) -> (String, String) {
+    match carry_apart(had, mine, there) {
+        Some(both) => (there.to_owned(), both),
+        None => (had.to_owned(), mine.to_owned()),
+    }
 }
 
 impl NoteView {
@@ -306,17 +309,11 @@ impl NoteView {
         let is_behind = self.shown != Some(page.version());
         let (title, body) = self.fields(cx);
         let changed = |had: &str, mine: &str, there: &str| {
-            // What somebody else wrote meanwhile stays, and so does what was written here.
-            let both = if is_behind {
-                together(had, mine, there)
+            if is_behind {
+                finished(had, mine, there)
             } else {
-                Some(mine.to_owned())
-            };
-            // This part began from the text that is there now, or from the one that it had.
-            both.map_or_else(
-                || (had.to_owned(), mine.to_owned()),
-                |both| (there.to_owned(), both),
-            )
+                (there.to_owned(), mine.to_owned())
+            }
         };
         let titles = changed(&self.had.0, &title, page.title());
         let bodies = changed(&self.had.1, &body, page.body());
@@ -1096,5 +1093,32 @@ impl Render for NoteView {
         };
         let side = self.side.map(|side| self.side(side, book, page, cx));
         whole.child(main).children(side)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_word_over_the_same_place_is_never_put_together_with_theirs() {
+        for (had, mine, there) in [
+            // Put behind each other, these are the same in both orders.
+            ("Room 一", "Room 二", "Room 二二"),
+            ("Room ", "Room 二", "Room 二二"),
+            ("10 kg", "11 kg", "111 kg"),
+            ("maps", "ロープmaps", "boots, maps"),
+        ] {
+            // It is a question then: see `Notebook::typed_apart`.
+            let (base, text) = finished(had, mine, there);
+            assert_ne!(base, there, "{mine} and {there}");
+            assert_eq!((base.as_str(), text.as_str()), (had, mine));
+        }
+        // Elsewhere in the line both stay.
+        let (base, text) = finished("maps", "ロープmaps", "maps and water");
+        assert_eq!(base, "maps and water");
+        assert_eq!(text, "ロープmaps and water");
+        let (base, text) = finished("maps", "maps", "boots");
+        assert_eq!((base.as_str(), text.as_str()), ("boots", "boots"));
     }
 }

@@ -405,7 +405,7 @@ impl Client {
         };
         let clock = desk.clock(&self.accounts, now);
         let writes = desk.book().may(Doing::Edit, clock).is_ok();
-        let naming = desk.naming.as_ref().filter(|naming| !naming.waits);
+        let naming = desk.naming.as_ref().filter(|naming| !naming.waits());
         let Some(change) = naming.map(|naming| naming.change(desk.book())) else {
             return vec![];
         };
@@ -431,9 +431,10 @@ impl Client {
             Change::Contested(..) if !over => return vec![],
             Change::Send(command) | Change::Contested(_, command) => command,
         };
-        (naming.waits, naming.writes) = (true, writes);
+        naming.sends(writes);
+        let number = naming.number;
         self.hints.push(Hint::Tick);
-        self.command(account, command, After::Named, now)
+        self.command(account, command, After::Named(number), now)
     }
 
     /// What is in the field of the search for notes. Nothing if that isn't open.

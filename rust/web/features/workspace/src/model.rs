@@ -497,6 +497,7 @@ impl Workspace {
     }
 
     fn tell(&self, kind: &str, data: &Value) {
+        self.shell.happened((kind != MISSED).then_some(kind), data);
         for listener in self.listeners.with_value(Clone::clone) {
             listener(kind, data);
         }

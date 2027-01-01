@@ -183,11 +183,30 @@ struct RawText {
     link: Option<RawLink>,
 }
 
-/// Google also names tabs, headings and bookmarks, each in more than one way.
+/// An address, or a place in the document itself. Google also names tabs, headings and bookmarks, each in
+/// more than one way.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawLink {
     url: Option<String>,
+    #[serde(flatten)]
+    place: BTreeMap<String, Value>,
+}
+
+impl RawLink {
+    /// For a place in the document it begins with `#`, and names it as Google does. **Whoever compares two
+    /// readings has to see that it leads to another heading.**
+    fn target(&self) -> String {
+        if let Some(url) = &self.url {
+            return url.clone();
+        }
+        // By their names, one after the other.
+        let parts = self.place.iter().map(|(name, of)| match of {
+            Value::String(id) => format!("{name}={id}"),
+            of => format!("{name}={of}"),
+        });
+        format!("#{}", parts.collect::<Vec<_>>().join("&"))
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -454,9 +473,8 @@ impl Reader<'_> {
     }
 
     fn link(&mut self, raw: &RawText) -> Option<u32> {
-        let target = raw.link.as_ref()?.url.as_deref();
-        // A place in the document. Which one doesn't matter to anybody here.
-        Some(linked(&mut self.links, target.unwrap_or("#")))
+        let target = raw.link.as_ref()?.target();
+        Some(linked(&mut self.links, &target))
     }
 
     fn paragraph(&mut self, raw: &RawParagraph) -> Par {
@@ -1064,6 +1082,35 @@ mod tests {
         }
         let wider = table(json!({}), json!({}), json!({"width": {"magnitude": 90}}));
         assert_ne!(own.loses(&column), wider.loses(&column));
+    }
+
+    /// Council 9, 505 of seat 5.
+    #[test]
+    fn a_link_says_which_place_in_the_document_it_leads_to() {
+        let target = |link: Value| {
+            let run = json!({"content": "tides\n", "textStyle": {"link": link}});
+            let content = json!([{"endIndex": 6, "paragraph": {"elements": [{"textRun": run}]}}]);
+            let tab = json!({"tabProperties": {"tabId": "t.0", "title": "One"},
+                "documentTab": {"body": {"content": content}}});
+            let bytes = serde_json::to_vec(&json!({"revisionId": "r", "tabs": [tab]})).unwrap();
+            let blocks = read(&bytes).unwrap().tabs[0].blocks();
+            let Some(Block::Paragraph(own)) = blocks.first() else {
+                panic!("{blocks:?}")
+            };
+            own.links[0].target.clone()
+        };
+        assert_eq!(
+            target(json!({"url": "https://a.example"})),
+            "https://a.example"
+        );
+        assert_eq!(target(json!({"headingId": "h.1"})), "#headingId=h.1");
+        let heading = |id: &str| target(json!({"heading": {"id": id, "tabId": "t.0"}}));
+        assert!(heading("h.1").starts_with('#') && heading("h.1") == heading("h.1"));
+        assert_ne!(heading("h.1"), heading("h.2"));
+        assert_ne!(
+            target(json!({"tabId": "t.1"})),
+            target(json!({"bookmarkId": "t.1"}))
+        );
     }
 
     #[test]

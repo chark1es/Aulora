@@ -8,6 +8,7 @@ mod library;
 mod list;
 mod model;
 mod note;
+mod sent;
 #[cfg(test)]
 mod tests;
 mod view;

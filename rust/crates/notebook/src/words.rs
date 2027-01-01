@@ -25,6 +25,12 @@ pub const READERS: &str = "Everyone in the workspace who may see notes can read 
 /// Somebody else moved the folder that someone chooses a place for.
 pub const MOVED: &str = "Someone else has moved this folder meanwhile. The list shows where it is.";
 
+/// The server has done what somebody sent under this name. They have written on in the same field,
+/// which is still open.
+pub fn done(name: &str) -> String {
+    format!("“{name}” is saved. What you have written since then isn’t.")
+}
+
 /// The colors on offer for tags, with names for those who can't see them.
 pub const COLORS: [(&str, &str); 8] = [
     ("Orange", "#c2410c"),

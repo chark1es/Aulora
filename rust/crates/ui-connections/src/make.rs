@@ -9,7 +9,7 @@ use aulora_ui_gpui::{
 };
 use aulora_workspace::Route;
 use gpui::{
-    AnyWindowHandle, App, Context, Div, Entity, EventEmitter, Focusable, SharedString,
+    AnyWindowHandle, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
     Subscription, Window, prelude::*,
 };
 
@@ -31,6 +31,8 @@ pub struct MakeCard {
     model: Entity<Model>,
     url: String,
     title: Field,
+    /// Has the keyboard until the title is there.
+    focus: FocusHandle,
     /// The name of the draft with the title, for as long as it is another one than GitHub has.
     draft: String,
     /// The draft as the field has it. Nothing until the device has said what it has.
@@ -82,6 +84,7 @@ impl MakeCard {
                 draft: card_draft(&url),
                 url,
                 title,
+                focus: cx.focus_handle(),
                 known: None,
                 usual: String::new(),
                 sent: None,
@@ -89,8 +92,20 @@ impl MakeCard {
                 _follows: follows,
             }
         });
-        w.focus(&this.read(cx).title.focus_handle(cx), cx);
+        let form = this.read(cx);
+        let first = match form.is_read(cx) {
+            true => form.title.focus_handle(cx),
+            false => form.focus.clone(),
+        };
+        w.focus(&first, cx);
         this
+    }
+
+    /// Whether the device has said which title somebody wrote here before. Until then nobody can write
+    /// another one: there is room for one of them, and the one from before would win.
+    fn is_read(&self, cx: &App) -> bool {
+        let services = self.model.read(cx).services(cx);
+        services.is_some_and(|services| services.draft(&self.draft).is_some())
     }
 
     fn making<'a>(&self, cx: &'a App) -> Option<&'a Making> {
@@ -99,6 +114,9 @@ impl MakeCard {
 
     /// Someone typed. The title from GitHub isn't theirs, so nobody keeps it.
     fn typed(&mut self, cx: &mut Context<Self>) {
+        if !self.is_read(cx) {
+            return;
+        }
         let mut text = self.title.value(cx).to_string();
         if text == self.usual {
             text.clear();
@@ -263,6 +281,12 @@ impl MakeCard {
 impl Render for MakeCard {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::new(&self.host, "make", cx);
+        let is_read = self.is_read(cx);
+        if is_read && self.focus.is_focused(w) {
+            // It was waiting there for this.
+            let title = self.title.focus_handle(cx);
+            w.focus(&title, cx);
+        }
         let Some(making) = self.making(cx) else {
             return stack();
         };
@@ -275,6 +299,7 @@ impl Render for MakeCard {
             && making.column().is_some()
             && !self.title.value(cx).trim().is_empty()
             && unknown.is_none()
+            && is_read
             && !going;
         let title = self.title.value(cx).to_string();
         let problem = self.problem.clone();
@@ -301,8 +326,12 @@ impl Render for MakeCard {
             // Nobody changes it on its way, because the card has what was sent.
             .child(match (unknown, going) {
                 (Some(unknown), _) => unknown,
-                (None, false) => stack().child(self.title.show(look.colors, w, cx)),
                 (None, true) => stack().child(look.text("title.sent", title)),
+                (None, false) if is_read => stack().child(self.title.show(look.colors, w, cx)),
+                (None, false) => {
+                    let words = "Looking for the title you wrote before…";
+                    stack().child(look.status("title.wait", words).track_focus(&self.focus))
+                }
             })
             .children(problem.map(|words| look.problem("problem", words)))
             .children(sees.map(|words| look.status("question", words)))

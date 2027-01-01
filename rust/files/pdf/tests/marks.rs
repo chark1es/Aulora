@@ -8,7 +8,7 @@ mod marks;
 use aulora_pdf::{Flatten, Gone, Highlight, Limits, Mark, Point, Session};
 use common::*;
 use fixtures::document::{Sheet, file, mixed, simple};
-use fixtures::{FORMS, Form};
+use fixtures::{FORMS, File, Form};
 use marks::{comment, ink};
 
 fn at(x: f64, y: f64) -> Point {
@@ -314,6 +314,117 @@ fn a_page_shows_the_same_until_something_but_a_mark_changes_it() {
         let mut other = made();
         other.set(3, "<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>");
         assert!(!same(&other.build(form), 0), "{form:?}");
+    }
+}
+
+/// Two pages of a form. The first has an amount, whose value is that of the field above it, a box
+/// to tick that leads back to its page, and a link. The second has a name.
+fn filled() -> File {
+    let sheet = |annotations: &str| Sheet {
+        extra: format!("/Annots [{annotations}]"),
+        ..Sheet::default()
+    };
+    let mut made = file(&[sheet("41 0 R 42 0 R 43 0 R"), sheet("44 0 R")]);
+    made.add(
+        1,
+        "/AcroForm << /Fields [40 0 R 42 0 R 44 0 R] /DA (/Helv 12 Tf 0 g) \
+         /DR << /Font << /Helv 3 0 R >> >> >>",
+    );
+    made.set(40, "<< /FT /Tx /T (amount) /V (10) /Kids [41 0 R] >>");
+    let widget = "/Type /Annot /Subtype /Widget /F 4";
+    made.set(
+        41,
+        format!("<< {widget} /Parent 40 0 R /P 4 0 R /Rect [50 50 130 70] /AP << /N 50 0 R >> >>"),
+    );
+    made.set(
+        42,
+        format!(
+            "<< {widget} /FT /Btn /T (paid) /V /Off /AS /Off /P 4 0 R /Rect [50 90 60 100] \
+             /A << /S /GoTo /D [4 0 R /Fit] >> /AP << /N << /On 50 0 R /Off 51 0 R >> >> >>"
+        ),
+    );
+    made.set(
+        43,
+        "<< /Type /Annot /Subtype /Link /Rect [1 1 9 9] /Border [0 0 0] >>",
+    );
+    made.set(
+        44,
+        format!("<< {widget} /FT /Tx /T (name) /V (Mira) /P 6 0 R /Rect [50 50 130 70] >>"),
+    );
+    let look = "/Type /XObject /Subtype /Form /BBox [0 0 80 20]";
+    made.stream(50, look, b"1 0 0 rg 0 0 40 20 re f");
+    made.stream(51, look, b"");
+    made
+}
+
+fn swap(made: &mut File, number: u32, from: &str, to: &str) {
+    let body = made.body(number).to_owned();
+    assert!(body.contains(from), "no {from} in {body}");
+    made.set(number, body.replace(from, to));
+}
+
+/// What is filled in is an annotation too, and a mark can be about it.
+#[test]
+fn a_page_shows_something_else_when_a_field_on_it_does() {
+    type Change = fn(&mut File);
+    let first: [(&str, Change); 9] = [
+        ("a value", |f| swap(f, 40, "(10)", "(99)")),
+        ("a look", |f| {
+            let entries = "/Type /XObject /Subtype /Form /BBox [0 0 80 20]";
+            f.stream(50, entries, b"0 0 1 rg 0 0 40 20 re f");
+        }),
+        ("a tick", |f| swap(f, 42, "/AS /Off", "/AS /On")),
+        ("a place", |f| swap(f, 41, "[50 50", "[40 50")),
+        ("a hidden field", |f| swap(f, 41, "/F 4", "/F 2")),
+        ("one field less", |f| swap(f, 4, "42 0 R", "")),
+        ("one in place of another", |f| {
+            swap(f, 4, "42 0 R", "44 0 R")
+        }),
+        ("the letters of all", |f| {
+            swap(f, 1, "/Helv 12 Tf", "/Helv 6 Tf")
+        }),
+        ("no form around them", |f| swap(f, 1, "/AcroForm", "/Other")),
+    ];
+    for form in FORMS {
+        let before = filled().build(form);
+        let same = |after: &[u8], page: usize| {
+            let (after, before) = (open(after), open(&before));
+            after.shows_same(&before, &[page]).unwrap()
+        };
+        for (what, change) in first {
+            let mut made = filled();
+            change(&mut made);
+            assert!(!same(&made.build(form), 0), "{form:?}: {what}");
+        }
+        // What is filled in on another page is no reason to stop.
+        let mut made = filled();
+        swap(&mut made, 44, "(Mira)", "(Jo)");
+        let made = made.build(form);
+        assert!(same(&made, 0) && !same(&made, 1), "{form:?}");
+        // What a field does isn't seen, and a link is no field.
+        let mut made = filled();
+        swap(&mut made, 42, "/Fit", "/FitB");
+        swap(&mut made, 43, "[1 1 9 9]", "[2 2 8 8]");
+        assert!(same(&made.build(form), 0), "{form:?}");
+    }
+}
+
+/// Two people can write on the same form, as long as nobody fills it in meanwhile.
+#[test]
+fn marks_of_others_on_a_form_change_nothing_of_what_it_shows() {
+    for form in FORMS {
+        let before = filled().build(form);
+        let marks = [
+            Mark::Ink(ink(0, "line")),
+            Mark::Comment(comment(0, "note")),
+            Mark::Highlight(highlight(0, [50.0, 50.0, 130.0, 70.0], "mark")),
+        ];
+        let marked = annotate(&before, &marks).unwrap();
+        let (now, was) = (open(&marked), open(&before));
+        assert!(now.shows_same(&was, &[0, 1]).unwrap(), "{form:?}");
+        assert!(was.shows_same(&now, &[0, 1]).unwrap(), "{form:?}");
+        let without = change(&marked, &[], &[gone(0, "note", ASKS)]).unwrap();
+        assert!(open(&without).shows_same(&now, &[0]).unwrap(), "{form:?}");
     }
 }
 

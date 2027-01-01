@@ -250,6 +250,15 @@ pub fn edit(message: &Sent, body: &str) -> Edit {
     }
 }
 
+/// The same by someone who began with this revision of the text.
+pub fn correct(message: &Sent, seen: i64, body: &str) -> Correct {
+    Correct {
+        message: message.id.clone(),
+        body: body.into(),
+        seen: Some(seen),
+    }
+}
+
 pub fn pin(message: &Sent, pinned: bool) -> Pin {
     Pin {
         message: message.id.clone(),

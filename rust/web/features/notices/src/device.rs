@@ -33,6 +33,8 @@ const MONTH: i64 = 30 * 24 * 60 * 60 * 1000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum State {
     Unknown,
+    /// The server didn't say how it is. Somebody has to ask again.
+    Lost,
     Off,
     Working,
     On,
@@ -54,6 +56,10 @@ struct Device {
     missed: Shared<bool>,
     key: StoredValue<Option<String>>,
     user: StoredValue<Option<Id>>,
+    /// Another one with each account, so that a late answer isn't used for the next.
+    turn: StoredValue<u32>,
+    /// Somebody is finding out how it is.
+    looks: StoredValue<bool>,
     /// Grows when the list of devices is another one.
     changed: Shared<u32>,
 }
@@ -103,6 +109,8 @@ pub(crate) fn make() {
         missed: Shared::new(false),
         key: StoredValue::new(None),
         user: StoredValue::new(None),
+        turn: StoredValue::new(0),
+        looks: StoredValue::new(false),
         changed: Shared::new(0),
     }));
     let _ = window_event_listener_untyped("storage", |event| {
@@ -176,19 +184,40 @@ pub(crate) fn begin(shell: Shell, user: Option<Id>) {
     own.state.set(State::Unknown);
     own.problem.set(None);
     own.missed.set(false);
-    let Some(user) = user else { return };
+    own.turn.update_value(|turn| *turn = turn.wrapping_add(1));
+    own.looks.set_value(false);
+    look(shell);
+}
+
+/// Finds out how it is for whoever is signed in. What is known until then stays.
+fn look(shell: Shell) {
+    let own = here();
+    let Some(user) = own.user.get_value() else {
+        return;
+    };
+    if own.looks.get_value() {
+        return;
+    }
+    own.looks.set_value(true);
+    let turn = own.turn.get_value();
     spawn_local(async move {
-        let (state, problem) = match find(shell, &user).await {
-            Ok(state) => (state, None),
-            Err(problem) => (State::Off, Some(problem)),
-        };
+        let (state, problem) = find(shell, &user).await;
         // Someone else can have signed in meanwhile.
-        if own.user.with_value(|now| now.as_ref() == Some(&user)) {
-            own.state.set(state);
-            own.problem.set(problem);
-            own.changed.update(|n| *n = n.wrapping_add(1));
+        if own.turn.get_value() != turn {
+            return;
         }
+        own.looks.set_value(false);
+        own.state.set(state);
+        own.problem.set(problem);
+        own.changed.update(|n| *n = n.wrapping_add(1));
     });
+}
+
+/// Asks once more if the server didn't say it the last time.
+pub(crate) fn look_again(shell: Shell) {
+    if here().state.get_untracked() == State::Lost {
+        look(shell);
+    }
 }
 
 /// What the server said when it didn't take this browser. The browser allows notifications, so
@@ -200,8 +229,15 @@ fn untaken(failure: &Failure) -> String {
     )
 }
 
-/// An error is why it is off, for someone who had turned it on.
-async fn find(shell: Shell, user: &Id) -> Result<State, String> {
+/// Second is why nobody knows it, or why it is off for someone who had turned it on.
+async fn find(shell: Shell, user: &Id) -> (State, Option<String>) {
+    match found(shell, user).await {
+        Ok(state) => (state, None),
+        Err((state, why)) => (state, Some(why)),
+    }
+}
+
+async fn found(shell: Shell, user: &Id) -> Result<State, (State, String)> {
     match push::way() {
         Way::Open => {}
         Way::Blocked => return Ok(State::Blocked),
@@ -209,10 +245,8 @@ async fn find(shell: Shell, user: &Id) -> Result<State, String> {
         Way::None => return Ok(State::Unsupported),
     }
     let http = shell.http();
-    // Without an answer the next visit finds out.
-    let Ok(server) = http.ask(&GetPushSettings {}).await else {
-        return Ok(State::Unknown);
-    };
+    let lost = |failure: Failure| (State::Lost, failure.message);
+    let server = http.ask(&GetPushSettings {}).await.map_err(lost)?;
     let Some(key) = server.web_key else {
         return Ok(State::NoKey);
     };
@@ -222,9 +256,8 @@ async fn find(shell: Shell, user: &Id) -> Result<State, String> {
         Some((own, device)) if own == user.as_str() && push::allowed() => device.to_owned(),
         _ => return Ok(State::Off),
     };
-    let Ok(devices) = http.ask(&Devices {}).await else {
-        return Ok(State::On);
-    };
+    // Somebody can have taken it off the list, so without that nobody knows whether it is on.
+    let devices = http.ask(&Devices {}).await.map_err(lost)?;
     let known = devices.iter().any(|one| one.id.as_str() == device);
     let subscribed = push::is_subscribed().await;
     if !known && subscribed && !device.is_empty() {
@@ -235,7 +268,7 @@ async fn find(shell: Shell, user: &Id) -> Result<State, String> {
     }
     let found = match push::renew(&key).await {
         Ok(found) => found,
-        Err(_) => return Err(FAILED.to_owned()),
+        Err(_) => return Err((State::Off, FAILED.to_owned())),
     };
     match register(shell, user, found).await {
         Ok(()) => Ok(State::On),
@@ -247,7 +280,7 @@ async fn find(shell: Shell, user: &Id) -> Result<State, String> {
         {
             Ok(State::On)
         }
-        Err(failure) => Err(untaken(&failure)),
+        Err(failure) => Err((State::Off, untaken(&failure))),
     }
 }
 

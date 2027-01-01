@@ -1,4 +1,5 @@
-//! Choosing what to share. On Wayland the system asks by itself.
+//! Choosing what to share. On Wayland the system asks by itself, and only after this has asked
+//! about the sound.
 use super::{page::CallsView, pictures};
 use aulora_calls::words;
 use aulora_media::{
@@ -29,6 +30,9 @@ struct Choice {
 enum Found {
     Looking,
     Choices(Vec<Choice>),
+    /// The system shows its own list. It knows nothing of our sound and quality, so those are
+    /// chosen here first.
+    System,
     /// Why there is nothing to choose, and whether the system's settings help.
     Nothing(&'static str, bool),
 }
@@ -78,9 +82,8 @@ impl CallsView {
                         Ok(all) if all.is_empty() => {
                             Found::Nothing("There is nothing to share here.", false)
                         }
-                        // The system shows its own list.
                         Ok(all) if all.len() == 1 && all[0].id == SourceId::SystemPicker => {
-                            return this.share(SourceId::SystemPicker, cx);
+                            Found::System
                         }
                         Ok(all) => {
                             let choices = all.into_iter().map(|one| Choice {
@@ -127,6 +130,18 @@ impl CallsView {
                 });
                 let words = kit::status(colors, self.id("share.status"), *words, true);
                 [words.into_any_element()].into_iter().chain(open).collect()
+            }
+            Found::System => {
+                let words = "Next, your system asks which screen or window to share. Nobody sees \
+                    or hears anything before you have chosen one there.";
+                let goes_on =
+                    self.act("share.system", "Continue", Kind::Main, cx, |this, _, cx| {
+                        this.share(SourceId::SystemPicker, cx);
+                    });
+                vec![
+                    kit::note(colors, self.id("share.next"), words).into_any_element(),
+                    goes_on.into_any_element(),
+                ]
             }
             Found::Choices(choices) => {
                 let of = |kind: SourceKind, title: &'static str| {

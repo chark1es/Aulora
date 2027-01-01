@@ -10,6 +10,7 @@ mod field;
 mod grid;
 mod heights;
 mod icon;
+mod latest;
 mod menu;
 mod near;
 mod once;
@@ -26,6 +27,7 @@ pub use field::{Choice, Field, TextArea, TextField, Toggle, empties, focus_when_
 pub use grid::{Grid, GridCell};
 pub use heights::Heights;
 pub use icon::{IconButton, empty, icon};
+pub use latest::{Latest, Outcome};
 pub use menu::{Menu, MenuItem};
 pub use near::{follows, when_near};
 pub use once::{For, Show};

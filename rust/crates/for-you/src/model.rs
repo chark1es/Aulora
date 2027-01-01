@@ -52,6 +52,8 @@ pub struct Model {
     /// Plays the sound again and again.
     repeats: Option<Task<()>>,
     wake: Option<Task<()>>,
+    /// The app ends, see [`Self::close`]. Nothing is shown or heard any more.
+    is_closed: bool,
     _hears: [Option<Subscription>; 3],
 }
 
@@ -71,6 +73,7 @@ impl Model {
             rings_itself: false,
             repeats: None,
             wake: None,
+            is_closed: false,
             _hears: [
                 hear_all(cx, |this: &mut Self, told: &Told, cx| {
                     this.look_around(cx);
@@ -147,9 +150,12 @@ impl Model {
     }
 
     /// The app ends. A click on a notice couldn't lead anywhere then, so they go too. The next
-    /// start doesn't announce them again. Wait for the task before the end, if there is one.
+    /// start doesn't announce them again. Wait for the task before the end, if there is one. Servers can
+    /// go on telling things meanwhile, and nobody is told of those: that is for the next start.
     #[must_use = "they can stay on the screen without it"]
     pub fn close(&mut self, cx: &mut Context<Self>) -> Option<Task<()>> {
+        self.is_closed = true;
+        self.wake = None;
         self.rings.clear();
         self.ring(cx);
         for id in mem::take(&mut self.shown) {
@@ -217,6 +223,10 @@ impl Model {
         cx: &mut Context<Self>,
         call: impl FnOnce(&mut Notices, &mut Accounts, Now) -> Step,
     ) {
+        if self.is_closed {
+            // Otherwise it would count as told.
+            return;
+        }
         let notices = &mut self.notices;
         let step = decide(cx, |accounts, now| {
             let mut step = call(notices, accounts, now);

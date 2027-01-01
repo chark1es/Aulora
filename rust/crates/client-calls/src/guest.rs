@@ -19,6 +19,26 @@ pub fn code(fragment: &str) -> Option<&str> {
     well_formed(code, LINK_PREFIX).then_some(code)
 }
 
+/// What an address says about an invitation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Invitation<'a> {
+    /// Nothing, such as after the page was loaded again.
+    Missing,
+    Whole(&'a str),
+    /// Somebody has opened one, and a part of it got lost on the way. It is no reason to go on
+    /// with another one as if nothing had happened.
+    Broken,
+}
+
+/// Reads what stands behind the `#`. See [`code`].
+#[must_use]
+pub fn invitation(fragment: &str) -> Invitation<'_> {
+    if fragment.trim_start_matches('#').is_empty() {
+        return Invitation::Missing;
+    }
+    code(fragment).map_or(Invitation::Broken, Invitation::Whole)
+}
+
 /// The guest's own secret, from 32 random bytes of the system. Keep it for as long as
 /// the visit lasts, and before it is first sent: the same request again changes
 /// nothing, so a lost answer can be asked for once more.
@@ -296,6 +316,20 @@ mod tests {
         let short = &whole[..whole.len() - 1];
         for bad in ["", "#", "#agu_", &whole[1..], short, "#ags_0a"] {
             assert_eq!(code(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn half_an_invitation_is_not_the_same_as_none() {
+        let whole = format!("#{LINK_PREFIX}{}", "a7".repeat(32));
+        assert_eq!(invitation(&whole), Invitation::Whole(&whole[1..]));
+        for none in ["", "#", "##"] {
+            assert_eq!(invitation(none), Invitation::Missing);
+        }
+        let short = &whole[..whole.len() - 1];
+        let long = format!("{whole}0");
+        for broken in [short, long.as_str(), "#agu_", "#a"] {
+            assert_eq!(invitation(broken), Invitation::Broken, "{broken}");
         }
     }
 

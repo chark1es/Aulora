@@ -18,6 +18,8 @@ devices, and `administration`, which is the workspace and, for owners, the serve
 - **Something that isn't possible is still there,** with the reason below it.
 - **Unsaved texts belong to the model.** Closing a tab loses them only if it is the last one with settings of that
   account, and only then the shell asks.
+- **A tab outlives a session.** Once its person has signed in again, the same page goes on with the model of the new
+  account. What wasn't saved is offered for copying, and isn't in the fields any more.
 - **Whoever deploys a bot reads first what is different.** An AI client can write a revision and never deploy it.
   Such a page compares it with the one that runs, and shows long code in parts.
 - **Pictures of people and the logo** come from [`aulora-desktop-people`](../desktop-people/README.md), which loads and

@@ -159,8 +159,8 @@ fn a_note_that_is_not_kept_yet_outlives_the_last_view(cx: &mut TestAppContext) {
         let mark = cx.update(|cx| crate::unsaved_mark(access.number(), cx));
         assert!(mark.is_some());
         assert!(!is_kept(&access, cx));
-        let words = cx.update(|cx| crate::unwritten_words(access.number(), cx));
-        assert_eq!(words, ["Knows the boat house"]);
+        let notes = cx.update(|cx| crate::unwritten_notes(access.number(), cx));
+        assert_eq!(notes, [(id("theo"), "Knows the boat house".to_owned())]);
         // And so is whoever quits.
         assert!(
             cx.update(|cx| crate::unwritten_mark(access.number(), cx))
@@ -241,6 +241,38 @@ fn a_note_is_offered_for_copying_when_the_account_goes(cx: &mut TestAppContext) 
     stage.play(cx, Played::sign_out);
     assert_eq!(*stage.rescued.borrow(), ["Knows the boat house"]);
     assert!(model.read_with(cx, |model, _| model.people().is_none()));
+}
+
+/// The store has the words of one note, and only whoever it is about counts.
+#[gpui::test]
+fn the_same_words_about_somebody_else_are_another_note(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let access = cx.update(|cx| account(SERVER, cx).unwrap());
+    let model = stage.model(cx);
+    write(&model, "Knows the boat house", cx);
+    let found = Rc::new(RefCell::new(None));
+    let finds = found.clone();
+    cx.update(|cx| {
+        let look = |store: &mut aulora_storage::Store| {
+            let has = |about, text| crate::has_note(store, "user:mira", &id(about), text);
+            [
+                has("theo", "Knows the boat house"),
+                has("kai", "Knows the boat house"),
+                has("theo", "Knows the boat"),
+                // The name of a field, and the ID of whoever it is about.
+                has("theo", "text"),
+                has("theo", "theo"),
+            ]
+        };
+        let looks = access.store(look, cx);
+        cx.spawn(async move |_| {
+            let has = looks.await;
+            *finds.borrow_mut() = has;
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    assert_eq!(found.take(), Some([true, false, false, false, false]));
 }
 
 /// Whether the store has notes that nobody has saved.

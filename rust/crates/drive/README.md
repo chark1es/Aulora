@@ -35,7 +35,8 @@ One `Runner` for each account, where its `Accounts` is, and one `Keeper` beside 
    - `Read`: these bytes of a chosen file, for `Drive::read`. Nothing if the file is gone or has changed since.
    - `Reserve`: an unfinished file for one download, that no other one gets. Its place goes to `Drive::reserved`.
    - `Write`: this part of a download at its place, for `Drive::wrote_part` with the sum of all until there. A view has no
-     place, and says `Drive::wrote`. Only after `is_last` may anybody take it for the file.
+     place, and says `Drive::wrote`. Only after `is_last` may anybody take it for the file. If the disk has all of it and
+     can't give it its name, say `Drive::not_named`, and not that the part went wrong: that one is deleted.
    - `Look`: after a restart, whether what was written is there, for `Drive::there`. `None` if it isn't sure whose that is.
    - `Free` and `Drop`: a copy, or an unfinished download, that nobody needs any more.
 4. `says` is for the views, in order.
@@ -62,16 +63,25 @@ Lists, files and Google documents are opened by each view and closed by each. Al
   of what somebody typed, the rest is only added (`How::Add`) if it is about other lines. What a button offers counts only
   for the version that it was shown with (`PutOver`).
 - **What waits behind a save in a Google document goes on by itself only if nobody else was there.** Google can't always
-  prove that. Then the document is read again before anything else leaves, with up to four parts of a spreadsheet that the
-  person has seen, and compared with what they had on screen and what they have saved. If nothing else is another, what
+  prove that. Then the document is read again before anything else leaves, and compared with what they had on screen and what
+  they have saved. If nothing else is another, what
   waits leaves for that version, and so does a cell that is still open. Otherwise they are asked, once. Until then
   `Doc::saving` says that it isn't saved, and `Drive::unsaved_mark` counts it. In a spreadsheet only a formula
   waits for that: the server compares a plain value itself. A row, a column or a sheet that goes is never sent again by
   itself, since it takes along what nobody has seen here. After a restart nobody knows what was on screen, so
   the server says whether somebody has to look.
+- **No part of a spreadsheet that somebody has looked at is left out without a word.** Of a formula, the parts that it reads
+  are read again, with the one that it is typed into. If its words don't say what it reads, all parts that they have seen are. No
+  more than four are read for that. If it would take more, or if the app had to let go of one of them, they are asked. The
+  question says which sheet is another one. A part that was seen in an older version than the one that the formula goes to is
+  read again, too: the server would take it for the newest.
+- **In a presentation nothing goes on by itself from a revision that Google hasn't proved.** Two slides that look the same can
+  have changed places, and what is read here doesn't say so.
 - **What can't be written down is refused at once.** A record has 1 MB, so `Drive::decide` takes no more than `MOST_DECIDED`.
 - **A download never touches a file that isn't surely its own.** Its record has the place and a sum of what it has written.
   After a restart the app compares both, and if they don't fit it begins again somewhere else.
+- **A file that is there as a whole is never deleted because something went wrong.** If the disk can't give it its name, the app
+  says so with `Drive::not_named`, and people are told to rename it. Only `Drive::cancel` takes it away then.
 - **Everything that is on its way has a record of its own,** with its ID, what it is based on, its place on the disk and
   how it stands. **The network comes only after the store has said that the record is on the disk.** So a restart at any
   moment knows of it. If the device can't write, nothing leaves, and `Drive::is_unkept` says so.

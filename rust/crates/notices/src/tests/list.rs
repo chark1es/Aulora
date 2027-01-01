@@ -365,6 +365,13 @@ fn a_deleted_reply_leaves_no_thread_among_the_older_ones() {
 /// The list has the words of thirty.
 #[test]
 fn a_thread_without_words_can_be_seen_too() {
+    for others in [0, 19, 25, 150] {
+        sees_a_bare_thread(others);
+    }
+}
+
+/// So many others reply right after a new mention, which the list doesn't have yet.
+fn sees_a_bare_thread(others: usize) {
     let mut app = App::start();
     app.quit();
     for _ in 0..31 {
@@ -395,12 +402,18 @@ fn a_thread_without_words_can_be_seen_too() {
         message.thread = Some(thread.clone());
         message.mentions_me = true;
     });
+    // One answer has the newest twenty, and then the mention isn't among them.
+    for _ in 0..others {
+        app.add("general", "nina", "and on", |message| {
+            message.thread = Some(thread.clone());
+        });
+    }
     let number = app.number();
     app.call(|notices, accounts, now| notices.see(accounts, number, &bare.id, now));
     let (name, args) = app.settle_change(None);
     assert_eq!(name, "chat.see_thread");
     let root: i64 = thread.as_str()[1..].parse().unwrap();
-    assert_eq!(args, json!({"thread": thread, "seq": root + 1}));
+    assert_eq!(args, json!({"thread": thread, "seq": root + 1}), "{others}");
 }
 
 /// More than one answer has, and the mention is the last of them.

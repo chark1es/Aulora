@@ -80,6 +80,17 @@ impl Desk {
         self.own.insert(text.clone(), words);
     }
 
+    /// Frees the copies that wait for an answer which nobody can give any more. The folder that they
+    /// are in can go on with another sign-in to the same account.
+    fn retire(self) -> impl Iterator<Item = Chore> {
+        let Self { coming, owner, .. } = self;
+        let asks = coming.into_iter().filter_map(|coming| coming.asks);
+        asks.map(move |picked| Chore::Free {
+            owner: owner.clone(),
+            source: picked.source,
+        })
+    }
+
     fn forget(&mut self, text: &Text) {
         self.own.remove(text);
         self.began.remove(text);
@@ -252,8 +263,10 @@ impl Desks {
                 Some((account.number, owner.ok()?.storage_name()))
             })
             .collect();
-        self.desks
-            .retain(|number, _| there.iter().any(|(own, _)| own == number));
+        let is_gone = |number: &u64| there.iter().all(|(own, _)| own != number);
+        for (_, desk) in self.desks.extract_if(.., |number, _| is_gone(number)) {
+            out.chores.extend(desk.retire());
+        }
         for (number, owner) in there {
             if self.desks.contains_key(&number) {
                 continue;
@@ -327,16 +340,10 @@ impl Part for Desks {
         match told {
             Told::Ready { .. } | Told::SignedIn { .. } => self.settle(accounts, now),
             Told::Left { number, .. } => {
-                let gone = self.desks.remove(number);
                 let mut out = Outcome::default();
                 // Copies that nobody has sent yet. Signing out deletes the whole folder.
-                for coming in gone.iter().flat_map(|desk| &desk.coming) {
-                    let source = coming.asks.as_ref().map(|picked| picked.source.clone());
-                    let owner = gone.as_ref().map(|desk| desk.owner.clone());
-                    if let (Some(source), Some(owner)) = (source, owner) {
-                        out.chores.push(Chore::Free { owner, source });
-                    }
-                }
+                let gone = self.desks.remove(number);
+                out.chores.extend(gone.into_iter().flat_map(Desk::retire));
                 out
             }
             Told::News { number, .. }
@@ -932,16 +939,16 @@ impl Client {
         picked: Picked,
         now: Clock,
     ) -> Vec<Do> {
-        let Some(desk) = self.sections.board.get_mut(account) else {
+        let desk = self.sections.board.get_mut(account);
+        let card = desk.and_then(|desk| {
+            let at = desk.coming.iter().position(|own| own.file == file)?;
+            Some(desk.coming.remove(at).card)
+        });
+        let Some(card) = card else {
+            // Someone took it out meanwhile, or their session has ended.
+            self.free_copy(account, file, picked.source);
             return vec![];
         };
-        let Some(at) = desk.coming.iter().position(|own| own.file == file) else {
-            // Someone took it out meanwhile.
-            let (owner, source) = (desk.owner.clone(), picked.source);
-            self.rooms.chores.push(Chore::Free { owner, source });
-            return vec![];
-        };
-        let card = desk.coming.remove(at).card;
         self.with_boards(account, now, |boards, now| {
             // Whatever needed an answer has one by now.
             boards.attach(&card, picked, false, now).1
@@ -950,15 +957,13 @@ impl Client {
 
     /// False if someone took it out meanwhile. Then its copy goes, and there is nothing to ask.
     pub(crate) fn ask_about_for_card(&mut self, account: u64, file: u64, picked: Picked) -> bool {
-        let Some(desk) = self.sections.board.get_mut(account) else {
-            return false;
-        };
-        if let Some(own) = desk.coming.iter_mut().find(|own| own.file == file) {
+        let desk = self.sections.board.get_mut(account);
+        let own = desk.and_then(|desk| desk.coming.iter_mut().find(|own| own.file == file));
+        if let Some(own) = own {
             own.asks = Some(picked);
             return true;
         }
-        let (owner, source) = (desk.owner.clone(), picked.source);
-        self.rooms.chores.push(Chore::Free { owner, source });
+        self.free_copy(account, file, picked.source);
         false
     }
 

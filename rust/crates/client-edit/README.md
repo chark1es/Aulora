@@ -12,7 +12,8 @@ What isn't saved yet, and when others were faster, is in [`aulora-client-files`]
 | [`find`](src/find.rs) | Where words are in a text, in lines and in cells, and how far somebody is among them |
 | [`compare`](src/compare.rs) | Two versions side by side: where they differ, who has changed it since the version that both come from, and the steps that make one of both |
 | [`meanwhile`](src/meanwhile.rs) | What somebody typed into a Google document while others were faster, beside how it reads now, and the steps for what they choose |
-| [`same`](src/same.rs) | Whether a Google document that was read again is the old one with what this person has saved, and nothing else |
+| [`same`](src/same.rs) | Whether a Google document that was read again is the old one with what this person has saved, and nothing else. What steps for a spreadsheet change and read |
+| [`reads`](src/reads.rs) | Which cells a formula reads, if its words say that |
 | [`grid`](src/grid.rs) | Where the rows and columns of a table are: sizes, hidden ones, those that stay in sight, cells shown as one, and where scrolling and the keyboard lead |
 | [`canvas`](src/canvas.rs) | The shapes of a slide: which one is under the pointer, how it moves, grows, turns and is painted, by the pointer or the keyboard, and what to say about it |
 | [`dates`](src/dates.rs) | Which numbers of a workbook are a day or a time, by the format of their cell, and how they are shown |
@@ -97,9 +98,10 @@ steps that weren't saved and the document as it is now. Read that after the savi
 1. Begin with `first_picks`. **No place is chosen by itself,** also if it still reads as before: a paragraph and a box of a
    slide are known by their number and their words, and after another one went, the next can have both. `place` says what
    stands before each. If the same words stand elsewhere too, up to four places are offered.
-   That it says so elsewhere already never counts as done. Letters of several looks aren't replaced without a word either.
+   That it says so already never counts as done, not even at its own place: the next box can have been approved before. It is
+   in `rest` then, and only the person drops it. Letters of several looks aren't replaced without a word either.
    What only others have changed is no choice and always stays. A number whose cell shows numbers in another way by now
-   brings the format along that it was typed in.
+   brings the format along that it was typed in. `$20` isn't there already if the cell shows €20, or 20 as so many thousands.
    The same goes for a cell that reads as before: after a new row the same name is another cell, and a formula reads
    others. `is_as_before` says for which ones a client can offer one button. A text with
    several looks isn't one of them: whatever is typed over it has one.
@@ -111,4 +113,19 @@ steps that weren't saved and the document as it is now. Read that after the savi
    is faster once more, nothing is saved and it all comes back.
 5. If other cells of the same revision are here, make a new one, `recall` the old one and `carry` the choices over. So
    a choice for a cell stays when somebody scrolls away from it. Of a newer revision, only `carry` them over, and then
-   call `ask_again`: whoever took theirs for a cell has to look once more.
+   call `ask_again`: whoever took theirs looks once more for a cell, for words that stand in more than one paragraph, and for
+   letters of several looks. A choice doesn't stay either if the letters that would go look different since.
+
+## Whether a formula still means the same
+
+A formula that Google's side has refused, or that waits behind another save, goes to a newer version by itself only if nothing
+that somebody has seen and that counts for it is another. `same::touches` says what counts, and `same::is_only_mine` compares it:
+
+- **what each cell holds and shows,** also the result of a formula. That can come from a cell that isn't on screen. Another
+  result is fine only if all that the formula reads is here, and this person has changed some of it;
+- **which rows are hidden,** by hand or by a filter, and how wide the columns are. How high a row is follows what is typed
+  into it, so it only counts for whoever sets it (`same::is_kept`);
+- **what the columns are called,** which comes along with cells that are far below.
+
+If the words of a formula don't say what it reads, such as `INDIRECT` or a name, all that they have seen counts. Steps that set a
+colour or how a text wraps aren't compared at all: a client isn't told everything about those.

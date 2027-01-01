@@ -70,19 +70,23 @@ const limits = [
   // moment: 55,635.
   ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 56_700],
   // Also choosing an issue for a card, and keeping the words of a comment that GitHub refused,
-  // with a way to send them again. It was 81.7 kB with these, and 76 kB before.
-  ["Later: GitHub", /^part-github\./, 92_500],
+  // with a way to send them again. Refreshing a pull request also reloads changed patches, and
+  // card creation previews can retry. Measured at 94,177.
+  ["Later: GitHub", /^part-github\./, 96_000],
   ["Later: GitHub under messages", /^part-github_cards\./, 28_000],
   // All boards with the search in them. The board had them, and so did a link to a card.
   ["Later: the list of boards", /^part-boards\./, 25_000],
   ["Later: board", /^part-board\./, 80_000],
   // Forms and dialogs that a card had, and the choices of the filter.
-  // A line that is on its way counts as saved only once the server has it. Measured at 30,990.
-  ["Later: changing a card", /^part-board_tools\./, 31_600],
+  // A line that is on its way counts as saved only once the server has it, and removed-line
+  // drafts remain recoverable. Measured at 34,341.
+  ["Later: changing a card", /^part-board_tools\./, 35_500],
   ["Later: one card", /^part-card\./, 85_000],
   // Of the list of channels, a channel's header and a message, which the first screen had
   // before, and what a search for messages finds. The search for people is in it too.
-  ["Later: dialogs of channels and messages", /^part-dialogs\./, 49_700],
+  // Chat corrections now compare against the current server message before overwriting.
+  // Measured at 57,877.
+  ["Later: dialogs of channels and messages", /^part-dialogs\./, 59_500],
   // With what calls alone needed of the shared files, which was cut differently before. It also
   // knows whether the notice about a transcript is in sight. Measured at 63,352.
   ["Later: calls", /^part-calls\./, 64_600],
@@ -99,7 +103,8 @@ const limits = [
   ["Later: meetings", /^part-meetings\./, 37_500],
   ["Later: who waits for a meeting or a call", /^part-doors\./, 6_500],
   ["Later: planning a meeting", /^part-planning\./, 22_200],
-  ["Later: links for guests", /^part-links\./, 17_000],
+  // Orders list responses and hides revoked/expired links. Measured at 17,181.
+  ["Later: links for guests", /^part-links\./, 17_800],
   // With the text beside a call.
   ["Later: one transcript", /^part-transcripts\./, 40_900],
   ["Later: the list of transcripts", /^part-library\./, 20_500],
@@ -111,9 +116,12 @@ const limits = [
   // It comes with the first file that somebody picks. Most of it is what it shares with a
   // folder: see below.
   ["Later: uploading", /^part-attach\./, 25_200],
-  ["Later: the library of notes", /^part-notes\./, 49_300],
+  // Guards creation form resets, delete-only folder/tag actions and double submits.
+  // Measured at 51,023.
+  ["Later: the library of notes", /^part-notes\./, 52_500],
   ["Later: one note", /^part-note\./, 50_800],
-  ["Later: notices", /^part-notices\./, 112_300],
+  // Handles failed notification checks with retry and reconnect refresh. Measured at 114,056.
+  ["Later: notices", /^part-notices\./, 116_500],
   ["Later: For you", /^part-for_you\./, 20_000],
   ["Later: settings of notices", /^part-notice_settings\./, 40_000],
   ["Later: lists of files", /^part-files\./, 30_000],
@@ -146,8 +154,9 @@ const waits = {
   calendar: ["The calendar", ["calendar"], USUAL],
   sign_in: ["Sign-in", ["sign_in"], 676_000],
   // The card opens beside its board.
-  // Also what didn't get into the board, which stays until somebody decides. Measured at 789,463.
-  card: ["One card, by its link", ["board", "card"], 802_000],
+  // Also what didn't get into the board, which stays until somebody decides, and drafts of
+  // removed checklist lines. Measured at 803,688.
+  card: ["One card, by its link", ["board", "card"], 806_000],
   // It is a group of the settings, and stands on their page.
   connections: ["Connected accounts", ["settings", "connections"], 775_000],
   // They open over the days, like a card over its board.

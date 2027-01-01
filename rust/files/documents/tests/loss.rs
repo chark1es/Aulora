@@ -4,9 +4,11 @@
 mod common;
 mod fixtures;
 
-use aulora_documents::{Edit, Format, Limits, Loss, SheetEdit, SlideEdit, WordEdit};
-use common::{open, paragraphs, set, text};
-use fixtures::{letter, show, unzip, workbook, zip};
+use aulora_documents::{
+    CellContent, Edit, Format, Limits, Loss, Outcome, Scope, SheetEdit, SlideEdit, WordEdit,
+};
+use common::{open, paragraphs, set, sheets, text};
+use fixtures::{letter, results, show, unzip, workbook, zip};
 
 /// The package with some text of one part changed.
 fn changed(bytes: &[u8], name: &str, from: &str, to: &str) -> Vec<u8> {
@@ -273,4 +275,37 @@ fn what_a_formula_reads_is_told_by_its_sheets_and_cells() {
             .any(|own| own.contains("FixedCosts"))
     );
     assert_ne!(defined(&budget), defined(&shifted));
+}
+
+/// The cells, the place and the columns of a table can all be the same, and a formula that names a
+/// column reads other rows of it.
+#[test]
+fn a_table_stands_for_other_rows_with_other_headers_and_totals() {
+    let base = results::wired();
+    let table = |to: &str| changed(&base, "xl/tables/table1.xml", " totalsRowCount=\"1\"", to);
+    let defined = |bytes: &[u8]| open(Format::Xlsx, bytes).defined().unwrap();
+    let formula = ("Data", (1, 4), "SUM(Costs[Cost])");
+    let reads = |bytes: &[u8]| open(Format::Xlsx, bytes).reads(&[formula]).unwrap();
+    let sum = |bytes: &[u8]| {
+        let all = open(Format::Xlsx, bytes).calculate(Scope::All).unwrap();
+        all.into_iter()
+            .find(|own| own.cell == "D1")
+            .unwrap()
+            .outcome
+    };
+    let number = |number| Outcome::Value(CellContent::Number(number));
+    assert_eq!(sum(&base), number(5.0));
+    let without_totals = table("");
+    assert_eq!(sum(&without_totals), number(10.0));
+    let without_headers = table(" headerRowCount=\"0\" totalsRowCount=\"1\"");
+    for other in [&without_totals, &without_headers] {
+        assert_eq!(sheets(other), sheets(&base));
+        assert_eq!(reads(other), reads(&base), "only the definition tells");
+        assert!(reads(other)[0].as_ref().unwrap().by_name);
+        assert_ne!(defined(other), defined(&base));
+    }
+    assert_ne!(defined(&without_totals), defined(&without_headers));
+    // What a file leaves out is the same as what it then means.
+    let said = table(" headerRowCount=\"1\" totalsRowCount=\"1\"");
+    assert_eq!(defined(&said), defined(&base));
 }

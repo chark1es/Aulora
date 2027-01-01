@@ -63,6 +63,9 @@ pub fn library(shell: Shell) -> AnyView {
     });
     let creates = Memo::new(move |_| shelf.may(|rights| rights.create().is_ok()));
     let edits = Memo::new(move |_| shelf.may(|rights| rights.edit().is_ok()));
+    // Something in the dialogs of a note, a folder or a tag is for this person.
+    let acts =
+        Memo::new(move |_| shelf.may(|rights| rights.edit().is_ok() || rights.delete().is_ok()));
     let here_name = move || {
         let named = which.with(|which| match which {
             Which::All => Some(Some("All notes".to_owned())),
@@ -131,7 +134,7 @@ pub fn library(shell: Shell) -> AnyView {
     let coming = move || shelf.read(|shelves| shelves.next().is_some()) == Some(true);
     let heading = fresh_id("notes");
     let row = move |note: NoteSummary| {
-        view! { <Row note order tags edits=edits chosen dragged /> }
+        view! { <Row note order tags edits acts chosen dragged /> }
     };
     view! {
         <div class="library">
@@ -170,7 +173,7 @@ pub fn library(shell: Shell) -> AnyView {
             </Show>
             <Show when=move || shelf.read(|_| ()).is_some()>
                 <div class="shelves">
-                    <Places shelf which dragged folder tag edits />
+                    <Places shelf which dragged folder tag acts />
                     <section aria-labelledby=heading.clone()>
                         <h2 id=heading.clone()>{here_name}</h2>
                         // One note has no order.
@@ -218,6 +221,7 @@ fn Row(
     #[prop(into)]
     tags: Signal<Vec<Tag>>,
     edits: Memo<bool>,
+    acts: Memo<bool>,
     chosen: RwSignal<Option<Id>>,
     dragged: RwSignal<Option<Id>>,
 ) -> impl IntoView {
@@ -266,15 +270,17 @@ fn Row(
             <p class="hint">
                 {move || workspace().name(&editor)} " · " {time}
             </p>
-            <button
-                class="more"
-                type="button"
-                aria-haspopup="dialog"
-                aria-label=format!("Actions for {named}")
-                on:click=move |_| chosen.set(Some(id.get_value()))
-            >
-                {icon(icons::MORE)}
-            </button>
+            <Show when=move || acts.get()>
+                <button
+                    class="more"
+                    type="button"
+                    aria-haspopup="dialog"
+                    aria-label=format!("Actions for {named}")
+                    on:click=move |_| chosen.set(Some(id.get_value()))
+                >
+                    {icon(icons::MORE)}
+                </button>
+            </Show>
         </li>
     }
 }
@@ -287,7 +293,7 @@ fn Places(
     dragged: RwSignal<Option<Id>>,
     folder: RwSignal<Option<Folder>>,
     tag: RwSignal<Option<Tag>>,
-    edits: Memo<bool>,
+    acts: Memo<bool>,
 ) -> impl IntoView {
     // A folder takes a note that is dropped on it, and so does "no folder".
     let over = RwSignal::new(None::<Which>);
@@ -348,7 +354,7 @@ fn Places(
         view! {
             <li class="item">
                 {entry(Which::Folder(one.folder.id), name, one.depth)}
-                <Show when=move || edits.get()>
+                <Show when=move || acts.get()>
                     <button
                         class="more"
                         type="button"
@@ -372,7 +378,7 @@ fn Places(
         view! {
             <li class="item">
                 {entry(Which::Tag(one.id), one.name, 0)}
-                <Show when=move || edits.get()>
+                <Show when=move || acts.get()>
                     <button
                         class="more"
                         type="button"

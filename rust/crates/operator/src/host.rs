@@ -303,6 +303,13 @@ impl Folder {
     pub fn state(&self) -> PathBuf {
         self.0.join("state")
     }
+    /// Whether this is the same folder, however either of them is written. One that isn't there
+    /// is another one.
+    pub fn is_at(&self, path: &str) -> bool {
+        let real = |path: &Path| std::fs::canonicalize(path).ok();
+        let (here, there) = (real(&self.0), real(Path::new(path)));
+        here.is_some() && here == there
+    }
     /// The settings. Fails where nothing is installed.
     pub fn load(&self) -> anyhow::Result<EnvFile> {
         ensure!(

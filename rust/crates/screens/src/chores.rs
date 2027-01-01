@@ -267,13 +267,17 @@ impl Helper {
     /// if it broke off, hangs, or could never begin. Files that somebody chose wait for each
     /// other, because they can be many and large, so say its number if it is for one. Those for
     /// messages and cards go ahead of those for Drive. Everything else has a thread of its own.
+    ///
+    /// `late` gets what is done after `tell` has heard that it hangs. Nobody waits for that any more,
+    /// so a file that was made goes there.
     pub fn apart<T: 'static>(
         &self,
         file: Option<u64>,
         work: impl FnOnce() -> T + Send + 'static,
         tell: impl FnOnce(Option<T>) + Send + 'static,
+        late: impl FnOnce(T) + Send + 'static,
     ) {
-        self.begin(file, Piece::new(|_| work(), tell, drop));
+        self.begin(file, Piece::new(|_| work(), tell, late));
     }
 
     fn begin(&self, file: Option<u64>, piece: Piece) {
@@ -1151,6 +1155,42 @@ mod tests {
         }
         assert!(!half.exists());
         assert!(helper.events().is_empty());
+    }
+
+    /// Such as the conversion of a photo that the camera has just taken.
+    #[test]
+    fn a_file_that_is_made_after_nobody_waits_for_it_goes() {
+        const SOON: Duration = Duration::from_secs(20);
+        let phone = Phone::new("late-apart");
+        let mut helper = phone.helper();
+        helper.crew = Crew::new("copy", 1, Duration::from_millis(100));
+        let into = phone.0.join("shot");
+        let (goes_on, waits) = channel::<()>();
+        let (tells, told) = channel();
+        let (frees, freed) = channel();
+        let made = into.clone();
+        helper.apart(
+            Some(1),
+            move || {
+                // Until the test lets go of the other end.
+                let _ = waits.recv();
+                fs::write(&made, b"a photo").unwrap();
+                made
+            },
+            move |made: Option<PathBuf>| tells.send(made.is_some()).unwrap(),
+            move |made: PathBuf| {
+                let was_there = made.exists();
+                fs::remove_file(made).unwrap();
+                frees.send(was_there).unwrap();
+            },
+        );
+        assert_eq!(told.recv_timeout(SOON), Ok(false), "it hangs");
+        assert!(!into.exists(), "there is nothing to delete yet");
+        drop(goes_on);
+        assert_eq!(freed.recv_timeout(SOON), Ok(true));
+        assert!(!into.exists());
+        // Nobody hears of it a second time.
+        assert!(told.recv().is_err());
     }
 
     #[test]

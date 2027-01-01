@@ -2,7 +2,7 @@
 //! here ever reaches a network.
 use crate::{
     chat::tests::{ELSEWHERE, HOME, Stage, hold_the_disk, kept},
-    desktop::tests::type_in,
+    desktop::tests::{close, type_in},
     people::id_of,
     people_tests::answer_later,
 };
@@ -535,6 +535,176 @@ fn a_note_that_no_store_took_is_there_after_the_next_sign_in(cx: &mut TestAppCon
     lapses_without_a_store(cx, note_about_theo, "Knows the boat house");
 }
 
+/// Mira begins a note about Theo that the disk doesn't take, and her session ends. It has this draft
+/// instead. Whether her note is offered once she is there again.
+fn offers_her_note_beside(slot: &'static str, text: &'static str, cx: &mut TestAppContext) -> bool {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    stage.rests(cx);
+    let goes_on = hold_the_disk(&stage, cx);
+    note_about_theo(&mut stage, cx);
+    cx.update(|cx| {
+        let number = stage.people.read(cx).accounts().all()[0].number;
+        let access = aulora_feature::numbered(number, cx).unwrap();
+        // As if none of her letters had arrived there.
+        let has = move |store: &mut Store| {
+            for (slot, text) in [("people.notes", ""), (slot, text)] {
+                store.save_long_draft("user:mira", slot, text).unwrap();
+            }
+        };
+        access.store(has, cx).detach();
+    });
+    ends(&stage, Some(SessionOver::PasswordChanged), cx);
+    drop(goes_on);
+    stage.rests(cx);
+    assert!(!cx.has_pending_prompt(), "nobody may read it now");
+    signs_in_as("mira", &mut stage, cx);
+    stage.rests(cx);
+    let asks = cx.pending_prompt();
+    asks.is_some_and(|(_, detail)| detail.contains("Knows the boat house"))
+}
+
+#[gpui::test]
+fn a_form_with_the_same_words_does_not_stand_for_a_note(cx: &mut TestAppContext) {
+    let event = r#"{"form":{"location":"Knows the boat house"}}"#;
+    assert!(offers_her_note_beside("connections.draft.event", event, cx));
+}
+
+#[gpui::test]
+fn a_note_with_the_same_words_about_somebody_else_is_another_one(cx: &mut TestAppContext) {
+    let notes = r#"{"kai":{"base":null,"text":"Knows the boat house"}}"#;
+    assert!(offers_her_note_beside("people.notes", notes, cx));
+}
+
+#[gpui::test]
+fn a_note_that_the_store_has_got_after_all_is_not_offered(cx: &mut TestAppContext) {
+    let notes = r#"{"theo":{"base":"","text":"Knows the boat house"}}"#;
+    assert!(!offers_her_note_beside("people.notes", notes, cx));
+}
+
+/// The first yes was about a form, and then the app finds a note that nobody can save. Whoever stays
+/// because of that has agreed to nothing.
+#[gpui::test]
+fn whoever_gives_quitting_up_is_asked_about_the_same_form_again(cx: &mut TestAppContext) {
+    if cfg!(target_os = "macos") {
+        // The app goes on without a window there.
+        return;
+    }
+    const FORM: &str = "Unfinished forms and message edits will be lost.";
+    let mut stage = without_a_store(cx);
+    note_about_theo(&mut stage, cx);
+    // A page that always has something to lose.
+    stage.go("editor", cx);
+    cx.run_until_parked();
+    assert!(!close(stage.window, cx));
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(question, "Close Aulora without saving your changes?");
+    assert!(detail.starts_with(FORM), "{detail}");
+    cx.simulate_prompt_answer("Discard and close");
+    stage.wait("the second question", cx, |_, cx| cx.has_pending_prompt());
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(question, "Quit Aulora without saving your changes?");
+    assert!(detail.starts_with(FORM) && detail != FORM, "{detail}");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!crate::session::has_agreed());
+
+    // The note is no problem any more, and nobody has touched the form.
+    cx.update(|cx| {
+        let number = stage.people.read(cx).accounts().all()[0].number;
+        let access = aulora_feature::numbered(number, cx).unwrap();
+        let model = aulora_desktop_people::Model::of(&access, cx);
+        model.update(cx, |model, cx| {
+            model.drive(cx, |people, accounts, now| {
+                people.undo_note(&fixtures::id("theo"));
+                people.tick(accounts, now)
+            });
+        });
+    });
+    for button in ["Cancel", "Discard and close"] {
+        cx.run_until_parked();
+        assert!(!close(stage.window, cx));
+        let (_, detail) = cx.pending_prompt().expect("the form is still there");
+        assert!(detail.starts_with(FORM), "{detail}");
+        cx.simulate_prompt_answer(button);
+    }
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
+}
+
+/// The disk still looks for the title that she gave a card before the last start, and she is quicker.
+#[gpui::test]
+fn the_title_of_a_card_waits_for_the_one_from_before(cx: &mut TestAppContext) {
+    const URL: &str = "https://github.com/ridgeline/maps/pull/7";
+    const TITLE: &str = "Title of the card";
+    let mut stage = Stage::new(cx);
+    let rights = [Permission::ViewKanban, Permission::EditKanban];
+    let mut workspace = workspace(false, &rights);
+    workspace["workspace"]["addons"] = json!(["github", "kanban"]);
+    stage.snapshot("workspace", 2, workspace, cx);
+    let github = json!([{
+        "service": "github", "state": "active", "id": "c1",
+        "account": {"id": "7", "name": "mira"}, "access": "write", "lost": null,
+        "connectedAt": null, "restingUntil": null,
+    }]);
+    stage.answer("connections.list", &github, cx);
+    stage.go("github/pull/ridgeline~maps~7", cx);
+    let detail = json!({
+        "item": {
+            "repository": "ridgeline/maps", "number": 7, "kind": "pull", "title": "Faster maps",
+            "state": "open", "draft": false, "url": URL, "author": "eli", "labels": [],
+            "updatedAt": "2027-01-15T08:00:00Z",
+        },
+        "body": "", "createdAt": "2027-01-15T08:00:00Z", "assignees": [], "comments": 0,
+        "pull": null,
+    });
+    stage.answer("github/item", &detail, cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    let slot = format!("connections.draft.card.{URL}");
+    let own = slot.clone();
+    let writes = move |store: &mut Store| {
+        let _ = store.save_draft("user:mira", &own, 0, "Lamps for print");
+    };
+    cx.update(|cx| access.store(writes, cx)).detach();
+    stage.rests(cx);
+
+    let goes_on = hold_the_disk(&stage, cx);
+    stage.page(cx);
+    stage.tab_to("Make a card", cx);
+    stage.press("enter", cx);
+    let page = stage.page(cx);
+    assert!(
+        page.contains("Looking for the title you wrote before"),
+        "{page}"
+    );
+    assert!(!page.contains(TITLE), "{page}");
+    type_in(stage.window, "Quick", cx);
+    drop(goes_on);
+    stage.wait("the title", cx, |this, cx| this.page(cx).contains(TITLE));
+    let page = stage.page(cx);
+    assert!(
+        page.contains("Lamps for print") && !page.contains("Quick"),
+        "{page}"
+    );
+    // The keyboard has waited for it.
+    assert_eq!(stage.focused(cx), TITLE);
+    type_in(stage.window, " and web", cx);
+    assert!(stage.page(cx).contains("and web"));
+    stage.rests(cx);
+    let (sender, found) = std::sync::mpsc::channel();
+    let look = move |store: &mut Store| {
+        sender
+            .send(store.draft("user:mira", &slot).unwrap().text)
+            .unwrap();
+    };
+    cx.update(|cx| access.store(look, cx)).detach();
+    let kept = found.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(
+        kept.contains("Lamps for print") && kept.contains("and web"),
+        "{kept}"
+    );
+}
+
 /// The disk is slow and then full, and her session ends in between. Nobody knew that it had refused
 /// anything when that happened.
 #[gpui::test]
@@ -935,8 +1105,8 @@ fn comes_to_the_ways(stage: &mut Stage, methods: &Value, cx: &mut TestAppContext
     shows_nothing(stage, cx);
 }
 
-/// The same through the whole sign-in, as this person.
-fn signs_in_as(user: &str, stage: &mut Stage, cx: &mut TestAppContext) {
+/// The same up to the press that sends the password.
+fn sends_a_password(stage: &mut Stage, cx: &mut TestAppContext) {
     let methods = json!({"local": true, "register": false, "minPasswordLength": 12,
         "providers": []});
     comes_to_the_ways(stage, &methods, cx);
@@ -945,8 +1115,193 @@ fn signs_in_as(user: &str, stage: &mut Stage, cx: &mut TestAppContext) {
     stage.tab_to("Password", cx);
     type_in(stage.window, "not a real one", cx);
     stage.press("enter", cx);
+}
+
+/// The server takes it, for this person.
+fn is_let_in(user: &str, stage: &mut Stage, cx: &mut TestAppContext) {
     let session = json!({"type": "session", "user": user, "session": "s2", "token": "newer"});
     stage.answer("auth/sign-in", &session, cx);
+}
+
+/// The same through the whole sign-in, as this person.
+fn signs_in_as(user: &str, stage: &mut Stage, cx: &mut TestAppContext) {
+    sends_a_password(stage, cx);
+    is_let_in(user, stage, cx);
+}
+
+fn number_of(stage: &Stage, cx: &mut TestAppContext) -> u64 {
+    cx.update(|cx| stage.people.read(cx).accounts().all()[0].number)
+}
+
+/// Her session is over. In one window she is signing in again, and in another one she is asked whether
+/// the account goes from this computer.
+fn comes_and_goes(stage: &mut Stage, cx: &mut TestAppContext) -> u64 {
+    writes_and_is_signed_out(stage, cx);
+    stage.rests(cx);
+    sends_a_password(stage, cx);
+    let asks = |_: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+        cx.emit(AccountRequest::SignOut);
+    };
+    stage.window.update(cx, asks).unwrap();
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    let (question, _) = cx.pending_prompt().unwrap();
+    assert!(
+        question.starts_with("Remove your account in "),
+        "{question}"
+    );
+    number_of(stage, cx)
+}
+
+/// The server lets her in only after the yes, while the app still looks what would be lost. Neither goes
+/// on with what she has just given up.
+#[gpui::test]
+fn a_sign_in_during_the_last_look_brings_nothing_back(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    let number = comes_and_goes(&mut stage, cx);
+    let (goes_on, waits) = std::sync::mpsc::channel::<()>();
+    let busy = move |_: &mut Store| {
+        let _ = waits.recv();
+    };
+    cx.update(|cx| access.store(busy, cx)).detach();
+    cx.simulate_prompt_answer("Remove");
+    cx.run_until_parked();
+    let socket = stage.socket;
+    is_let_in("mira", &mut stage, cx);
+    stage.wait("nothing", cx, |_, _| true);
+    assert_eq!(number_of(&stage, cx), number, "she has said yes already");
+    assert_eq!(stage.socket, socket);
+
+    drop(goes_on);
+    stage.wait("the new connection", cx, |this, _| this.socket != socket);
+    assert!(!cx.has_pending_prompt(), "one yes is enough");
+    assert_ne!(number_of(&stage, cx), number);
+    stage.frames.clear();
+    stage.arrives("s2", cx);
+    stage.rests(cx);
+    for _ in 0..40 {
+        cx.executor().advance_clock(Duration::from_millis(50));
+        stage.wait("a moment", cx, |_, _| true);
+    }
+    assert!(stage.left("chat.send").is_empty(), "{:?}", stage.frames);
+    let page = stage.page(cx);
+    assert!(!page.contains("On my way") && !page.contains("Half a thought"));
+}
+
+/// The same, but something was written that she hasn't agreed to lose. So the account stays, with the new
+/// sign-in, and the next question is about that one.
+#[gpui::test]
+fn a_sign_in_during_the_last_look_goes_on_if_the_account_stays(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    let number = comes_and_goes(&mut stage, cx);
+    let (goes_on, waits) = std::sync::mpsc::channel::<()>();
+    let writes = move |store: &mut Store| {
+        let _ = waits.recv();
+        let saved = store.save_long_draft("user:mira", "people.notes", "{\"theo\": {}}");
+        saved.unwrap();
+    };
+    cx.update(|cx| access.store(writes, cx)).detach();
+    cx.simulate_prompt_answer("Remove");
+    cx.run_until_parked();
+    is_let_in("mira", &mut stage, cx);
+    assert_eq!(number_of(&stage, cx), number);
+    drop(goes_on);
+    stage.wait("the next question", cx, |_, cx| cx.has_pending_prompt());
+    let (question, _) = cx.pending_prompt().unwrap();
+    assert!(question.starts_with("Sign out of "), "{question}");
+    assert_ne!(number_of(&stage, cx), number);
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!stage.page(cx).contains("Remove from this computer"));
+}
+
+/// She is signed in again before she answers. The question was about the session before.
+#[gpui::test]
+fn an_answer_about_an_earlier_session_is_asked_for_again(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let number = comes_and_goes(&mut stage, cx);
+    is_let_in("mira", &mut stage, cx);
+    stage.wait("the new sign-in", cx, |stage, cx| {
+        number_of(stage, cx) != number
+    });
+    cx.simulate_prompt_answer("Remove");
+    stage.wait("the next question", cx, |_, cx| cx.has_pending_prompt());
+    let (question, _) = cx.pending_prompt().unwrap();
+    assert!(question.starts_with("Sign out of "), "{question}");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(is_signed_in(&stage, cx));
+}
+
+/// A tab with settings is open while her session ends, and she signs in again.
+fn comes_back_to(stage: &mut Stage, cx: &mut TestAppContext) {
+    ends(stage, Some(SessionOver::PasswordChanged), cx);
+    let socket = stage.socket;
+    signs_in_as("mira", stage, cx);
+    stage.wait("the new connection", cx, |this, _| this.socket != socket);
+    stage.arrives("s2", cx);
+}
+
+const NOBODY: &str = "Nobody is signed in here.";
+
+#[gpui::test]
+fn an_open_page_of_the_account_goes_on_after_the_next_sign_in(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.go("account/page/security", cx);
+    stage.answer("identity.me", &me(), cx);
+    stage.page(cx);
+    stage.tab_to("Current password", cx);
+    type_in(stage.window, "owner-owner", cx);
+    comes_back_to(&mut stage, cx);
+    stage.answer("identity.me", &me(), cx);
+    let page = stage.page(cx);
+    assert!(!page.contains(NOBODY), "{page}");
+    assert!(!page.contains("owner-owner"));
+    // And it does something again.
+    stage.tab_to("Current password", cx);
+    type_in(stage.window, "owner-owner", cx);
+    stage.tab_to("New password", cx);
+    type_in(stage.window, "newer-newer", cx);
+    stage.press("enter", cx);
+    stage.answer("auth/password", &Value::Null, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Your password is changed."), "{page}");
+}
+
+#[gpui::test]
+fn an_open_page_of_the_administration_goes_on_after_the_next_sign_in(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.snapshot("workspace", 2, workspace(true, &[]), cx);
+    stage.go("administration/page/workspace", cx);
+    stage.answer("access.settings", &settings(), cx);
+    stage.page(cx);
+    stage.tab_to("Name", cx);
+    type_in(stage.window, " Ltd", cx);
+    comes_back_to(&mut stage, cx);
+    // What wasn't saved is offered, and isn't in the field.
+    stage.wait("her words", cx, |_, cx| cx.has_pending_prompt());
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert!(detail.contains("Ridgeline Ltd"), "{detail}");
+    cx.simulate_prompt_answer("Discard");
+    cx.run_until_parked();
+    stage.snapshot("workspace", 2, workspace(true, &[]), cx);
+    stage.answer("access.settings", &settings(), cx);
+    let page = stage.page(cx);
+    assert!(!page.contains(NOBODY), "{page}");
+    assert!(!page.contains("Ridgeline Ltd"), "{page}");
+    assert!(page.contains("Days that the audit log is kept"), "{page}");
+    stage.tab_to("Name", cx);
+    type_in(stage.window, " Inc", cx);
+    stage.tab_to("Save", cx);
+    stage.press("enter", cx);
+    stage.wait("the new name", cx, |this, _| {
+        !this.left("access.update_workspace").is_empty()
+    });
+    let sent = stage.left("access.update_workspace")[0];
+    assert_eq!(sent["args"]["name"], "Ridgeline Inc");
 }
 
 /// What Mira's workspace has, and what she wrote there.

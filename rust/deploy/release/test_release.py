@@ -240,13 +240,55 @@ class Plan(unittest.TestCase):
         def run(title, conclusion, event="workflow_dispatch", status="completed"):
             return {"display_title": title, "conclusion": conclusion, "event": event, "status": status}
         part = run("Only a part: simulation, seed 7", "success")
-        self.assertEqual(release.newest([part, run("Rust files", "failure")]), "failure")
-        self.assertEqual(release.newest([part, run("Rust files", "success")]), "success")
+
+        def newest(*runs, name="rust-files.yml"):
+            return release.newest(name, runs)
+
+        self.assertEqual(newest(part, run("Rust files", "failure")), "failure")
+        self.assertEqual(newest(part, run("Rust files", "success")), "success")
         waits = run("Rust files", None, status="queued")
-        self.assertEqual(release.newest([waits, run("Rust files", "success")]), "queued")
-        # It leaves out what the change didn't touch.
-        self.assertIsNone(release.newest([part, run("A change", "success", "pull_request")]))
-        self.assertIsNone(release.newest([]))
+        self.assertEqual(newest(waits, run("Rust files", "success")), "queued")
+        # They leave out what the change didn't touch, and the long tests.
+        for event in ("pull_request", "merge_group", "push", "schedule"):
+            with self.subTest(event):
+                some = run("A change", "success", event)
+                self.assertIsNone(newest(part, some))
+                self.assertEqual(newest(some, run("Rust files", "failure")), "failure")
+        self.assertIsNone(newest())
+        # The one on main is whole for CI, and for nothing else.
+        on_main = run("A change", "success", "push")
+        self.assertEqual(newest(on_main, name="ci.yml"), "success")
+        self.assertIsNone(newest(run("A change", "success", "merge_group"), name="ci.yml"))
+
+    def test_a_green_merge_queue_is_no_release_check(self):
+        """Its commit can be the one on main, and then GitHub names its runs for that one too."""
+        env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_REF": "refs/tags/aulora-2.0.0", "GITHUB_SHA": "c"}
+
+        def checked(event):
+            """What `plan` makes of green runs that this has started."""
+            def gh(path, missing=None):
+                if "/actions/workflows/" not in path:
+                    return missing
+                self.assertIn("head_sha=c", path)
+                # CI runs on main by itself.
+                by = "push" if "/ci.yml/" in path else event
+                return {"workflow_runs": [
+                    {"display_title": "A change", "conclusion": "success", "event": by, "status": "completed"}]}
+
+            with (
+                mock.patch.dict("os.environ", env), mock.patch.object(release, "gh", gh),
+                mock.patch.object(release, "git", lambda *_: ""),
+                mock.patch.object(release, "decide", side_effect=Refused("enough")) as decide,
+                self.assertRaisesRegex(Refused, "enough"),
+            ):
+                release.plan()
+            return decide.call_args.args[0]["checks"]
+
+        with self.assertRaises(Refused) as refused:
+            release.decide(facts(checks=checked("merge_group")))
+        missing = re.findall(r"(\S+) is missing on this commit", str(refused.exception))
+        self.assertEqual(missing, [name for name in release.WORKFLOWS if name != "ci.yml"])
+        self.assertTrue(release.decide(facts(checks=checked("workflow_dispatch")))[0]["publish"])
 
     def test_no_workflow_is_forgotten(self):
         there = {file.name for file in (release.ROOT / ".github/workflows").glob("rust-*.yml")}

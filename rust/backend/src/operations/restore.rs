@@ -10,7 +10,7 @@ use super::{
 use crate::{
     Clock, Env, Settings, administration, attachments,
     files::{self, Checked},
-    installation, keys, migrations_of, modules, stopping,
+    installation, keys, migrations_of, modules, reseal, stopping,
 };
 use anyhow::{Context, anyhow, bail, ensure};
 use aulora_crypto::{FileHead, KeyState, Keyring, Status};
@@ -23,6 +23,11 @@ use std::{
     time::Duration,
 };
 
+/// What to do with a backup that isn't the way back from an update.
+const INSTEAD: &str = "Nothing was changed. To put a backup in place whenever you like, use \
+    `restore <name> --replace`. That looks whose it is and whether its keys and files are here, \
+    and `restore undo` goes back";
+
 /// Whoever works on a copy holds this lock, so that nobody else takes it for a leftover.
 const LOCK: &str =
     "SELECT pg_try_advisory_lock(hashtextextended('aulora.restore.' || $1::text, 0))";
@@ -33,8 +38,9 @@ pub(super) enum Mode {
     Trial,
     /// Put the copy in place. It sends nothing until `aulora go-live`.
     Replace,
-    /// The same installation goes back to a moment ago, as after a failed
-    /// update. Nothing ran since, so sessions and jobs go on.
+    /// The same installation goes back to the moment before an update that hasn't proved itself.
+    /// Nothing ran since, so sessions and jobs go on. No other backup may do that, because this
+    /// asks for less than the others: see [`Restore::leads_back`].
     Rewind,
 }
 
@@ -151,6 +157,18 @@ pub(super) async fn sealed_versions(pool: &PgPool) -> anyhow::Result<BTreeSet<St
     Ok(versions)
 }
 
+/// The same, and every older version that is registered and still needed for anything else, such as
+/// the receipts of commands. `with_files` is for a database whose files nobody reads here.
+async fn needed_versions(pool: &PgPool, with_files: bool) -> anyhow::Result<BTreeSet<String>> {
+    let mut versions = sealed_versions(pool).await?;
+    let older = reseal::needed(pool, with_files).await;
+    versions.extend(older.map_err(|e| anyhow!("{e:?}"))?);
+    if with_files {
+        versions.extend(attachments::sealing_versions(pool).await?);
+    }
+    Ok(versions)
+}
+
 /// The key versions of stored files, from the clear start of each.
 fn file_versions(archive: &Archive, manifest: &Manifest) -> (BTreeSet<String>, usize) {
     let (mut versions, mut other) = (BTreeSet::new(), 0);
@@ -204,6 +222,22 @@ fn check_keys(used: &BTreeSet<String>, ring: &Keyring, report: &mut Report) {
              `docker compose exec server /aulora remove-key {0}` forgets it once more",
             key.version
         ));
+    }
+}
+
+/// Only whether a server could start. Whatever needs an older key did so before too.
+fn check_active(ring: &Keyring, report: &mut Report) {
+    let active = ring.active_version();
+    for key in ring.readiness() {
+        if active.as_ref() == Some(&key.version)
+            && let KeyState::Blocked(e) = &key.state
+        {
+            report.locked = true;
+            report.problems.push(format!(
+                "data sealed with key version {} can't be read: {e}",
+                key.version
+            ));
+        }
     }
 }
 
@@ -475,6 +509,9 @@ impl<'a> Restore<'a> {
 
     pub async fn run(&self, name: &str, mode: Mode, force: bool) -> anyhow::Result<Report> {
         let manifest = self.archive.manifest(name)?;
+        if mode == Mode::Rewind {
+            self.leads_back(&manifest).await?;
+        }
         // They can be as large as the live one. But they are no reason not to restore.
         if let Err(e) = self.abandoned().await {
             eprintln!("the rest of an interrupted restore is still there: {e:#}");
@@ -617,6 +654,54 @@ impl<'a> Restore<'a> {
         }
     }
 
+    /// Fails unless this is the backup from before the update that is on trial here. Only then has
+    /// nobody written since, and only then may it take the place of the data without the looks of a
+    /// real restore. `auloractl` begins the trial before the new version touches the database, and
+    /// ends it when that is accepted. So a version may never rename what this reads.
+    pub async fn leads_back(&self, manifest: &Manifest) -> anyhow::Result<()> {
+        let live = &self.accounts.server.database;
+        ensure!(
+            database_exists(&self.admin, live).await?,
+            "there is no database {live}, so no update can have changed it. {INSTEAD}"
+        );
+        let pool = self.accounts.owner.pool().await?;
+        let found = async {
+            let trial = installation::trial_since(&pool).await?;
+            let workspace: Option<String> = sqlx::query_scalar("SELECT id FROM workspace")
+                .fetch_one(&pool)
+                .await?;
+            let backup: Option<String> = sqlx::query_scalar(
+                "SELECT name FROM backup_runs WHERE trigger = 'update' AND name IS NOT NULL
+                 ORDER BY requested_at DESC, id DESC LIMIT 1",
+            )
+            .fetch_optional(&pool)
+            .await?;
+            anyhow::Ok((trial, workspace, backup))
+        }
+        .await;
+        stopping::close(&pool).await;
+        let (trial, workspace, backup) = found.with_context(|| {
+            format!("the database {live} doesn't say whether an update is on trial. {INSTEAD}")
+        })?;
+        ensure!(
+            trial.is_some(),
+            "no update is on trial here, so people can have written since this backup, and \
+             --rewind would lose that. {INSTEAD}"
+        );
+        ensure!(
+            backup.as_ref() == Some(&manifest.name),
+            "the backup from before the update that is on trial is {}, and not {}. {INSTEAD}",
+            backup.as_deref().unwrap_or("unknown"),
+            manifest.name
+        );
+        ensure!(
+            workspace == manifest.workspace,
+            "this is a backup of another server, {}. {INSTEAD}",
+            manifest.origin
+        );
+        Ok(())
+    }
+
     async fn remove(&self, database: &str) -> anyhow::Result<()> {
         quoted(
             &self.admin,
@@ -685,8 +770,10 @@ impl<'a> Restore<'a> {
         self.migrate(copy, manifest, &mut report).await?;
         // The way back from a failed update leaves the storage alone. Whatever is lost there or
         // sealed with a lost key was so before the update too, and is no reason to stay with a
-        // version that doesn't work.
-        if mode != Mode::Rewind {
+        // version that doesn't work. But without the active key the old one wouldn't either.
+        if mode == Mode::Rewind {
+            self.can_start(copy, &mut report).await?;
+        } else {
             self.inspect(copy, manifest, &mut report).await?;
         }
         if mode == Mode::Trial {
@@ -786,8 +873,17 @@ impl<'a> Restore<'a> {
         self.accounts.prepare(copy).await
     }
 
+    /// Looks whether a server could start with this database.
+    pub async fn can_start(&self, copy: &str, report: &mut Report) -> anyhow::Result<()> {
+        let pool = self.accounts.owner.with_database(copy).pool().await?;
+        let ring = keys::inspect(&pool, &self.settings).await;
+        stopping::close(&pool).await;
+        check_active(&ring?, report);
+        Ok(())
+    }
+
     /// Looks at all of it.
-    async fn inspect(
+    pub async fn inspect(
         &self,
         copy: &str,
         manifest: &Manifest,
@@ -798,7 +894,7 @@ impl<'a> Restore<'a> {
         let wanted = references(&mut db).await?;
         drop(db);
         compare(&wanted, manifest, report);
-        let mut used = sealed_versions(&pool).await?;
+        let mut used = needed_versions(&pool, false).await?;
         let (in_files, unknown) = file_versions(&self.archive, manifest);
         used.extend(in_files);
         if unknown > 0 {
@@ -1032,11 +1128,13 @@ impl<'a> Restore<'a> {
             ..Report::default()
         };
         let pool = self.accounts.owner.with_database(&name).pool().await?;
-        let whole = self.fits(&pool, force, &mut report).await;
-        let renewed = renew_streams(&pool).await;
+        // It removes events, so only once nothing refuses. What is kept has to stay as it is.
+        let ready = match self.fits(&pool, force, &mut report).await {
+            Ok(true) => renew_streams(&pool).await.map(|()| true),
+            refused => refused,
+        };
         stopping::close(&pool).await;
-        if whole? {
-            renewed?;
+        if ready? {
             let kept = self.swap(&name, Mode::Replace).await?;
             report.exchanged = true;
             report.notes.push(format!(
@@ -1049,8 +1147,7 @@ impl<'a> Restore<'a> {
     /// Whether everything is here that the database from before a restore needs, to be live
     /// again: its keys, which can have been removed since, and its files.
     async fn fits(&self, pool: &PgPool, force: bool, report: &mut Report) -> anyhow::Result<bool> {
-        let mut used = sealed_versions(pool).await?;
-        used.extend(attachments::sealing_versions(pool).await?);
+        let used = needed_versions(pool, true).await?;
         check_keys(&used, &keys::inspect(pool, &self.settings).await?, report);
         if !report.may_go_on(force) {
             return Ok(false);

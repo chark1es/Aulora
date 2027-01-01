@@ -373,6 +373,9 @@ impl Rule {
 /// The start of a series and how long each time is.
 pub(super) struct Series<'a> {
     first: DateTime,
+    /// The moment itself, unless it is a whole day. In the hour that comes twice, the clock alone
+    /// doesn't say which of the two it is.
+    begins: Option<i64>,
     /// `None` for whole days.
     zone: Option<(&'a str, TimeZone)>,
     calendar: TimeZone,
@@ -389,6 +392,7 @@ impl<'a> Series<'a> {
                 let end: Date = end.parse().ok()?;
                 Some(Series {
                     first: first.at(0, 0, 0, 0),
+                    begins: None,
                     zone: None,
                     calendar,
                     length: i64::from(first.until(end).ok()?.get_days()).max(1),
@@ -399,6 +403,7 @@ impl<'a> Series<'a> {
                 let first = Timestamp::from_millisecond(*at).ok()?;
                 Some(Series {
                     first: tz.to_datetime(first),
+                    begins: Some(*at),
                     zone: Some((name.as_str(), tz)),
                     calendar,
                     length: (end - at).max(0),
@@ -417,8 +422,11 @@ impl<'a> Series<'a> {
 
     /// The time that begins at this local date and hour. An hour that a clock
     /// change skips moves on by the change, and one that comes twice is the
-    /// first of them, as RFC 5545 says.
+    /// first of them, as RFC 5545 says. Only the start of the series says itself which one it is.
     fn at(&self, local: DateTime) -> Option<i64> {
+        if self.begins.is_some() && local == self.first {
+            return self.begins;
+        }
         match &self.zone {
             Some((_, tz)) => Some(tz.to_zoned(local).ok()?.timestamp().as_millisecond()),
             None => midnight(local.date(), &self.calendar),
@@ -476,10 +484,12 @@ impl<'a> Series<'a> {
                     // Without a time it means the usual one.
                     (Until::Day(date), Some(_)) => self.at(date.to_datetime(self.first.time()))?,
                     (Until::Local(local), None) => midnight(local.date(), &self.calendar)?,
-                    (Until::Local(local), Some((_, own))) => {
-                        let zone = zone.as_ref().unwrap_or(own);
-                        zone.to_zoned(local).ok()?.timestamp().as_millisecond()
-                    }
+                    (Until::Local(local), Some((_, own))) => match &zone {
+                        Some(zone) if zone != own => {
+                            zone.to_zoned(local).ok()?.timestamp().as_millisecond()
+                        }
+                        _ => self.at(local)?,
+                    },
                 })
             })
             .collect()
@@ -773,6 +783,40 @@ mod tests {
             starts("2027-03-13T02:30", &[rule]),
             ["2027-03-13 02:30", "2027-03-14 03:30", "2027-03-15 02:30"]
         );
+    }
+
+    /// Clocks go back in Berlin on 31 October 2027, so 2:30 comes twice. This is the second one.
+    #[test]
+    fn a_series_begins_at_its_own_moment_in_the_hour_that_comes_twice() {
+        let berlin = |at| When::Time {
+            at,
+            zone: "Europe/Berlin".into(),
+        };
+        let (begins, hour) = (at("2027-10-31T02:30:00+01:00"), 3_600_000);
+        let both = (&berlin(begins), &berlin(begins + hour));
+        let range = (at("2027-10-01T00:00:00Z"), at("2027-11-15T00:00:00Z"));
+        let next = [
+            at("2027-11-07T02:30:00+01:00"),
+            at("2027-11-14T02:30:00+01:00"),
+        ];
+        let look = |lines: &[&str]| {
+            let lines: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
+            found(both, &lines, "UTC", range, 500).starts
+        };
+        let all = look(&["RRULE:FREQ=WEEKLY"]);
+        assert_eq!(all, [begins, next[0], next[1]]);
+        assert_eq!(look(&["RRULE:FREQ=WEEKLY;COUNT=2"]), [begins, next[0]]);
+        // The first time is there without a rule, too, and can be left out by its clock.
+        assert_eq!(look(&[]), [begins]);
+        let gone = "EXDATE;TZID=Europe/Berlin:20271031T023000";
+        assert_eq!(look(&["RRULE:FREQ=WEEKLY", gone]), next);
+
+        // One that only comes by there takes the first of the two, as the standard says.
+        let earlier = at("2027-10-24T02:30:00+02:00");
+        let both = (&berlin(earlier), &berlin(earlier + hour));
+        let lines = ["RRULE:FREQ=WEEKLY;COUNT=2".to_owned()];
+        let found = found(both, &lines, "UTC", range, 500).starts;
+        assert_eq!(found, [earlier, at("2027-10-31T02:30:00+02:00")]);
     }
 
     #[test]

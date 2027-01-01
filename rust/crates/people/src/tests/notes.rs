@@ -206,6 +206,21 @@ fn words_that_come_back_late_stand_beside_the_new_ones() {
 }
 
 #[test]
+fn what_is_kept_says_whose_note_it_is() {
+    let mut app = opened(None);
+    app.write("Knows the huts");
+    let notes: Vec<_> = app.people.unsaved_notes().collect();
+    let [(about, text)] = notes[..] else {
+        panic!("{notes:?}")
+    };
+    let kept = app.people.keep().unwrap();
+    assert!(crate::keeps_note(&kept, about, text));
+    assert!(!crate::keeps_note(&kept, &id("nobody"), text));
+    assert!(!crate::keeps_note(&kept, about, "Knows"));
+    assert!(!crate::keeps_note("", about, text));
+}
+
+#[test]
 fn a_note_that_cant_be_opened_isnt_an_empty_one() {
     let mut app = App::new();
     app.open_note();

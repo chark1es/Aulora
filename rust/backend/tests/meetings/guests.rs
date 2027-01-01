@@ -75,12 +75,9 @@ async fn a_guest_knocks_waits_and_comes_in() {
     );
     assert!(view.room.is_none());
     // Nothing else works from the lobby.
+    let asked = json!({"transcript": "t"});
     for path in [path::GRANT, path::RELAY, path::REPORT, path::TICKET] {
-        assert_eq!(
-            hall.post(path, &guest.token, &json!({})).await.0,
-            404,
-            "{path}"
-        );
+        assert_eq!(hall.post(path, &guest.token, &asked).await.0, 404, "{path}");
     }
     // Theo is in the call, but made no link and doesn't manage guests.
     let lobby = GetLobby { call: call.clone() };
@@ -209,6 +206,7 @@ async fn no_route_for_guests_repeats_what_it_could_not_read() {
         path::KNOCK,
         path::WATCH,
         path::MEDIA,
+        path::TICKET,
         path::OPT_OUT,
     ] {
         let (status, answer) = hall.post(path, "", &json!(sent)).await;

@@ -19,7 +19,7 @@ use aulora_client_notices::Cue as Bell;
 /// A short sound in a call, which the app computes and plays.
 pub use aulora_media::audio::Cue;
 use aulora_media::{
-    control::{CallId, CallKind, CallSnapshot, JoinTarget, Refusal},
+    control::{CallId, CallKind, CallSnapshot, Generation, JoinTarget, Refusal},
     engine::{CallView, Command, Engine, ParticipantView, Phase, TileKey},
     quality::Stage as Reduction,
     session::TranscriptNotice,
@@ -386,8 +386,10 @@ pub(crate) struct Calling {
     stage: Stage,
     /// The system's answer, once it was asked.
     pub microphone: Option<bool>,
-    /// They want to be heard, and have to be asked first.
-    pub wants: bool,
+    /// They want to be heard in this call, and have to be asked first.
+    pub wants: Option<Place>,
+    /// Where they were at the last look.
+    place: Option<Place>,
     /// The app has drawn the sentences about the transcript. They can only be read while the app
     /// is in front.
     notice_drawn: bool,
@@ -426,6 +428,39 @@ fn is_another(before: Option<&Which>, now: Option<&Which>) -> bool {
         // It got its ID.
         (Some((own, None)), Some((account, _))) => own != account,
         _ => before != now,
+    }
+}
+
+/// Someone's place in a call. Whatever the system has to be asked for belongs to the one that they
+/// had then: the next call can be there before the answer is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Place {
+    which: Which,
+    /// Nobody knows it while they are still on their way in.
+    seat: Option<Generation>,
+}
+
+impl Place {
+    fn of((account, view): &(u64, CallView)) -> Self {
+        let own = view.participants.iter().find(|one| one.is_self);
+        Self {
+            which: (*account, view.call.as_ref().map(|call| call.id.clone())),
+            seat: own.map(|own| own.row.generation),
+        }
+    }
+
+    /// Whether they are still there, or have arrived where they were on their way to.
+    pub fn is_still(&self, now: &Self) -> bool {
+        let is_seat = self.seat.is_none() || now.seat.is_none() || self.seat == now.seat;
+        !is_another(Some(&self.which), Some(&now.which)) && is_seat
+    }
+}
+
+impl Calling {
+    /// Where the person is now.
+    pub fn place(&self) -> Option<Place> {
+        let view = self.calls.as_ref()?.view()?;
+        (view.1.phase != Phase::Idle).then(|| Place::of(&view))
     }
 }
 
@@ -587,6 +622,7 @@ impl Client {
             Some(calls) => calls.work(&mut self.accounts, now),
             None => vec![],
         };
+        self.follow_place();
         self.look_at_stage();
         self.follow_talk();
         self.follow_seats();
@@ -666,7 +702,7 @@ impl Client {
             camera: calling.camera.describe(&view),
             screen: calling.screen.describe(&view),
             is_interrupted: view.interrupted,
-            wants_microphone: calling.wants,
+            wants_microphone: calling.wants.is_some(),
             transcript: view.transcription.as_ref().map(|_| Transcript {
                 sentence: words::TRANSCRIBED,
                 own_voice: words::own_voice(&view),
@@ -776,6 +812,60 @@ impl Client {
         sent.is_ok()
     }
 
+    /// The same only for the call where someone is now. The engine can have gone on to the next
+    /// one already, and drops it then.
+    pub(crate) fn order_here(&mut self, account: u64, command: Command) -> bool {
+        let place = self.calling.place();
+        let call = place.filter(|place| place.which.0 == account);
+        let command = match call.and_then(|place| place.which.1) {
+            Some(call) => Command::In(call, Box::new(command)),
+            None => command,
+        };
+        self.order(account, command)
+    }
+
+    /// The same for what the system has allowed in `asked`. False if they aren't there any more.
+    pub(crate) fn order_in(&mut self, asked: &Place, command: Command) -> bool {
+        let (account, call) = asked.which.clone();
+        let is_there = match self.calling.place() {
+            Some(now) => asked.is_still(&now),
+            // The server asks whether to move the call here first. What they want there counts
+            // once they have said yes to that.
+            None => {
+                let view = self.calling.calls.as_ref().and_then(Calls::view);
+                call.is_none() && view.is_some_and(|(own, _)| own == account)
+            }
+        };
+        if !is_there {
+            return false;
+        }
+        match call {
+            Some(call) => self.order(account, Command::In(call, Box::new(command))),
+            // They were on their way into it.
+            None => self.order_here(account, command),
+        }
+    }
+
+    /// Another call begins with the front camera, and without a wish from the last one. Not
+    /// before it is there: until then the last one goes on, and its people would see the other
+    /// side of the phone.
+    pub(crate) fn follow_place(&mut self) {
+        let Some(now) = self.calling.place() else {
+            // What they wanted ends in `check_call`.
+            self.calling.place = None;
+            return;
+        };
+        let before = self.calling.place.replace(now.clone());
+        if before.as_ref().is_some_and(|before| before.is_still(&now)) {
+            return;
+        }
+        let is_over = |asked: &mut Place| !asked.is_still(&now);
+        self.calling.wants.take_if(is_over);
+        self.calling.camera.moved(before.is_some(), &now);
+        self.calling.screen.moved(&now);
+        self.follow_tuning();
+    }
+
     /// Somebody signs out there. Nobody could hang up any more.
     pub(crate) fn leave_call(&mut self, account: u64) {
         let view = self.calling.calls.as_ref().and_then(Calls::view);
@@ -785,6 +875,7 @@ impl Client {
     }
 
     pub(crate) fn do_in_call(&mut self, account: u64, act: &Act) {
+        self.follow_place();
         match act {
             Act::Look(channel) => {
                 self.panes.push(account, Pane::Before(channel.clone()));
@@ -828,7 +919,7 @@ impl Client {
             Act::JoinSeen(on) => self.join_seen(*on),
             Act::Mirror(on) => self.mirror(*on),
             Act::Leave => {
-                self.calling.wants = false;
+                self.calling.wants = None;
                 self.calling.coming = None;
                 self.calling.camera.forget();
                 self.calling.screen.forget();
@@ -895,9 +986,20 @@ impl Client {
             JoinTarget::Channel { .. } | JoinTarget::Call(_) => None,
         };
         self.forget_answer();
-        self.calling.camera.forget();
-        // An answer about the microphone is for the call before.
-        self.calling.wants = false;
+        // Whatever the system still asks is for the call before.
+        self.calling.wants = None;
+        self.calling.screen.forget();
+        // That one goes on until the new one has let them in, and its people go on seeing what
+        // they see now. `follow_place` turns the camera around after that.
+        if self
+            .calling
+            .place()
+            .is_some_and(|own| own.which.1.is_some())
+        {
+            self.calling.camera.forget_wish();
+        } else {
+            self.calling.camera.forget();
+        }
         let joins_muted = self.calling.tuning.settings.join_muted;
         let joins_seen = self.calling.tuning.joins_seen && self.calling.camera.is_there();
         let settings = self.engine_settings();
@@ -959,7 +1061,7 @@ impl Client {
             self.speak(account);
         }
         // A phone shows one question at a time, and the one for the microphone came first.
-        let waits = self.calling.wants || !self.is_shown;
+        let waits = self.calling.wants.is_some() || !self.is_shown;
         let seen = |coming: &Coming| coming.seen;
         if self.calling.coming.as_ref().is_some_and(seen) && waits {
             return;
@@ -973,7 +1075,7 @@ impl Client {
     /// later: no late answer about the microphone, no call that they are on their way into, and
     /// no finger that is still on the button.
     fn fall_silent(&mut self) {
-        self.calling.wants = false;
+        self.calling.wants = None;
         if let Some(coming) = &mut self.calling.coming {
             coming.heard = false;
         }
@@ -984,11 +1086,11 @@ impl Client {
     fn speak(&mut self, account: u64) {
         match self.calling.microphone {
             Some(true) => {
-                self.order(account, Command::Mute(false));
+                self.order_here(account, Command::Mute(false));
             }
             // They can have changed their mind in the settings, so the app looks again.
             Some(false) | None => {
-                self.calling.wants = true;
+                self.calling.wants = self.calling.place();
                 self.hints.push(Hint::Microphone);
             }
         }
@@ -1110,11 +1212,10 @@ impl Client {
     /// The system's answer to [`Hint::Microphone`], or what it already knows.
     pub fn microphone(&mut self, allowed: bool, now: Now) -> Vec<Do> {
         self.calling.microphone = Some(allowed);
-        if std::mem::take(&mut self.calling.wants)
-            && let Some(account) = self.calling.calls.as_ref().and_then(Calls::view)
-        {
+        self.follow_place();
+        if let Some(asked) = self.calling.wants.take() {
             if allowed {
-                self.order(account.0, Command::Mute(false));
+                self.order_in(&asked, Command::Mute(false));
             } else {
                 self.tell(NO_MICROPHONE);
             }
@@ -1250,7 +1351,7 @@ impl Client {
             if next.is_none() {
                 self.calling.coming = None;
             }
-            self.calling.wants = false;
+            self.calling.wants = None;
             self.calling.camera.forget();
             self.calling.screen.forget();
             self.calling.accepted = None;

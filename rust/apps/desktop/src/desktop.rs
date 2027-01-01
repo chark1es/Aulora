@@ -1175,16 +1175,20 @@ impl Desktop {
         let Some(server) = server.filter(|_| !words.is_empty()) else {
             return;
         };
-        self.rescue(number, words.clone(), cx);
+        let texts = words.iter().map(|own| own.text.clone()).collect();
+        self.rescue(number, texts, cx);
         let desktop = self.clone();
         cx.spawn(async move |cx| {
             // Some of it was only on its way, or is given to the store right after this. Then it is
             // there again by itself.
             let has = cx.update(|cx| people.read(cx).stored(number, words));
-            let has = has.recv().await.unwrap_or_default();
-            let is_there =
-                |own: &Piece| own.server == server && has.iter().any(|it| *own.text == **it);
-            desktop.refused.borrow_mut().retain(|own| !is_there(own));
+            for text in has.recv().await.unwrap_or_default() {
+                // One for each, because the same words can also belong somewhere that has refused them.
+                desktop.drop_refused(&Piece {
+                    server: server.clone(),
+                    text: text.into(),
+                });
+            }
         })
         .detach();
     }
@@ -1428,6 +1432,9 @@ impl Desktop {
                     // Someone went on writing before they said yes.
                     return again(cx);
                 }
+                if !desktop.is_current(&server, number, cx) {
+                    return again(cx);
+                }
                 if deletes {
                     return desktop.delete((server, number), asked, Rc::new(again), cx);
                 }
@@ -1435,6 +1442,14 @@ impl Desktop {
             });
         })
         .detach();
+    }
+
+    /// Whether this is still the account of this server. Somebody can have signed in to it again, and an
+    /// answer about the one before says nothing about that one.
+    fn is_current(&self, server: &str, number: u64, cx: &App) -> bool {
+        let people = self.people.get().map(|people| people.read(cx));
+        let account = people.and_then(|people| people.account(server));
+        account.is_some_and(|account| account.number == number)
     }
 
     /// The one look between the yes and what follows from it. It begins at the yes: from then on nobody
@@ -1452,6 +1467,9 @@ impl Desktop {
         let Some(people) = self.people.get().cloned() else {
             return false;
         };
+        if !cx.update(|cx| self.is_current(server, number, cx)) {
+            return false;
+        }
         cx.update(|cx| {
             // A word that isn't chosen yet counts as written.
             aulora_ui_gpui::end_word(cx);
@@ -1482,6 +1500,10 @@ impl Desktop {
         if let Some(people) = self.people.get().cloned() {
             // The server decides now, and that page has to be there for a password.
             people.update(cx, |people, cx| people.release(number, cx));
+        }
+        if !self.is_current(&server, number, cx) {
+            // Somebody has signed in again during the last look, and nobody has asked them.
+            return again(cx);
         }
         let (desktop, name) = (Rc::downgrade(self), server.clone());
         let looks = move |cx: &mut App| {
@@ -2033,12 +2055,13 @@ impl Desktop {
                 };
                 let (_, now) = desktop.losing(Some(&shell), cx);
                 if asked.covers(&now) || !desktop.ask(Some(&shell), window, cx) {
-                    // It can have become the last window, which the next one
-                    // goes on with.
                     let work = asked.work.clone().into_iter();
                     let work = work.filter(|(id, _)| *id == shell.entity_id());
-                    shell.update(cx, |it, _| it.let_go(work.map(|(_, work)| work)));
                     if !desktop.stays_to_save(asked, cx) {
+                        // It can have become the last window, which the next one goes on with. Only
+                        // now: a window that stays until the disk has everything can stay for good, and
+                        // then nobody has agreed to anything.
+                        shell.update(cx, |it, _| it.let_go(work.map(|(_, work)| work)));
                         window.remove_window();
                     }
                 }
@@ -2825,7 +2848,7 @@ pub(crate) mod tests {
         assert!(!cx.has_pending_prompt());
     }
     /// What the window manager does. True if the window may go.
-    fn close(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> bool {
+    pub(crate) fn close(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> bool {
         let goes = VisualTestContext::from_window(window.into(), cx).simulate_close();
         if goes {
             let _ = window.update(cx, |_, window, _| window.remove_window());

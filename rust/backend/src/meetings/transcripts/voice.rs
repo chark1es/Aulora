@@ -66,19 +66,28 @@ impl Answer for GetAudioTicket {
     }
 }
 
-/// The same for a guest who was admitted to this call.
+/// The transcript that a guest names, if it is one of the call that they were admitted to.
+async fn of_call(db: &mut PgConnection, call: &Id, transcript: &Id) -> Result<Row> {
+    let found = session::find(db, transcript).await?;
+    found
+        .filter(|found| found.call == *call)
+        .ok_or_else(not_running)
+}
+
+/// The same for a guest who was admitted to this call, and for the transcript whose notice they
+/// have read. Their page can be behind, and another one can have begun since.
 pub(in crate::meetings) async fn guest_ticket(
     state: &State,
     db: &mut PgConnection,
     call: &Id,
+    transcript: &Id,
     guest: &Id,
     now: i64,
 ) -> Result<AudioTicket> {
     if !settings::is_on(db).await? {
         return Err(not_running());
     }
-    let found = session::running(db, call).await?;
-    let found = found.ok_or_else(not_running)?;
+    let found = of_call(db, call, transcript).await?;
     ticket(state, db, &found, &speaker(guest, true), now).await
 }
 
@@ -150,11 +159,11 @@ impl Handle for OptOut {
 pub(in crate::meetings) async fn guest_opts_out(
     ctx: &mut Ctx,
     call: &Id,
+    transcript: &Id,
     guest: &Id,
     out: bool,
 ) -> Result<()> {
-    let found = session::running(ctx.db(), call).await?;
-    let found = found.ok_or_else(not_running)?;
+    let found = of_call(ctx.db(), call, transcript).await?;
     match set_out(ctx, &found.id, &speaker(guest, true), out).await? {
         true => Ok(()),
         false => Err(not_running()),

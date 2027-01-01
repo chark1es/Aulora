@@ -200,7 +200,7 @@ pub(super) async fn read(
     for window in &found {
         remember(state, &entry.id, &revision, &known, window.clone());
     }
-    let window = &found[0];
+    let (window, heads) = (&found[0], found.get(1));
     let tabs = book.sheets.iter().map(|info| GoogleTab {
         id: info.title.clone(),
         sheet: Some(info.id),
@@ -214,7 +214,7 @@ pub(super) async fn read(
         tabs: tabs.collect(),
         tab: info.title.clone(),
         parts: 1,
-        content: Content::Workbook(grid::workbook(&book, window)),
+        content: Content::Workbook(grid::workbook(&book, window, heads.map(Arc::as_ref))),
     })
 }
 

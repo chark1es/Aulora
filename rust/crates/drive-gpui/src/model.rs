@@ -430,10 +430,7 @@ impl Files {
         let executor = cx.background_executor();
         let written = executor.spawn(async move { put(&part) });
         cx.spawn(async move |this, cx| {
-            let said = |error: std::io::Error| {
-                download::told(&error).unwrap_or_else(|| NOT_WRITTEN.to_owned())
-            };
-            let result = written.await.map_err(said);
+            let result = written.await;
             let _ = this.update(cx, |this, cx| {
                 // A file that is there is never replaced, so the name can be another one.
                 if let Ok(Written {
@@ -444,8 +441,10 @@ impl Files {
                     let name = target.file_name().unwrap_or_default().to_string_lossy();
                     cx.emit(Heard(Say::Speak(format!("Saved as {name}."))));
                 }
-                let result = result.map(|written| written.sum);
-                this.call(cx, |drive, now| drive.wrote_part(load, result, now));
+                this.call(cx, |drive, now| match Came::of(result) {
+                    Came::Part(result) => drive.wrote_part(load, result, now),
+                    Came::Unnamed(why) => drive.not_named(load, why, now),
+                });
             });
         })
         .detach();
@@ -721,6 +720,27 @@ fn put(part: &Part) -> std::io::Result<Written> {
         sum: &part.sum,
     };
     download::write(place, &target, got, &part.bytes.0, part.is_last)
+}
+
+/// What came of a part of a download.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Came {
+    /// The sum of all until there, or why it couldn't be written.
+    Part(Result<String, String>),
+    /// All of it is there, and only its name is missing. People are told to rename it, so it has to stay.
+    Unnamed(String),
+}
+
+impl Came {
+    pub(crate) fn of(result: std::io::Result<Written>) -> Self {
+        match result {
+            Ok(written) => Self::Part(Ok(written.sum)),
+            Err(error) => match download::told(&error) {
+                Some(why) => Self::Unnamed(why),
+                None => Self::Part(Err(NOT_WRITTEN.to_owned())),
+            },
+        }
+    }
 }
 
 /// Where a download is offered to go.

@@ -126,6 +126,10 @@ impl GuestsView {
     }
 
     fn make(&mut self, cx: &mut Context<Self>) {
+        // The last one was for somebody else, and must not be copied for this one if this fails.
+        self.model.update(cx, |model, cx| {
+            model.drive(cx, Services::put_link_away);
+        });
         let (_, now) = clock(&self.model, cx);
         let life = self.model.read(cx).services(cx).map(|services| {
             let choices = lifetimes(self.meeting(services), now);

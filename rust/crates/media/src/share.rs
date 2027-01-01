@@ -128,6 +128,12 @@ pub trait ShareHost: Send + Sync + 'static {
     fn open_settings(&self) -> Result<(), ShareError>;
     /// Screens, then windows, with previews. On Wayland just the system picker.
     fn sources(&self) -> Result<Vec<ShareSource>, ShareError>;
+    /// Whether [`Self::start`] with [`SourceId::SystemPicker`] comes back while the system still
+    /// asks the person. Then the first picture is their yes, and [`ShareError::Cancelled`] is
+    /// their no.
+    fn asks_while_starting(&self) -> bool {
+        false
+    }
     fn start(
         &self,
         source: SourceId,

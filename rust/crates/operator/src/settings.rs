@@ -491,7 +491,7 @@ pub const SETTINGS: &[Setting] = &[
         ENCRYPTION,
         "VAULT_ADDR",
         "",
-        KEYS,
+        FILES,
         "Vault's address. The bundled one is `http://vault:8200`.",
     ),
     secret(

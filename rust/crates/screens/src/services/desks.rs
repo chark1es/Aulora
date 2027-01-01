@@ -1596,11 +1596,13 @@ impl Part for Desks {
             return Outcome::default();
         }
         if let Text::Comment(draft) = text {
+            let begins = Services::begins_anew(&known, &both);
             desk.comments.insert(draft.clone(), both);
             desk.keep_at.get_or_insert(now.ticks + SOON);
-            if known.is_empty() {
+            if begins {
                 // The first letter doesn't wait: a comment belongs to the GitHub account that is
-                // connected when somebody begins it.
+                // connected when somebody begins it. Nor does an empty field, or the next letter
+                // would look like more of what was there before.
                 return self.write_down(accounts, account, now);
             }
         } else if *text == Text::Reply {

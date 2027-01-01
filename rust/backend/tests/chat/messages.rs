@@ -473,6 +473,44 @@ async fn an_edit_changes_the_text_and_a_moderators_is_logged() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_edit_of_an_older_text_goes_over_nothing() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let sent = say(&server, "mira", "general", "We met at 10").await;
+    // The laptop and the phone both show the text as it was sent.
+    run(&server, "mira", correct(&sent, 0, "We meet at 11"))
+        .await
+        .unwrap();
+    let late = run(&server, "mira", correct(&sent, 0, "We meet at 10")).await;
+    assert_eq!(code(late), Code::Conflict);
+    // A moderator's is no exception.
+    let late = run(&server, "mod", correct(&sent, 0, "[removed]")).await;
+    assert_eq!(code(late), Code::Conflict);
+    let now = look(&server, "theo", &sent).await.unwrap();
+    assert_eq!(now.body.as_deref(), Some("We meet at 11"));
+    // The same words again change nothing, such as after an answer that got lost.
+    run(&server, "mira", correct(&sent, 0, "We meet at 11"))
+        .await
+        .unwrap();
+    let again = look(&server, "theo", &sent).await.unwrap();
+    assert_eq!(again.revision(), now.revision());
+
+    // Whoever has seen the newer text can change it, and no time passes on this clock.
+    run(&server, "mod", correct(&sent, now.revision(), "At noon"))
+        .await
+        .unwrap();
+    let last = look(&server, "theo", &sent).await.unwrap();
+    assert_eq!(last.body.as_deref(), Some("At noon"));
+    assert!(last.revision() > now.revision());
+    let late = run(&server, "mira", correct(&sent, now.revision(), "At one")).await;
+    assert_eq!(code(late), Code::Conflict);
+    // A program that says nothing of it changes its message as before.
+    run(&server, "mira", edit(&sent, "At two")).await.unwrap();
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_message_leaves_only_its_marker() {
     let Some(server) = workspace().await else {
         return;

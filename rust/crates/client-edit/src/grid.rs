@@ -123,7 +123,7 @@ impl Area {
     }
 
     /// `B2:C5`, from whichever corners.
-    pub(crate) fn named(name: &str) -> Option<Self> {
+    pub fn named(name: &str) -> Option<Self> {
         let (first, last) = name.split_once(':')?;
         let (a, b) = (place(first)?, place(last)?);
         let area = Self::new(

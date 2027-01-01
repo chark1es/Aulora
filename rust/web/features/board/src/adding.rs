@@ -10,7 +10,7 @@ use aulora_api::{
 };
 use aulora_web_client::Link;
 use aulora_web_identity::{End, Once};
-use aulora_web_shell::{Draft, pause};
+use aulora_web_shell::{Draft, UNSETTLED, UNSTORED, pause};
 use aulora_web_ui::{For, Show, TextField, focus_when_drawn};
 use leptos::{html::Input, prelude::*, task::spawn_local};
 use serde::{Deserialize, Serialize};
@@ -88,6 +88,7 @@ pub struct Adding {
     /// Why the last title of a column is in its field again.
     problem: RwSignal<Option<(String, String)>>,
     busy: StoredValue<bool>,
+    draft: Draft,
 }
 
 fn stored(cards: &[New], typed: &[(String, String)]) -> String {
@@ -137,6 +138,7 @@ impl Adding {
             typed: RwSignal::new(vec![]),
             problem: RwSignal::new(None),
             busy: StoredValue::new(false),
+            draft,
         };
         let Self { cards, typed, .. } = adding;
         draft.keeps(
@@ -240,7 +242,9 @@ impl Adding {
     }
 
     /// One after the other, so that they stand in the order of typing. Without
-    /// a connection each waits for the next one.
+    /// a connection each waits for the next one. None leaves before this browser has it with its
+    /// operation: after a crash its title would be in the field again, as if nobody had sent it, and
+    /// somebody would make the card a second time.
     fn send(self) {
         if self.busy.get_value() || self.next().is_none() {
             return;
@@ -250,6 +254,20 @@ impl Adding {
         let user = shell.user().get_untracked();
         spawn_local(async move {
             while let Some(card) = self.next() {
+                self.draft.keeps_now();
+                let Some(stored) = self.draft.stores() else {
+                    self.failed(card, UNSTORED.into());
+                    continue;
+                };
+                if !stored.is_quick().await {
+                    if shell.user().get_untracked() == user {
+                        shell.tell(format!("“{}” isn't added yet. {UNSETTLED}", card.title));
+                    }
+                    stored.ends().await;
+                }
+                if shell.user().get_untracked() != user {
+                    return;
+                }
                 let end = card.once.run(shell).await;
                 if shell.user().get_untracked() != user {
                     // Whoever is here now didn't write it.
@@ -423,6 +441,9 @@ pub fn NewCard(adding: Adding, column: String) -> impl IntoView {
     Effect::new(move |_| {
         let now = column.with_value(|column| adding.typed(column));
         if title.with_untracked(|title| *title != now) {
+            if !now.is_empty() {
+                writing.set(true);
+            }
             title.set(now);
         }
     });
@@ -453,7 +474,10 @@ pub fn NewCard(adding: Adding, column: String) -> impl IntoView {
         }
         title.set(String::new());
         adding.problem.set(None);
-        adding.put(column.get_value(), wanted);
+        let column = column.get_value();
+        // At once, so that the draft never has it as a card and as a title that nobody has sent.
+        adding.write(&column, String::new());
+        adding.put(column, wanted);
     };
     let row = move |card: New| {
         let op = StoredValue::new(card.once.op);

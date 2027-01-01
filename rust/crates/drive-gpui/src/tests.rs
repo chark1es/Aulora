@@ -19,7 +19,7 @@ use aulora_ui_gpui::features::Feature as _;
 use crate::{
     DriveFeature,
     adding::Adding,
-    model::{Files, Heard, files},
+    model::{Came, Files, Heard, files},
 };
 
 struct Stage {
@@ -194,6 +194,19 @@ fn jump_has_the_recent_files_only_while_somebody_uses_it(cx: &mut TestAppContext
     cx.executor().advance_clock(Duration::from_secs(121));
     cx.run_until_parked();
     assert!(!is_open(cx));
+}
+
+/// Council 9, 506 of seat 4. People are told to rename it, so nothing may take it for a part that went
+/// wrong: that would be deleted.
+#[test]
+fn a_download_that_only_lacks_its_name_is_no_failed_part() {
+    use std::io::{Error, ErrorKind};
+    let why = "All of it is there as “plan.pdf.1f.aulora-part”.";
+    let unnamed = Error::new(ErrorKind::Unsupported, why);
+    assert_eq!(Came::of(Err(unnamed)), Came::Unnamed(why.into()));
+    for kind in [ErrorKind::StorageFull, ErrorKind::Unsupported] {
+        assert!(matches!(Came::of(Err(kind.into())), Came::Part(Err(_))));
+    }
 }
 
 #[gpui::test]

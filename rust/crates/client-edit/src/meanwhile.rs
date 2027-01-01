@@ -24,7 +24,7 @@ use crate::{
     look::{Line, Look, Spot, line_change, lines, place, tables},
     region,
     told::did,
-    typed::{Around, numbered, said, usual},
+    typed::{Around, means_same, numbered, said, usual},
 };
 
 /// A paragraph with at least so many of a thousand words in common is taken for the same one.
@@ -90,6 +90,8 @@ struct Part {
     by: By,
     /// Some of the letters that would go look different than the others.
     is_mixed: bool,
+    /// How those letters look, see [`look_of`].
+    looks: String,
 }
 
 /// A paragraph or a cell.
@@ -102,6 +104,8 @@ struct Place {
     parts: Vec<Part>,
     /// What stands around a paragraph, see [`around_line`]. Another one doesn't have the same.
     before: String,
+    /// Another paragraph has the same words, so only its place tells them apart.
+    is_repeated: bool,
     /// A cell that isn't on screen. It read so when it was last here.
     is_away: bool,
 }
@@ -113,8 +117,8 @@ pub struct Meanwhile {
     places: Vec<Place>,
     /// Each part by its place.
     changes: Vec<(usize, usize)>,
-    /// With the cell, if it is one.
-    there: Vec<(String, Option<Cell>)>,
+    /// With the cell that it is in.
+    there: Vec<(String, Cell)>,
     rest: Vec<String>,
 }
 
@@ -250,7 +254,7 @@ const OFFERED: usize = 4;
 
 /// Where something that somebody typed can belong, as places in the lines of today.
 enum Home {
-    /// All of it is there already, at its own place.
+    /// All of it stands at its place already, and in whichever paragraph that is by now.
     There(usize),
     /// The same place, and nothing else looks like it. It can be another one all the same.
     Here(usize),
@@ -366,6 +370,21 @@ fn around_line(lines: &[Line], at: usize) -> String {
     format!("{}\0{behind}\0{}", before(lines, at), same.count())
 }
 
+/// How these letters look, for whoever compares it with another time. It is empty if nothing is said of
+/// them.
+fn look_of(line: &Line, letters: &Range<usize>) -> String {
+    let inside = line.parts.iter().filter_map(|part| {
+        let start = part.range.start.max(letters.start);
+        let end = part.range.end.min(letters.end);
+        let is_in = start < end;
+        is_in.then(|| {
+            let at = start - letters.start..end - letters.start;
+            format!("{at:?}{:?}", part.format)
+        })
+    });
+    inside.collect()
+}
+
 /// Whether some of these letters look different than the others.
 fn is_mixed(line: &Line, letters: &Range<usize>) -> bool {
     let is_inside = |at: usize| letters.start < at && at < letters.end;
@@ -460,6 +479,7 @@ fn parts(was: Option<&str>, now: &str, mine: &str) -> Vec<Part> {
             mine: bytes(&own, region.other, mine.len()),
             by: region.by,
             is_mixed: false,
+            looks: String::new(),
         };
         // Two words beside each other are one change to whoever wrote them.
         if let Some(before) = all.last_mut()
@@ -575,9 +595,9 @@ impl Meanwhile {
             made.rest
                 .extend(collect(edits, &mut own_lines, &mut own_cells));
         }
-        made.put_lines(own_lines, now);
+        let is_perhaps_there = made.put_lines(own_lines, now);
         made.put_cells(own_cells, now, area, region);
-        if made.places.is_empty() && made.there.is_empty() {
+        if made.places.is_empty() && made.there.is_empty() && !is_perhaps_there {
             return None;
         }
         made.count();
@@ -589,25 +609,31 @@ impl Meanwhile {
         self.rest.push(words);
     }
 
-    /// It is in the document, by this person or by somebody else.
-    fn is_there(&mut self, mine: &str, name: &str) {
-        let words = format!("{name} already reads {}.", quoted(mine));
-        self.there.push((words, None));
+    /// The words stand where they were typed. **That doesn't say that they are this person's:** after the
+    /// paragraph went, or its box, the next one has its number, and can have been approved long before. So
+    /// it is no place for them, and only the person drops them.
+    fn can_be_another(&mut self, mine: &str, name: &str) {
+        self.rest.push(format!(
+            "{name} already reads {}, but nobody can say whether that is yours.",
+            quoted(mine)
+        ));
     }
 
-    fn put_lines(&mut self, mut own: Vec<OwnLine>, now: &Content) {
+    /// True if some of it can be there already.
+    fn put_lines(&mut self, mut own: Vec<OwnLine>, now: &Content) -> bool {
         let lines = lines(now);
         // Typed and taken back again.
         own.retain(|own| !own.is_base || own.was != own.mine);
         let mut used = BTreeSet::new();
-        let mut placed = vec![];
+        let (mut placed, mut is_perhaps_there) = (vec![], false);
         for (own, home) in own.iter().zip(homes(&own, &lines)) {
             let (offers, sure) = match home {
                 Home::There(at) => {
                     let name = lines[at]
                         .spot
                         .map(|spot| name_with(spot, before(&lines, at)));
-                    self.is_there(&own.mine, &name.unwrap_or_default());
+                    self.can_be_another(&own.mine, &name.unwrap_or_default());
+                    is_perhaps_there = true;
                     continue;
                 }
                 Home::Here(at) => (vec![at], true),
@@ -626,13 +652,14 @@ impl Meanwhile {
                 if parts.is_empty() {
                     if sure {
                         // Others have made the same change, and more.
-                        self.is_there(&line.text, &name);
-                        has_place = true;
+                        self.can_be_another(&line.text, &name);
+                        (has_place, is_perhaps_there) = (true, true);
                     }
                     continue;
                 }
                 for part in &mut parts {
                     part.is_mixed = is_mixed(line, &part.now);
+                    part.looks = look_of(line, &part.now);
                     // That nobody else has changed these words doesn't say that they are the same ones.
                     if !sure || part.by == By::Other {
                         part.by = By::Unknown;
@@ -643,6 +670,7 @@ impl Meanwhile {
                     to: To::Line(spot),
                     name,
                     before: around_line(&lines, at),
+                    is_repeated: lines.iter().filter(|own| own.text == line.text).count() > 1,
                     now: line.text.clone(),
                     mine: own.mine.clone(),
                     parts,
@@ -664,6 +692,7 @@ impl Meanwhile {
         placed.sort_unstable_by_key(|(at, _)| *at);
         self.places
             .extend(placed.into_iter().map(|(_, place)| place));
+        is_perhaps_there
     }
 
     fn put_cells(
@@ -680,9 +709,9 @@ impl Meanwhile {
         for own in own {
             let step = |number| Edits::Workbook(vec![numbered(&own.sheet, &own.cell, number)]);
             let format = || own.number.as_deref().map(|number| did(&step(Some(number))));
-            // Typed and taken back again. Only its format can be another one.
-            if own.is_base && own.was == own.mine {
-                self.rest.extend(format().into_iter().flatten());
+            let is_back = own.is_base && own.was == own.mine;
+            // Typed and taken back again.
+            if is_back && own.number.is_none() {
                 continue;
             }
             let name = format!("{}, {}", own.sheet, own.cell);
@@ -702,7 +731,18 @@ impl Meanwhile {
             let is_plain = own.number.is_none() && matches!(own.mine, CellContent::Number(_));
             let moved = own.under.clone();
             let moved = moved.filter(|own| is_plain && !is_away && own.as_str() != usual(there));
-            let is_moved = moved.is_some();
+            // Nor are 20 dollars, typed as such, the 20 euros that somebody has written there meanwhile.
+            let holds = cell.as_ref().and_then(|cell| cell.holds.as_ref());
+            let is_other = own.number.as_deref().is_some_and(|number| {
+                let is_same = holds.unwrap_or(&CellContent::Empty) == &own.mine;
+                !is_away && is_same && !means_same(&own.mine, Some(number), there)
+            });
+            let is_moved = moved.is_some() || is_other;
+            // Only its format was another one.
+            if is_back && !is_other {
+                self.rest.extend(format().into_iter().flatten());
+                continue;
+            }
             if cell.as_ref().is_some_and(|cell| cell.locked) {
                 self.lose(&mine);
                 continue;
@@ -717,7 +757,8 @@ impl Meanwhile {
             // The words prove nothing: an empty cell reads like the next one, and a formula can read
             // other cells by now.
             let is_old = own.is_base && own.was == seen && !is_moved;
-            if seen == own.mine && own.number.as_deref().is_some_and(|own| Some(own) != there) {
+            let is_same = seen == own.mine && !is_other;
+            if is_same && own.number.as_deref().is_some_and(|own| Some(own) != there) {
                 self.rest.extend(format().into_iter().flatten());
             }
             let under = match is_away {
@@ -738,7 +779,7 @@ impl Meanwhile {
             // The same number can be another amount by now. That is only seen where the cell is.
             if to.seen == to.content && !is_moved && !is_away {
                 let words = format!("{name} already reads {}.", quoted(&mine));
-                self.there.push((words, Some(to)));
+                self.there.push((words, to));
                 continue;
             }
             let part = Part {
@@ -746,11 +787,13 @@ impl Meanwhile {
                 mine: 0..mine.len(),
                 by: if is_old { By::Unknown } else { By::Both },
                 is_mixed: false,
+                looks: String::new(),
             };
             self.places.push(Place {
                 to: To::Cell(to),
                 name,
                 before: String::new(),
+                is_repeated: false,
                 now,
                 mine,
                 parts: vec![part],
@@ -774,11 +817,7 @@ impl Meanwhile {
             if place.is_away
                 && let To::Cell(own) = &place.to
             {
-                if let Some((words, cell)) = old
-                    .there
-                    .iter()
-                    .find(|(_, cell)| cell.as_ref().is_some_and(|cell| cell.is(own)))
-                {
+                if let Some((words, cell)) = old.there.iter().find(|(_, cell)| cell.is(own)) {
                     there.push((words.clone(), cell.clone()));
                     continue;
                 }
@@ -797,10 +836,14 @@ impl Meanwhile {
         self.count();
     }
 
-    /// The sheet is another one by now, so whoever took theirs for a cell looks once more.
+    /// The document is another one by now, so whoever took theirs looks once more: for each cell, and for
+    /// a paragraph if others have the same words or if parts of it look different. Two projects with the
+    /// same status can have changed places, and then only what stands further away says which is which.
     pub fn ask_again(&self, picks: &mut [Option<Side>]) {
         for (at, pick) in picks.iter_mut().enumerate() {
-            if self.cell(at).is_some() && *pick == Some(Side::Other) {
+            let is_repeated = self.at(at).is_some_and(|(place, _)| place.is_repeated);
+            let is_open = self.cell(at).is_some() || is_repeated || self.is_mixed(at);
+            if is_open && *pick == Some(Side::Other) {
                 *pick = None;
             }
         }
@@ -849,12 +892,22 @@ impl Meanwhile {
         }
     }
 
-    /// By what a change of a paragraph is known again.
-    fn key(&self, change: usize) -> [&str; 4] {
+    /// By what a change of a paragraph is known again. The look of the letters that would go belongs to
+    /// it: whoever chose before somebody made some of them bold hasn't seen that.
+    fn key(&self, change: usize) -> [&str; 5] {
         let words = |side| self.words(change, side);
         let mine = self.text(change, Side::Other);
-        let before = self.at(change).map_or("", |(place, _)| &place.before);
-        [mine, words(Side::Current), words(Side::Other), before]
+        let (before, looks) = match self.at(change) {
+            Some((place, part)) => (place.before.as_str(), part.looks.as_str()),
+            None => ("", ""),
+        };
+        [
+            mine,
+            words(Side::Current),
+            words(Side::Other),
+            before,
+            looks,
+        ]
     }
 
     /// [`By::Both`] or [`By::Unknown`]. What only others have changed is no choice, and that nobody
@@ -948,7 +1001,7 @@ impl Meanwhile {
         )
     }
 
-    /// What was typed and is in the document already. Nothing is lost there.
+    /// What was typed into cells and is in the document already. Nothing is lost there.
     pub fn there(&self) -> impl Iterator<Item = &str> {
         self.there.iter().map(|(words, _)| words.as_str())
     }
@@ -968,7 +1021,7 @@ impl Meanwhile {
     /// the same words, and the rest begins anew.
     pub fn carry(&self, picks: &[Option<Side>], new: &Self) -> Vec<Option<Side>> {
         /// The changes of paragraphs by their words. A paragraph can have gone elsewhere.
-        fn by_words(of: &Meanwhile) -> HashMap<[&str; 4], Vec<usize>> {
+        fn by_words(of: &Meanwhile) -> HashMap<[&str; 5], Vec<usize>> {
             let mut all: HashMap<_, Vec<usize>> = HashMap::new();
             for at in 0..of.len() {
                 if of.cell(at).is_none() {
@@ -1354,10 +1407,12 @@ mod tests {
         assert_eq!(old.carry(&[MINE, THEIRS], &new), [None]);
         // It can have been written there, and be somebody else's.
         let there = beside(steps(), &["Harbour", "Approved"]).unwrap();
-        let words: Vec<&str> = there.there().collect();
+        assert_eq!((there.len(), there.there().count()), (0, 0));
         assert_eq!(
-            words,
-            ["Paragraph 2, after “Harbour” already reads “Approved”."]
+            there.rest(),
+            [
+                "Paragraph 2, after “Harbour” already reads “Approved”, but nobody can say whether that is yours."
+            ]
         );
     }
 
@@ -1398,9 +1453,18 @@ mod tests {
             (own.place(0), own.first_picks()),
             ("Slide 1, box 1", vec![None])
         );
-        // Its own box does.
-        let own = beside(&two("Approved", "Rejected"));
-        assert_eq!((own.len(), own.there().count()), (0, 1));
+        // Council 9, 510 of seat 5: nor does the box at its place. That can be the second one, which was
+        // approved before, and has the number of the first one since somebody took that away.
+        for now in [two("Approved", "Rejected"), slides(&["Approved"])] {
+            let own = beside(&now);
+            assert_eq!((own.len(), own.there().count()), (0, 0));
+            assert_eq!(
+                own.rest(),
+                [
+                    "Slide 1, box 1 already reads “Approved”, but nobody can say whether that is yours."
+                ]
+            );
+        }
         // It reads as before, and nobody can say whether it is still the same box.
         let own = beside(&two("Pending", "Rejected"));
         assert_eq!(
@@ -1506,9 +1570,12 @@ mod tests {
         // Google never said so, but it is there.
         let steps = typed(0, &["Tides", "High tides"]);
         let own = beside(steps, &["High tides"]).unwrap();
-        assert!(own.is_empty() && own.rest().is_empty());
-        let there: Vec<&str> = own.there().collect();
-        assert_eq!(there, ["Paragraph 1 already reads “High tides”."]);
+        assert!(own.is_empty() && own.there().count() == 0);
+        // It can be somebody else's, too, so the person says that it isn't needed any more.
+        assert_eq!(
+            own.rest(),
+            ["Paragraph 1 already reads “High tides”, but nobody can say whether that is yours."]
+        );
         assert_eq!(own.steps(&[]), Ok(None));
         // Typed and taken back again is nothing at all.
         assert_eq!(beside(typed(0, &["a", "ab", "a"]), &["a"]), None);
@@ -1871,9 +1938,46 @@ mod tests {
         assert!(other.rest().is_empty());
         let wanted = vec![set("A1", number(2.5), number(46_384.)), format()];
         assert_eq!(other.steps(&[MINE]), Ok(Some(Edits::Workbook(wanted))));
-        // Somebody has written the number there without its format, and that is said.
+        // Somebody has written the number there without its format, and that is no day.
         let same = own(46_384.);
-        assert_eq!(same.rest(), ["You changed how A1 looks"]);
+        assert_eq!((same.len(), same.there().count()), (1, 0));
+        assert!(same.rest().is_empty());
+        assert_eq!(same.by(0), By::Both);
+        let wanted = vec![set("A1", number(46_384.), number(46_384.)), format()];
+        assert_eq!(same.steps(&[MINE]), Ok(Some(Edits::Workbook(wanted))));
+    }
+
+    /// Council 9, 508 of seat 4: Mira types `$20` into an empty cell, and somebody has written €20 there.
+    #[test]
+    fn an_amount_that_was_typed_with_its_currency_is_not_there_in_another_one() {
+        const DOLLARS: &str = "\"$\"0";
+        let number = CellContent::Number;
+        let format = || numbered("Costs", "A1", Some(DOLLARS));
+        let area = Area::new(0..200, 0..26);
+        let own = |was: CellContent, now: f64, shows: &str| {
+            let edits = Edits::Workbook(vec![set("A1", was, number(20.)), format()]);
+            let now = showing(costs(&[("A1", number(now))]), shows);
+            Meanwhile::new(Some(&edits), &[], &now, Some(("Costs", &area))).unwrap()
+        };
+        // Also if the cell held the 20 before, and only the dollars are new.
+        for was in [CellContent::Empty, number(20.)] {
+            for shows in ["\"€\"0", "\"$\"0,", "0%", "yyyy-mm-dd"] {
+                let other = own(was.clone(), 20., shows);
+                assert_eq!((other.len(), other.there().count()), (1, 0), "{shows}");
+                assert_eq!(other.first_picks(), [None]);
+                assert!(other.rest().is_empty(), "{shows}");
+                assert!(!other.is_as_before(0));
+                assert!(other.who(0).contains("the format that it was typed in"));
+                assert_eq!(other.steps(&[THEIRS]), Ok(None));
+                let wanted = vec![set("A1", number(20.), number(20.)), format()];
+                assert_eq!(other.steps(&[MINE]), Ok(Some(Edits::Workbook(wanted))));
+            }
+        }
+        let euros = own(CellContent::Empty, 20., "\"€\"0");
+        let both = [Side::Current, Side::Other].map(|side| euros.text(0, side).to_owned());
+        assert!(both[0].contains('€') && both[1].contains('$'), "{both:?}");
+        // The same money in other letters is the same amount.
+        let same = own(CellContent::Empty, 20., "[$$-409]0");
         assert_eq!((same.len(), same.there().count()), (0, 1));
     }
 
@@ -2026,5 +2130,63 @@ mod tests {
         // Now the word itself is another one.
         let new = beside(typed(1, &texts), &["Plan", "grey tiles and wood"]).unwrap();
         assert_eq!(old.carry(&[MINE, THEIRS], &new), [None, THEIRS]);
+    }
+
+    /// Council 9, 503 of seat 4: the two projects change places while Mira looks at other changes. What
+    /// stands right around each status is the same, and only the names further up say which one it is.
+    #[test]
+    fn a_choice_for_words_that_come_twice_is_asked_for_again() {
+        let project = |name: &'static str| [name, "Status", "Pending", "Owner"];
+        let [bridge, harbour] = [project("Bridge"), project("Harbour")];
+        let mut steps = typed(2, &["Pending", "Approved"]);
+        steps.extend(typed(6, &["Pending", "Rejected"]));
+        steps.extend(typed(8, &["High tides", "Low tides"]));
+        let end = ["High tides"];
+        let old = beside(steps.clone(), &[&bridge[..], &harbour, &end].concat()).unwrap();
+        let new = beside(steps, &[&harbour[..], &bridge, &end].concat()).unwrap();
+        let picks = [MINE, MINE, MINE];
+        let mut kept = old.carry(&picks, &new);
+        new.ask_again(&mut kept);
+        // The words that are there only once are still the same ones.
+        assert_eq!(kept, [None, None, MINE]);
+        assert_eq!(new.steps(&kept), Err(0));
+        // That something stays as it is does no harm anywhere.
+        let mut kept = old.carry(&[THEIRS, THEIRS, MINE], &new);
+        new.ask_again(&mut kept);
+        assert_eq!(kept, [THEIRS, THEIRS, MINE]);
+    }
+
+    /// Council 9, 504 of seat 4: somebody makes the first letters bold after Mira has chosen.
+    #[test]
+    fn a_choice_does_not_take_away_a_look_that_came_after_it() {
+        let steps = Edits::Word(typed(0, &["Pending", "Rejected"]));
+        let bold = |range: Option<Range<usize>>| {
+            let mut now = document(&["Pending"]);
+            if let Content::Word(word) = &mut now
+                && let Block::Paragraph(own) = &mut word.blocks[0]
+            {
+                let run = range.map(|range| aulora_api::documents::Run {
+                    start: range.start,
+                    end: range.end,
+                    format: TextFormat {
+                        bold: Some(true),
+                        ..TextFormat::default()
+                    },
+                });
+                own.runs = run.into_iter().collect();
+            }
+            Meanwhile::new(Some(&steps), &[], &now, None).unwrap()
+        };
+        let (plain, part, all) = (bold(None), bold(Some(0..3)), bold(Some(0..7)));
+        assert_eq!(plain.carry(&[MINE], &bold(None)), [MINE]);
+        for new in [&part, &all] {
+            assert_eq!(plain.carry(&[MINE], new), [None]);
+        }
+        assert!(part.who(0).contains("Yours gives all of it one look"));
+        assert_eq!(part.carry(&[MINE], &bold(Some(0..4))), [None]);
+        // Of a newer document they are asked in any case.
+        let mut kept = [MINE];
+        part.ask_again(&mut kept);
+        assert_eq!(kept, [None]);
     }
 }

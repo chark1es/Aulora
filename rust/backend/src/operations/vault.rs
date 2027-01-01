@@ -5,7 +5,8 @@
 //! folder that the backups can read. It stays closed, as it is on the disk.
 use super::store::{Digested, digest_file};
 use crate::Env;
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
+use aulora_operator::vault::ADDRESS;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -18,6 +19,8 @@ pub(super) const FILE: &str = "vault.tar";
 const DIGEST: &str = "vault.tar.sha256";
 
 pub(super) struct Copies {
+    /// Whether the services name the bundled Vault.
+    pub is_on: bool,
     folder: PathBuf,
     patience: Duration,
 }
@@ -25,12 +28,22 @@ pub(super) struct Copies {
 impl Copies {
     /// `None` without the bundled Vault. Another key manager has backups of its own.
     pub fn from_env(env: &Env) -> Option<Self> {
+        // It looks every 15 seconds.
+        Self::within(env, "/vault".into(), Duration::from_secs(90))
+    }
+
+    /// The list of services alone doesn't decide. Somebody can have written another one since, and
+    /// then a backup without the storage would pass for whole and push out the last one that has
+    /// it. So the address of the server's Vault counts too, and that it was copied here before.
+    pub fn within(env: &Env, folder: PathBuf, patience: Duration) -> Option<Self> {
         let profiles = env.get("COMPOSE_PROFILES").unwrap_or_default();
         let is_on = profiles.split(',').any(|profile| profile.trim() == "vault");
-        is_on.then(|| Self {
-            folder: "/vault".into(),
-            // It looks every 15 seconds.
-            patience: Duration::from_secs(90),
+        let address = env.get("VAULT_ADDR").unwrap_or_default();
+        let is_here = address.trim_end_matches('/') == ADDRESS || folder.join(FILE).exists();
+        (is_on || is_here).then_some(Self {
+            is_on,
+            folder,
+            patience,
         })
     }
 
@@ -56,6 +69,11 @@ impl Copies {
                     tokio::fs::remove_file(to).await?;
                     bail!("its copy is damaged. See: docker compose logs vault-copy");
                 }
+                ensure!(
+                    self.is_on,
+                    "nothing copies it, because COMPOSE_PROFILES doesn't name vault any more. \
+                     auloractl install puts it back"
+                );
                 bail!("nothing copies it. See: docker compose logs vault-copy");
             }
             tokio::time::sleep(Duration::from_millis(500).min(self.patience)).await;
@@ -93,10 +111,27 @@ mod tests {
 
     #[test]
     fn only_the_bundled_vault_is_copied() {
-        let with = |profiles: &str| Copies::from_env(&Env::new([("COMPOSE_PROFILES", profiles)]));
-        assert!(with("calls, vault").is_some() && with("vault").is_some());
-        assert!(with("calls").is_none() && with("").is_none() && with("vaults").is_none());
-        assert!(Copies::from_env(&Env::default()).is_none());
+        let folder = std::env::temp_dir().join(format!("aulora-{:032x}", rand::random::<u128>()));
+        let found = |profiles: &str, address: &str| {
+            let env = Env::new([("COMPOSE_PROFILES", profiles), ("VAULT_ADDR", address)]);
+            let copies = Copies::within(&env, folder.clone(), Duration::ZERO);
+            copies.map(|copies| copies.is_on)
+        };
+        for on in ["calls, vault", "vault"] {
+            assert_eq!(found(on, ""), Some(true));
+        }
+        for off in ["calls", "", "vaults"] {
+            assert_eq!(found(off, ""), None);
+            assert_eq!(found(off, "https://vault.example.com"), None);
+            // The server still asks it, so the list is wrong.
+            assert_eq!(found(off, "http://vault:8200"), Some(false));
+        }
+        assert!(Copies::within(&Env::default(), folder.clone(), Duration::ZERO).is_none());
+        // Only an older key is in there, and the address is another by now.
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(FILE), "synthetic").unwrap();
+        assert_eq!(found("calls", "https://vault.example.com"), Some(false));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[tokio::test]
@@ -104,6 +139,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("aulora-{:032x}", rand::random::<u128>()));
         std::fs::create_dir_all(&folder).unwrap();
         let copies = Copies {
+            is_on: true,
             folder: folder.clone(),
             patience: Duration::from_millis(50),
         };
