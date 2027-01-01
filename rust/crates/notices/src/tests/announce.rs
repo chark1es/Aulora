@@ -451,6 +451,113 @@ fn a_reply_is_announced_although_older_mentions_fill_the_page() {
     }
 }
 
+fn replies_to(app: &mut App, root: &str, author: &str, text: &str, named: bool) -> String {
+    app.write("general", author, text, |message| {
+        message.thread = Some(id(root));
+        message.mentions_me = named;
+    })
+}
+
+/// The server has read the reply, and its answer is still on its way.
+#[test]
+fn a_reply_that_is_deleted_meanwhile_is_not_announced() {
+    for is_alone in [true, false] {
+        let mut app = App::start();
+        let root = app.say("general", "mira", "who comes?");
+        app.world.threads.insert(root.clone(), 0);
+        if !is_alone {
+            replies_to(&mut app, &root, "nina", "I do", false);
+            app.pass(3_000);
+        }
+        let before = app.shown.len();
+        app.slow.insert("chat.thread");
+        let gone = replies_to(&mut app, &root, "theo", "@Mira not for you", true);
+        app.pass(3_000);
+        app.slow.clear();
+        app.delete(&gone);
+        app.pass(3_000);
+        app.answer_all();
+        app.pass(3_000);
+        assert_eq!(app.shown.len(), before, "{is_alone}");
+    }
+    // Whatever else happens there keeps nothing from being announced.
+    let mut app = App::start();
+    let root = app.say("general", "mira", "who comes?");
+    app.world.threads.insert(root.clone(), 0);
+    app.slow.insert("chat.thread");
+    replies_to(&mut app, &root, "theo", "@Mira you?", true);
+    app.pass(3_000);
+    app.slow.clear();
+    app.write("general", "mira", "good morning", |_| {});
+    app.pass(3_000);
+    assert!(app.shown.is_empty());
+    app.answer_all();
+    app.pass(3_000);
+    let title = "Theo Park in a thread in #general";
+    assert_eq!(app.sees(), [(title, "@Mira you?")]);
+}
+
+#[test]
+fn a_deleted_reply_takes_its_notice_along() {
+    for named in [true, false] {
+        let mut app = App::start();
+        let root = app.say("general", "mira", "who comes?");
+        app.world.threads.insert(root.clone(), 0);
+        let gone = replies_to(&mut app, &root, "theo", "me", named);
+        app.pass(3_000);
+        let last = replies_to(&mut app, &root, "nina", "me too", named);
+        app.pass(3_000);
+        assert_eq!(app.screen.len(), 2);
+        // The thread goes on without it.
+        app.delete(&gone);
+        app.pass(3_000);
+        let left: Vec<&str> = app.screen.iter().map(|one| &*one.body).collect();
+        assert_eq!(left, ["me too"], "{named}");
+        // And with the last one, the thread itself is gone.
+        app.delete(&last);
+        app.pass(3_000);
+        assert!(app.screen.is_empty(), "{named}");
+    }
+}
+
+/// A page has room for two threads, and those with a mention that nobody has seen come first.
+#[test]
+fn a_mention_that_was_seen_elsewhere_leaves_from_any_page() {
+    // Behind older mentions, and behind many newer replies.
+    for (mentions, others) in [(3, 0), (0, 5)] {
+        let mut app = App::world(|world| world.page = 2);
+        let mut all = vec![];
+        for _ in 0..=mentions + others {
+            let root = app.say("general", "mira", "who comes?");
+            app.world.threads.insert(root.clone(), 0);
+            all.push(root);
+        }
+        let own = all.pop().unwrap();
+        for root in &all[..mentions] {
+            replies_to(&mut app, root, "nina", "@Mira you?", true);
+            app.pass(3_000);
+        }
+        replies_to(&mut app, &own, "theo", "@Mira and you?", true);
+        app.pass(3_000);
+        for root in &all[mentions..] {
+            replies_to(&mut app, root, "nina", "me", false);
+            app.pass(3_000);
+        }
+        let is_shown = |app: &App| {
+            let mut all = app.screen.iter();
+            all.any(|one| matches!(&one.place, Place::Thread { thread, .. } if *thread == id(&own)))
+        };
+        assert!(is_shown(&app), "{mentions}");
+        let count = app.screen.len();
+        app.world.threads.insert(own.clone(), 1_000);
+        app.emit("user:mira", "threads", json!({}));
+        app.pass(3_000);
+        assert!(!is_shown(&app), "{mentions}");
+        // The others weren't seen.
+        assert_eq!(app.screen.len(), count - 1);
+    }
+}
+
 #[test]
 fn a_followed_thread_needs_no_joined_channel() {
     let mut app = App::world(|world| world.channels[0]["joined"] = json!(false));

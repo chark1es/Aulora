@@ -156,9 +156,11 @@ impl Job for Revoke {
                     // It took along what somebody has agreed to since, and couldn't activate
                     // meanwhile. They begin again. So does whoever's code is just being traded:
                     // nobody knows yet whose account that is, so their visit remembers this one,
-                    // and doesn't take a grant of it any more.
+                    // beside every other that ended meanwhile, and doesn't take a grant of any of
+                    // them any more. No account's ID has a line break.
                     sqlx::query(
-                        "UPDATE connection_visits SET account_id = $2
+                        "UPDATE connection_visits
+                         SET account_id = concat_ws(chr(10), account_id, $2::text)
                          WHERE service = $1 AND gift IS NULL AND ticket_hash IS NULL
                             AND state_hash IS NULL",
                     )

@@ -4,6 +4,12 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+# Without a browser there are only the tests of `correct.rs`.
+[dev-dependencies]
+aulora-api.workspace = true
+aulora-client-chat.workspace = true
+serde_json = "1"
+
 [target.'cfg(target_family = "wasm")'.dependencies]
 aulora-api.workspace = true
 aulora-client-chat.workspace = true

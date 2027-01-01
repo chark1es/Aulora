@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_api::{
-    Failure, Id, Query,
+    Code, Failure, Id, Query,
     access::{Cursor, Readers},
     chat::{
-        Anchor, ChannelSnapshot, Delete, Edit, FollowThread, GetThread, History, Locate,
-        MAX_MESSAGES, MarkRead, Message, MessagesById, Pin, Pins, React, ReadMark, SeeThread,
-        SendMessage, Typing, Typist, UnreadCounts, Window,
+        Anchor, ChannelSnapshot, Correct, Delete, FollowThread, GetThread, History, Locate,
+        MAX_MESSAGES, MarkRead, Message, MessagesById, Pin, Pins, Quote, React, ReadMark,
+        SeeThread, SendMessage, Typing, Typist, UnreadCounts, Window,
     },
 };
 use aulora_api_client::{Link, News};
@@ -61,6 +61,8 @@ enum Purpose {
     Quotes(BTreeSet<Id>),
     /// The messages that drafts from before a restart reply to.
     Quoted,
+    /// What a message says that had another text than this one was for, and why the server refused.
+    Theirs(Correct, String),
     LeftOff,
     Readers,
     /// Whether it begins the list anew.
@@ -69,6 +71,15 @@ enum Purpose {
 
 /// A reply that a link leads to: which one, and its seq.
 type Target = (Id, i64);
+
+/// What another text for a message goes over.
+#[derive(Default)]
+struct Base {
+    /// The [`Message::revision`] that the person saw last.
+    seen: i64,
+    /// What left for the server from here. If the message says that, nobody else changed it.
+    sent: BTreeSet<String>,
+}
 
 /// An older page that the device keeps.
 struct Older {
@@ -125,6 +136,8 @@ pub struct Conversation {
     acts: BTreeMap<u64, Act>,
     last: u64,
     drafts: BTreeMap<Slot, String>,
+    /// Of the drafts that are edits.
+    bases: BTreeMap<Id, Base>,
     /// The slots whose earlier draft was asked for, and those where the store has answered.
     asked: BTreeSet<Slot>,
     answered: BTreeSet<Slot>,
@@ -171,6 +184,23 @@ fn unreadable() -> Failure {
     }
 }
 
+/// Somebody else changed the message that this person is changing.
+fn changed(says: &str) -> String {
+    let mut words: String = says.chars().take(Quote::EXCERPT).collect();
+    if words.len() < says.len() {
+        words.push('…');
+    }
+    let now = if words.is_empty() {
+        "It has no text any more.".to_owned()
+    } else {
+        format!("It says now: “{words}”.")
+    };
+    format!(
+        "This message was changed somewhere else meanwhile. {now} What you wrote is kept. Save it \
+         again to replace that."
+    )
+}
+
 fn nothing() -> Window {
     Window {
         messages: vec![],
@@ -206,6 +236,7 @@ impl Conversation {
             acts: BTreeMap::new(),
             last: 0,
             drafts: BTreeMap::new(),
+            bases: BTreeMap::new(),
             asked: BTreeSet::from([Slot::Channel]),
             answered: BTreeSet::new(),
             waiting: BTreeMap::new(),
@@ -416,6 +447,15 @@ impl Conversation {
                 let slot = Slot::Edit(message.clone());
                 let begun = self.drafts.get(&slot);
                 let whole = begun.map_or_else(|| text.clone(), |now| both(&base, now, text));
+                // Parts of it can be as old as what was kept.
+                let seen = found.seen(message);
+                let begun = begun.and_then(|_| self.bases.remove(message));
+                let mut base = begun.unwrap_or_else(|| Base {
+                    seen,
+                    ..Base::default()
+                });
+                base.seen = base.seen.min(seen);
+                self.bases.insert(message.clone(), base);
                 self.drafts.insert(slot, whole);
             }
             for (slot, id) in found.quotes() {
@@ -440,10 +480,16 @@ impl Conversation {
 
     /// What a message says that is here and isn't deleted.
     fn body(&self, message: &Id) -> Option<String> {
-        let mut lines = std::iter::once(&self.main).chain(self.threads.values().map(|t| &t.line));
-        let found = lines.find_map(|line| Some(line.row(line.position(message)?)?.message))?;
-        let body = found.body.as_ref();
-        body.filter(|_| found.deleted_at.is_none()).cloned()
+        self.text(message).map(|(_, body)| body)
+    }
+
+    /// The same with its [`Message::revision`]. A reply can be in two lists.
+    fn text(&self, message: &Id) -> Option<(i64, String)> {
+        let lines = std::iter::once(&self.main).chain(self.threads.values().map(|t| &t.line));
+        let found = lines.filter_map(|line| Some(line.row(line.position(message)?)?.message));
+        let found = found.max_by_key(|found| (found.deleted_at.is_some(), found.revision()))?;
+        let body = found.body.as_ref().filter(|_| found.deleted_at.is_none())?;
+        Some((found.revision(), body.clone()))
     }
 
     /// Looks here for the messages that drafts reply to, and asks the server for the others
@@ -525,7 +571,10 @@ impl Conversation {
         let quotes = quoting
             .chain(self.awaited.iter())
             .map(|(slot, id)| (slot.clone(), id.clone()));
-        let unfinished = Unfinished::new(edits.collect(), quotes);
+        let seen = self.bases.iter().map(|(id, base)| (id.clone(), base.seen));
+        let is_open = |id: &Id| self.drafts.contains_key(&Slot::Edit(id.clone()));
+        let seen = seen.filter(|(id, seen)| *seen > 0 && is_open(id));
+        let unfinished = Unfinished::new(edits.collect(), quotes).over(seen.collect());
         out.wants.push(Want::Keep(Keep::Unfinished(unfinished)));
     }
 
@@ -787,6 +836,7 @@ impl Conversation {
     fn close(&mut self, out: &mut Out) {
         // A draft that the store hasn't said yet isn't among them, nor one of a closed thread.
         self.left_slots = self.known_slots();
+        self.bases.clear();
         let mut rescued: Vec<Rescued> = std::mem::take(&mut self.drafts)
             .into_iter()
             .chain(std::mem::take(&mut self.waiting))
@@ -996,6 +1046,19 @@ impl Conversation {
                 for message in found.into_iter().filter(|one| !heard.contains(&one.id)) {
                     let (_, changes) = self.main.receive(&message, &self.me);
                     self.rows(&Place::Channel, changes, out);
+                }
+            }
+            Purpose::Theirs(edit, why) => {
+                let found = read::<MessagesById>(answer).unwrap_or_default();
+                let found = found.into_iter().find(|one| one.id == edit.message);
+                match found {
+                    Some(there) if there.deleted_at.is_none() => self.meet(edit, &there, out),
+                    found => {
+                        out.wants.push(Want::Tell(why));
+                        if found.is_some() {
+                            self.drop_deleted(Some(&edit.message), out);
+                        }
+                    }
                 }
             }
             // Without an answer it is asked again once the stream has caught up anew.
@@ -1442,13 +1505,23 @@ impl Conversation {
     pub fn done(&mut self, act: u64, result: Result<(), Failure>, now: Now) -> Out {
         let mut out = Out::default();
         match (self.acts.remove(&act), result) {
-            (Some(Act::Edit(edit)), Ok(())) => {
+            (Some(Act::Correct(edit)), Ok(())) => {
                 // Unless they went on writing meanwhile.
-                let slot = Slot::Edit(edit.message);
+                let slot = Slot::Edit(edit.message.clone());
                 if self.draft(&slot).trim_end() == edit.body {
                     self.drafts.remove(&slot);
+                    self.bases.remove(&edit.message);
                     self.keep_unfinished(&mut out);
                 }
+            }
+            // The event about the other text can be later than this, or missing.
+            (Some(Act::Correct(edit)), Err(failure))
+                if failure.code == Code::Conflict
+                    && self.has_draft(&Slot::Edit(edit.message.clone())) =>
+            {
+                let messages = vec![edit.message.clone()];
+                let question = Question::MessagesById(MessagesById { messages });
+                self.ask(Purpose::Theirs(edit, failure.message), question, &mut out);
             }
             (Some(Act::FollowThread(follow)), Ok(())) => {
                 if let Some(thread) = self.threads.get_mut(&follow.thread) {
@@ -1526,6 +1599,9 @@ impl Conversation {
                 slot: slot.clone(),
                 text: text.clone(),
             }));
+        }
+        if let Slot::Edit(message) = &slot {
+            self.begin_edit(message);
         }
         // Empty is different from never written: a draft that comes from the store late
         // must not bring back what someone has just deleted.
@@ -1728,6 +1804,7 @@ impl Conversation {
         let mut out = Out::default();
         let body = self.body(message);
         if let Some(body) = body {
+            self.begin_edit(message);
             let slot = Slot::Edit(message.clone());
             self.drafts.entry(slot).or_insert(body);
             self.keep_unfinished(&mut out);
@@ -1739,13 +1816,72 @@ impl Conversation {
         let mut out = Out::default();
         let slot = Slot::Edit(message.clone());
         if self.drafts.remove(&slot).is_some() {
+            self.bases.remove(message);
             self.keep_unfinished(&mut out);
         }
         self.finish(out, now)
     }
 
+    /// Remembers what a new edit goes over. One that is open already keeps what it began with.
+    fn begin_edit(&mut self, message: &Id) {
+        if !self.drafts.contains_key(&Slot::Edit(message.clone())) {
+            let seen = self.text(message).map_or(0, |(revision, _)| revision);
+            let sent = BTreeSet::new();
+            self.bases.insert(message.clone(), Base { seen, sent });
+        }
+    }
+
+    /// Whether the message says something that somebody else wrote since the person saw it. From
+    /// now on they have seen that, so tell them.
+    fn is_contested(&mut self, message: &Id, (revision, says): (i64, &str)) -> bool {
+        let own = self.draft(&Slot::Edit(message.clone())).trim_end() == says;
+        let base = self.bases.entry(message.clone()).or_default();
+        if revision <= base.seen {
+            return false;
+        }
+        base.seen = revision;
+        !own && !base.sent.contains(says)
+    }
+
+    /// The server refused an edit because the message says this by now.
+    fn meet(&mut self, edit: Correct, there: &Message, out: &mut Out) {
+        let message = &edit.message;
+        // Somebody can have given it up meanwhile.
+        if !self.drafts.contains_key(&Slot::Edit(message.clone())) {
+            return;
+        }
+        let says = there.body.as_deref().unwrap_or_default();
+        if self.is_contested(message, (there.revision(), says)) {
+            out.wants.push(Want::Tell(changed(says)));
+        } else if self
+            .bases
+            .get(message)
+            .is_some_and(|base| base.sent.contains(says))
+        {
+            // It was their own from a moment ago, and this one came after that.
+            self.correct(message, edit.body, out);
+        }
+        // Otherwise they were told already.
+        self.keep_unfinished(out);
+    }
+
+    fn correct(&mut self, message: &Id, body: String, out: &mut Out) {
+        let base = self.bases.entry(message.clone()).or_default();
+        base.sent.insert(body.clone());
+        let (message, seen) = (message.clone(), Some(base.seen));
+        self.act(
+            Act::Correct(Correct {
+                message,
+                body,
+                seen,
+            }),
+            out,
+        );
+    }
+
     /// Sends the new text, without blanks at its end. It stays in its slot until the server
-    /// has it.
+    /// has it. If somebody else has changed the message since, this only says so, and the next
+    /// call sends it.
     ///
     /// # Errors
     ///
@@ -1762,8 +1898,22 @@ impl Conversation {
             Err(Unsendable::Empty) if has_files => {}
             checked => checked?,
         }
-        let message = message.clone();
-        Ok(self.change(Act::Edit(Edit { message, body }), now))
+        let mut out = Out::default();
+        if !self.closed {
+            let there = self.text(message);
+            let says = there.filter(|(revision, says)| {
+                let now = (*revision, says.as_str());
+                self.is_contested(message, now)
+            });
+            match says {
+                Some((_, says)) => {
+                    out.wants.push(Want::Tell(changed(&says)));
+                    self.keep_unfinished(&mut out);
+                }
+                None => self.correct(message, body, &mut out),
+            }
+        }
+        Ok(self.finish(out, now))
     }
 
     /// Adds when to call [`Conversation::tick`].

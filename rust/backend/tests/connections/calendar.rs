@@ -647,6 +647,79 @@ async fn a_grant_that_ended_on_its_way_here_connects_nothing() {
     world.server.close().await;
 }
 
+/// Two people disconnect while the code of one of them is being traded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_that_ended_stays_ended_when_another_one_ends_after_it() {
+    // Whether it ends before the other one.
+    for is_first in [true, false] {
+        let Some((world, mira)) = world(Access::Read).await else {
+            return;
+        };
+        let service = Service::GoogleCalendar;
+        let theo = world.member("theo").await;
+        world.connect(&theo, service, Access::Read, "g-theo").await;
+        world.drain().await;
+        let mut both = [&mira, &theo];
+        if !is_first {
+            both.reverse();
+        }
+        for person in both {
+            world.disconnect(person, service).await;
+            world.advance(1);
+        }
+        let own = world.visit(&mira, service, Access::Read).await;
+        let code = format!("code={}", world.agree(service, &own, MIRA));
+        let held = world.net.hold_answer("oauth2.googleapis.com/token");
+        let ends = async {
+            held.has_left().await;
+            world.drain().await;
+            held.arrives();
+        };
+        let (back, ()) = tokio::join!(world.returns(service, &own, &code), ends);
+        let ended = world.net.count("oauth2.googleapis.com/revoke");
+        assert!(ended >= 2, "{is_first}: {ended}");
+        let error = back.get("error").map(String::as_str);
+        assert_eq!(error, Some("auth_expired"), "{is_first}");
+        assert_eq!(world.count("connection_visits").await, 0);
+        world.server.close().await;
+    }
+}
+
+/// Somebody else's account ended, and that is no reason to begin again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_that_comes_while_others_end_connects() {
+    let Some((world, mira)) = world(Access::Read).await else {
+        return;
+    };
+    let service = Service::GoogleCalendar;
+    let theo = world.member("theo").await;
+    let nina = world.member("nina").await;
+    {
+        let mut google = world.net.google.lock().unwrap();
+        google.person("g-nina", "nina@example.com");
+        let entry = json!({"summary": "Nina", "timeZone": "Europe/Berlin", "accessRole": "owner",
+            "primary": true, "selected": true, "backgroundColor": "#0088aa"});
+        google.calendar("nina@example.com", &["g-nina"], entry);
+    }
+    world.connect(&nina, service, Access::Read, "g-nina").await;
+    world.drain().await;
+    let own = world.visit(&theo, service, Access::Read).await;
+    let code = format!("code={}", world.agree(service, &own, "g-theo"));
+    let held = world.net.hold_answer("oauth2.googleapis.com/token");
+    let ends = async {
+        held.has_left().await;
+        for person in [&mira, &nina] {
+            world.disconnect(person, service).await;
+        }
+        world.drain().await;
+        held.arrives();
+    };
+    let (back, ()) = tokio::join!(world.returns(service, &own, &code), ends);
+    assert_eq!(back.get("error"), None, "{back:?}");
+    assert_eq!(world.count("connection_visits").await, 1);
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn without_notifications_it_polls() {
     let Some((world, mira)) = prepared().await else {

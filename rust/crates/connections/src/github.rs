@@ -40,6 +40,8 @@ pub struct Subject {
 pub struct Thread {
     pub detail: Loaded<Detail>,
     pub comments: List<Comment>,
+    /// They are read again from the first page up to this one.
+    again: Option<u32>,
     /// The rest only for a pull request.
     pub reviews: List<Review>,
     pub lines: List<ReviewComment>,
@@ -292,7 +294,9 @@ impl GitHub {
         ctx.changed(Part::GitHub);
     }
 
-    /// A comment has arrived at GitHub, so the end of that conversation is another one.
+    /// A comment has arrived at GitHub, so the end of that conversation is another one. Whatever
+    /// somebody has removed since moves all that comes after it, so every page that is here is read
+    /// again.
     pub(crate) fn commented(&mut self, ctx: &mut Ctx<'_>, repository: &str, number: u64) {
         for subject in self.threads.keys() {
             let same = subject.repository.eq_ignore_ascii_case(repository);
@@ -302,9 +306,31 @@ impl GitHub {
             let Some(thread) = self.threads.get_mut(&subject) else {
                 continue;
             };
-            if let Some(page) = thread.comments.pages().end() {
-                let ticket = ctx.read(&comments_of(&subject, page));
-                thread.comments.asks(page, ticket);
+            // The pages before the end can be on their way because of another one.
+            let end = thread.comments.pages().end().or(thread.again);
+            if let Some(end) = end {
+                thread.again = Some(end);
+                thread.comments.asks(1, ctx.read(&comments_of(&subject, 1)));
+            }
+        }
+    }
+
+    /// The next page of those that are read again.
+    fn read_on(&mut self, ctx: &mut Ctx<'_>) {
+        for subject in self.threads.keys() {
+            let Some(thread) = self.threads.get_mut(&subject) else {
+                continue;
+            };
+            let (Some(end), false) = (thread.again, thread.comments.is_loading()) else {
+                continue;
+            };
+            let next = thread.comments.more().filter(|page| *page <= end);
+            match next.filter(|_| thread.comments.problem().is_none()) {
+                Some(page) => {
+                    let ticket = ctx.read(&comments_of(&subject, page));
+                    thread.comments.asks(page, ticket);
+                }
+                None => thread.again = None,
             }
         }
     }
@@ -345,6 +371,7 @@ impl GitHub {
             }
         };
         if mine {
+            self.read_on(ctx);
             ctx.changed(Part::GitHub);
         }
         mine
