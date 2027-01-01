@@ -1501,7 +1501,7 @@ fn only_ones_own_comments_can_be_changed_and_older_ones_can_be_loaded() {
 fn an_answer_about_older_comments_is_only_for_those_that_it_goes_on_from() {
     let at = |name: &str| Cursor {
         at: 5,
-        id: id(name),
+        id: id(name).to_string(),
     };
     let page = |names: &[&str], next: Option<&str>| CommentPage {
         comments: names.iter().map(|k| comment(k, "noor", k)).collect(),

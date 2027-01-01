@@ -417,7 +417,7 @@ async fn every_named_place_exists_and_can_be_gone_through() {
     // What is there already was sealed with the first key, and moves to this one.
     let (both, _) = settings(state);
     keys::rotate_to(state, &both).await.unwrap();
-    let catalog = catalog(state).await.unwrap();
+    let catalog = catalog(state.pool()).await.unwrap();
     let until = Instant::now() + SLICE;
     for place in &state.registry().sealed {
         let there = catalog

@@ -54,7 +54,7 @@ pub struct Agenda {
     /// The marks of the events that were looked at then. Another one can be due already when this
     /// device hears of it. Nothing after another setting, as long as no event is here: whatever
     /// comes first counts as known then.
-    known: Option<BTreeSet<String>>,
+    looked: Option<BTreeSet<String>>,
     /// What someone was reminded of, as long as a notice of it can be there.
     reminded: Vec<Entry>,
 }
@@ -80,7 +80,7 @@ impl Agenda {
             minutes: Some(REMIND),
             chosen: false,
             checked: i64::MIN,
-            known: Some(BTreeSet::new()),
+            looked: Some(BTreeSet::new()),
             reminded: vec![],
         }
     }
@@ -174,7 +174,7 @@ impl Agenda {
         self.chosen = true;
         // Nothing comes at once because of another setting.
         self.checked = ctx.server;
-        self.known = self.near.get().map(|_| self.marks());
+        self.looked = self.near.get().map(|_| self.marks());
         let text = minutes.map_or("never".into(), |minutes| minutes.to_string());
         ctx.step.jobs.push(Job::write(REMINDER, text));
         ctx.changed(Part::Calendar);
@@ -303,7 +303,7 @@ impl Agenda {
         let (since, now) = (self.checked, ctx.server);
         self.checked = now.max(since);
         let marks = self.marks();
-        let known = self.known.replace(marks);
+        let known = self.looked.replace(marks);
         let Some(minutes) = self.minutes else { return };
         let all = self.near_entries();
         let is_known = |entry: &Entry| {
