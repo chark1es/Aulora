@@ -220,7 +220,7 @@ pub struct Draft {
     revision: StoredValue<u64>,
     /// What is stored can't be read, because this browser was without the server for too
     /// long. Nothing may take its place until it was read.
-    unread: StoredValue<bool>,
+    unread: RwSignal<bool>,
     /// What was typed is only here, and isn't stored.
     unkept: RwSignal<bool>,
     /// The text that went elsewhere with [`Draft::moves`]. It isn't a draft any more, although it is
@@ -243,7 +243,7 @@ impl Draft {
             stream: StoredValue::new(stream),
             slot: StoredValue::new(slot),
             revision: StoredValue::new(revision),
-            unread: StoredValue::new(unread),
+            unread: RwSignal::new(unread),
             unkept: RwSignal::new(false),
             taken: StoredValue::new(None),
             form: StoredValue::new_local(None),
@@ -356,7 +356,7 @@ impl Draft {
 
     /// Takes what is stored, once. What was typed meanwhile stays behind it.
     fn read(&self) {
-        if !self.unread.get_value() {
+        if !self.unread.get_untracked() {
             return;
         }
         let (stream, slot) = (self.stream.get_value(), self.slot.get_value());
@@ -375,13 +375,14 @@ impl Draft {
             saved = read();
         }
         let Ok(saved) = saved else { return };
-        self.unread.set_value(false);
         self.revision.set_value(saved.revision);
-        if saved.text.is_empty() {
-            return;
+        if !saved.text.is_empty() {
+            self.text
+                .set(joined(saved.text, &self.text.get_untracked()));
+            // Let a form take what was stored before anything sees the store as read.
+            self.keeps_now();
         }
-        self.text
-            .set(joined(saved.text, &self.text.get_untracked()));
+        self.unread.set(false);
     }
 
     /// Its view goes. What is only in there stays with the shell.
@@ -399,7 +400,7 @@ impl Draft {
                 slot: self.slot.get_value(),
                 text,
                 revision: self.revision.get_value(),
-                unread: self.unread.get_value(),
+                unread: self.unread.get_untracked(),
             });
         }
     }
@@ -424,7 +425,7 @@ impl Draft {
             return true;
         }
         self.taken.set_value(None);
-        if self.unread.get_value() {
+        if self.unread.get_untracked() {
             return text.is_empty();
         }
         let (stream, slot) = (self.stream.get_value(), self.slot.get_value());
@@ -439,7 +440,13 @@ impl Draft {
     /// whether they may: not if the store can't be read yet. Without a store nobody keeps more.
     pub fn keep(&self) -> bool {
         self.save(&self.text.get_untracked());
-        self.shell.local().is_none() || !self.unread.get_value()
+        self.shell.local().is_none() || !self.unread.get_untracked()
+    }
+
+    /// Whether this browser's store may still hold an earlier draft that hasn't been read yet.
+    /// Tracks it.
+    pub fn is_unread(&self) -> bool {
+        self.shell.local().is_some() && self.unread.get()
     }
 
     /// Whether this browser has everything that was typed, so that [`Shell::purge`] can give it back.

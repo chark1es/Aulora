@@ -441,6 +441,9 @@ pub fn NewCard(adding: Adding, column: String) -> impl IntoView {
     Effect::new(move |_| {
         let now = column.with_value(|column| adding.typed(column));
         if title.with_untracked(|title| *title != now) {
+            if !now.is_empty() {
+                writing.set(true);
+            }
             title.set(now);
         }
     });

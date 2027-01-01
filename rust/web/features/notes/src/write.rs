@@ -45,6 +45,7 @@ enum State {
 #[derive(Clone, Copy)]
 pub struct Writer {
     page: Page,
+    draft: Draft,
     editing: RwSignal<Option<Editing>>,
     state: RwSignal<State>,
     /// One save at a time.
@@ -76,6 +77,7 @@ impl Writer {
         let node = NodeRef::new();
         let writer = Self {
             page,
+            draft,
             state: RwSignal::new(State::Saved),
             editing: RwSignal::new(None),
             saving: StoredValue::new(false),
@@ -92,6 +94,16 @@ impl Writer {
             },
             move |left| writer.found(left),
         );
+        // Once a closed store has been read, a change typed meanwhile can leave if nothing earlier
+        // stood in its way.
+        Effect::new(move |_| {
+            if !draft.is_unread()
+                && writer.state.get_untracked() == State::Waiting
+                && !writer.composing.get_value()
+            {
+                writer.save();
+            }
+        });
         // What others wrote where nobody typed here shows up at once. A draft
         // from an earlier visit goes on being saved.
         Effect::new(move |_| {
@@ -277,7 +289,10 @@ impl Writer {
     }
 
     fn save(self) {
-        if self.saving.get_value() || !self.editing.with_untracked(Option::is_some) {
+        if self.saving.get_value()
+            || untrack(|| self.draft.is_unread())
+            || !self.editing.with_untracked(Option::is_some)
+        {
             return;
         }
         self.saving.set_value(true);
@@ -309,7 +324,7 @@ impl Writer {
             if !self.wait_for_turn().await {
                 return;
             }
-            if self.has_changes() == Some(true) {
+            if self.has_changes() == Some(true) && !untrack(|| self.draft.is_unread()) {
                 self.save_all().await;
             }
             self.saving.try_set_value(false);

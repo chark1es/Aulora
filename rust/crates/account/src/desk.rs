@@ -1277,8 +1277,10 @@ mod tests {
                 desk.handle(happened.recv_timeout(SOON).unwrap());
             }
             let socket = desk.accounts().all()[0].socket().unwrap();
-            let text = "x".repeat(LARGE);
-            desk.hands.carry_out(Do::Frame { socket, text });
+            for _ in 0..2 {
+                let text = "x".repeat(LARGE);
+                desk.hands.carry_out(Do::Frame { socket, text });
+            }
             let late = Id::new("s8").unwrap();
             desk.act(|accounts, now| accounts.end_session(number, late, now));
             thread::sleep(Duration::from_millis(300));
@@ -1286,7 +1288,11 @@ mod tests {
             go.send(()).unwrap();
             let large = LARGE.to_string();
             while heard.recv_timeout(SOON).unwrap() != large {}
-            let waits = heard.recv_timeout(Duration::from_millis(500));
+            // Windows can already have handed the second large frame to the socket before the hold.
+            let mut waits = heard.recv_timeout(Duration::from_millis(500));
+            if waits.as_ref() == Ok(&large) {
+                waits = heard.recv_timeout(Duration::from_millis(500));
+            }
             assert_eq!(waits, Err(mpsc::RecvTimeoutError::Timeout));
             if stays {
                 desk.release(number);

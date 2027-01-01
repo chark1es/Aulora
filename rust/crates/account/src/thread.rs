@@ -920,8 +920,9 @@ pub(crate) mod tests {
     }
 
     const SOON: Duration = Duration::from_secs(20);
-    /// More than the system takes from the app at once.
-    pub(crate) const LARGE: usize = 32 * 1024 * 1024;
+    /// More than the system takes from the app at once. Two of these block Windows's loopback too,
+    /// where the system takes the first frame whole before it pushes back.
+    pub(crate) const LARGE: usize = 16 * 1024 * 1024;
 
     /// A server with one connection. It says `first`, and reads nothing before the word. Then it tells
     /// of each text that arrives: a short one as it is, and only the length of a large one.
@@ -975,20 +976,36 @@ pub(crate) mod tests {
                 wait(&net, 1)[..],
                 [Event::Received { socket: 1, .. }]
             ));
-            for text in ["x".repeat(LARGE), "late".to_owned(), "later".to_owned()] {
+            for text in [
+                "x".repeat(LARGE),
+                "x".repeat(LARGE),
+                "late".to_owned(),
+                "later".to_owned(),
+            ] {
                 net.order(Do::Frame { socket: 1, text });
             }
-            // The first one is on its way by then.
+            // The first one is on its way by then (on Windows, the second one blocks).
             thread::sleep(Duration::from_millis(300));
             net.hold(1);
             go.send(()).unwrap();
-            assert_eq!(heard.recv_timeout(SOON).unwrap(), LARGE.to_string());
-            let waits = heard.recv_timeout(Duration::from_millis(500));
+            let large = LARGE.to_string();
+            assert_eq!(heard.recv_timeout(SOON).unwrap(), large);
+            // Windows can already have handed the second large frame to the socket before the hold.
+            let mut waits = heard.recv_timeout(Duration::from_millis(500));
+            if waits.as_ref() == Ok(&large) {
+                waits = heard.recv_timeout(Duration::from_millis(500));
+            }
             assert_eq!(waits, Err(RecvTimeoutError::Timeout));
             if stays {
                 net.release(1);
+                let mut next = || loop {
+                    let got = heard.recv_timeout(SOON).unwrap();
+                    if got != large {
+                        return got;
+                    }
+                };
                 for text in ["late", "later"] {
-                    assert_eq!(heard.recv_timeout(SOON).unwrap(), text);
+                    assert_eq!(next(), text);
                 }
             } else {
                 net.order(Do::Close { socket: 1 });
