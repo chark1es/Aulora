@@ -6,7 +6,7 @@
 //! its main thread.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     panic::{AssertUnwindSafe, catch_unwind},
     process::abort,
@@ -27,7 +27,7 @@ use tokio::{
     runtime::Runtime,
     sync::{
         mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
-        oneshot,
+        oneshot, watch,
     },
     task::{AbortHandle, LocalSet, spawn_local},
     time::sleep,
@@ -35,7 +35,7 @@ use tokio::{
 
 use crate::{
     Do, Event, Left, Notes, Saved, Timer, Unopened, left,
-    net::{End, Server, Trust},
+    net::{End, Hold, Server, Trust},
 };
 
 /// The thread's name, as the system shows it.
@@ -69,6 +69,7 @@ pub struct Net {
     events: Receiver<Posted>,
     posted: Arc<AtomicBool>,
     left: Option<(Left, Notes)>,
+    holds: Arc<watch::Sender<BTreeSet<u64>>>,
 }
 
 /// An event on its way to the main thread.
@@ -105,6 +106,8 @@ impl Net {
         let (orders, received) = unbounded_channel();
         let (sender, events) = channel();
         let posted = Arc::<AtomicBool>::default();
+        let holds = Arc::new(watch::Sender::new(BTreeSet::new()));
+        let held = holds.clone();
         let desk = Desk {
             events: sender,
             posted: posted.clone(),
@@ -123,6 +126,7 @@ impl Net {
                     servers: BTreeMap::new(),
                     sockets: BTreeMap::new(),
                     timers: BTreeMap::new(),
+                    holds: held,
                 };
                 run(&runtime, worker, received);
             }));
@@ -135,7 +139,20 @@ impl Net {
             events,
             posted,
             left: None,
+            holds,
         })
+    }
+
+    /// From now on this connection begins to send nothing more, also of what it was given before. It
+    /// counts at once, and not in the order of [`Net::order`]. What is half sent already goes on.
+    /// Then [`Do::Close`] drops the rest, or [`Net::release`] lets it go.
+    pub fn hold(&self, socket: u64) {
+        self.holds.send_if_modified(|all| all.insert(socket));
+    }
+
+    /// The connection goes on with what has waited, in its order.
+    pub fn release(&self, socket: u64) {
+        self.holds.send_if_modified(|all| all.remove(&socket));
     }
 
     /// Writes down who leaves before the vault hears of it, for the next start. The vault needs the
@@ -264,6 +281,8 @@ struct Worker<V, T> {
     servers: BTreeMap<String, Rc<Server>>,
     sockets: BTreeMap<u64, Line>,
     timers: BTreeMap<Timer, AbortHandle>,
+    /// See [`Net::hold`].
+    holds: Arc<watch::Sender<BTreeSet<u64>>>,
 }
 
 impl<V: Vault, T: Trust + 'static> Worker<V, T> {
@@ -419,6 +438,11 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
                     socket,
                     refused: None,
                 });
+                let holds = self.holds.clone();
+                let hold = Hold {
+                    all: holds.subscribe(),
+                    socket,
+                };
                 spawn_local(async move {
                     let Some(server) = server else {
                         return drop(owed);
@@ -426,7 +450,10 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
                     let held = Arc::default();
                     let received =
                         |frame, size| desk.received(Event::Received { socket, frame }, size, &held);
-                    match server.live(&token, waiting, closed, received).await {
+                    let end = server.live(&token, waiting, closed, hold, received).await;
+                    // Nothing leaves through it any more, held or not.
+                    holds.send_if_modified(|all| all.remove(&socket));
+                    match end {
                         End::Asked => owed.cancel(),
                         End::Closed(refused) => owed.pay(Event::Closed { socket, refused }),
                         End::Unauthorized(reason) => {
@@ -460,11 +487,11 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{
         io::{Read as _, Write as _},
         net::TcpListener,
-        sync::atomic::AtomicUsize,
+        sync::{atomic::AtomicUsize, mpsc::RecvTimeoutError},
         time::Instant,
     };
 
@@ -481,7 +508,7 @@ mod tests {
 
     /// Trusts nobody.
     #[derive(Debug)]
-    struct Nobody;
+    pub(crate) struct Nobody;
 
     impl Trust for Nobody {
         fn refused(&self) -> Option<Refusal> {
@@ -890,6 +917,112 @@ mod tests {
         assert!(!heard.contains(&"late".len()), "{heard:?}");
         // Windows takes the first frame whole, however large it is, and nobody gets it back.
         assert!(cfg!(windows) || heard.is_empty(), "{heard:?}");
+    }
+
+    const SOON: Duration = Duration::from_secs(20);
+    /// More than the system takes from the app at once.
+    pub(crate) const LARGE: usize = 32 * 1024 * 1024;
+
+    /// A server with one connection. It says `first`, and reads nothing before the word. Then it tells
+    /// of each text that arrives: a short one as it is, and only the length of a large one.
+    pub(crate) fn slow_server(
+        first: Vec<aulora_api::Server>,
+    ) -> (Origin, Sender<()>, Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let origin = Origin::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+        let (go, wait_for) = channel();
+        let (tells, heard) = channel();
+        thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let all = WebSocketConfig::default()
+                .max_message_size(None)
+                .max_frame_size(None);
+            let mut socket = accept_with_config(stream, Some(all)).unwrap();
+            for frame in first {
+                let text = serde_json::to_string(&frame).unwrap();
+                socket.send(Message::text(text)).unwrap();
+            }
+            wait_for.recv().unwrap();
+            while let Ok(message) = socket.read() {
+                if let Message::Text(text) = message {
+                    let short = text.len() < 64 * 1024;
+                    let told = if short {
+                        text.to_string()
+                    } else {
+                        text.len().to_string()
+                    };
+                    let _ = tells.send(told);
+                }
+            }
+        });
+        (origin, go, heard)
+    }
+
+    /// A large change is stuck, and another one waits behind it in the connection when somebody agrees to
+    /// leave. The line is free again before the app has looked what would be lost.
+    #[test]
+    fn what_waited_before_somebody_agreed_to_leave_goes_only_if_they_stay() {
+        for stays in [true, false] {
+            let (origin, go, heard) = slow_server(vec![aulora_api::Server::Pong]);
+            let net = start(|| true);
+            net.order(Do::Open {
+                socket: 1,
+                origin,
+                token: Secret::new("t0ken"),
+            });
+            assert!(matches!(
+                wait(&net, 1)[..],
+                [Event::Received { socket: 1, .. }]
+            ));
+            for text in ["x".repeat(LARGE), "late".to_owned(), "later".to_owned()] {
+                net.order(Do::Frame { socket: 1, text });
+            }
+            // The first one is on its way by then.
+            thread::sleep(Duration::from_millis(300));
+            net.hold(1);
+            go.send(()).unwrap();
+            assert_eq!(heard.recv_timeout(SOON).unwrap(), LARGE.to_string());
+            let waits = heard.recv_timeout(Duration::from_millis(500));
+            assert_eq!(waits, Err(RecvTimeoutError::Timeout));
+            if stays {
+                net.release(1);
+                for text in ["late", "later"] {
+                    assert_eq!(heard.recv_timeout(SOON).unwrap(), text);
+                }
+            } else {
+                net.order(Do::Close { socket: 1 });
+                let rest = heard.recv_timeout(SOON);
+                assert_eq!(rest, Err(RecvTimeoutError::Disconnected));
+            }
+        }
+    }
+
+    /// One account on hold is nothing to another one.
+    #[test]
+    fn a_hold_is_about_one_connection() {
+        let net = start(|| true);
+        net.hold(1);
+        for socket in [1, 2] {
+            let (origin, go, heard) = slow_server(vec![aulora_api::Server::Pong]);
+            let token = Secret::new("t0ken");
+            net.order(Do::Open {
+                socket,
+                origin,
+                token,
+            });
+            // It hears all the same.
+            assert!(matches!(wait(&net, 1)[..], [Event::Received { .. }]));
+            go.send(()).unwrap();
+            let text = "hello".to_owned();
+            net.order(Do::Frame { socket, text });
+            if socket == 1 {
+                let waits = heard.recv_timeout(Duration::from_millis(300));
+                assert_eq!(waits, Err(RecvTimeoutError::Timeout));
+                net.release(1);
+            }
+            assert_eq!(heard.recv_timeout(SOON).unwrap(), "hello");
+        }
     }
 
     #[test]

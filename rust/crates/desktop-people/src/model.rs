@@ -66,6 +66,13 @@ pub fn has_unsaved(store: &Store, stream: &str) -> aulora_storage::Result<bool> 
     Ok(!store.draft(stream, SLOT)?.text.is_empty())
 }
 
+/// Whether the store has exactly this text as the note about this person that nobody has saved. Not if
+/// it can't be read, and not if the same words are anywhere else.
+pub fn has_note(store: &Store, stream: &str, about: &Id, text: &str) -> bool {
+    let kept = store.long_draft(stream, SLOT);
+    kept.is_ok_and(|kept| aulora_people::keeps_note(&kept, about, text))
+}
+
 impl Model {
     /// The one of this account.
     pub fn of(access: &Access, cx: &mut App) -> Entity<Self> {
@@ -274,10 +281,12 @@ impl Model {
         })
     }
 
-    /// These notes, for copying.
-    pub(crate) fn unwritten_words(&self) -> Vec<String> {
+    /// These notes, each with whom it is about, for copying.
+    pub(crate) fn unwritten_notes(&self) -> Vec<(Id, String)> {
         let people = self.people().filter(|_| self.unwritten_mark().is_some());
-        people.map_or(vec![], |people| people.unsaved_words().collect())
+        let all = people.into_iter().flat_map(People::unsaved_notes);
+        all.map(|(about, text)| (about.clone(), text.to_owned()))
+            .collect()
     }
 
     /// Stands for the notes about people that aren't saved. Another number after each change.

@@ -131,6 +131,10 @@ What `run` causes is told after the current update and never inside it, so `driv
 **`host.account(cx)` also works in `Feature::open`,** where the shell can't be read: it lends what is needed. A tab can
 still be there before its account is, such as after a restart. So look again when the page is drawn.
 
+**A tab outlives a session.** After its person has signed in again, the same tab has another account number, and a model
+from `share` belongs to the one before. A view that keeps its model compares `Access::number` when it is drawn, or hears
+of it with `hear_sign_ins(cx, f)`.
+
 ## What to hold to
 
 1. **Share the model.** Selection, scroll position and carets belong to the view.

@@ -442,6 +442,21 @@ pub fn hear_all<T: 'static>(
     }))
 }
 
+/// Calls `f` after each sign-in, with the number of the account. For a screen that stays open while the
+/// session of its account is over: whoever signs in again has another number, and everything from
+/// [`Access::share`] is made anew for it. So ask [`HostAccount::account`] whether that is this one.
+/// Nothing in an app without accounts.
+pub fn hear_sign_ins<T: 'static>(
+    cx: &mut Context<T>,
+    mut f: impl FnMut(&mut T, u64, &mut Context<T>) + 'static,
+) -> Option<Subscription> {
+    hear_all(cx, move |this, told, cx| {
+        if let Told::SignedIn { number, .. } = told {
+            f(this, *number, cx);
+        }
+    })
+}
+
 /// All accounts, to read. For the same: what belongs to the app and not to one of them.
 pub fn accounts(cx: &App) -> Option<&Accounts> {
     let backend = hub(cx)?.read(cx).backend.clone();

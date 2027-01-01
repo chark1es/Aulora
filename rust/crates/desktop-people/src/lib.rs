@@ -19,7 +19,7 @@ use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register as add}
 use aulora_workspace::{Restore, Route};
 use gpui::{AnyView, App, AppContext as _, Entity, FocusHandle, Focusable, Render, SharedString};
 
-pub use self::model::{Model, has_unsaved};
+pub use self::model::{Model, has_note, has_unsaved};
 use self::{begin::BeginView, channels::ChannelsView, members::MembersView, person::PersonView};
 
 const ID: &str = "people";
@@ -46,10 +46,11 @@ pub fn unwritten_mark(account: u64, cx: &App) -> Option<u64> {
     model.read(cx).unwritten_mark()
 }
 
-/// Those notes themselves, for copying. Also if the session has just ended.
-pub fn unwritten_words(account: u64, cx: &App) -> Vec<String> {
+/// Those notes themselves, each with whom it is about, for copying. Also if the session has just ended.
+/// [`has_note`] says whether the store has got one since.
+pub fn unwritten_notes(account: u64, cx: &App) -> Vec<(Id, String)> {
     let model = aulora_feature::shared::<Model>(account, model::SHARED, cx);
-    model.map_or(vec![], |model| model.read(cx).unwritten_words())
+    model.map_or(vec![], |model| model.read(cx).unwritten_notes())
 }
 
 /// Everybody.

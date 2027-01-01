@@ -135,6 +135,13 @@ impl Stage {
 
     /// Theo calls Mira.
     fn rings(&self, cx: &mut TestAppContext) {
+        self.calls(cx);
+        let theo = json!([person("theo", "Theo Park", None)]);
+        self.play(cx, |server, cx| server.answer("people.by_id", &theo, cx));
+    }
+
+    /// The server says so, and nobody has asked yet who that is.
+    fn calls(&self, cx: &mut TestAppContext) {
         let theo = json!({"user": "theo", "generation": 1, "identity": "theo", "guest": null,
             "joinedAt": 1, "media": {"muted": false, "deafened": false, "camera": false,
             "sharing": false}, "silenced": false, "client": null, "rights": null});
@@ -149,8 +156,6 @@ impl Stage {
             let new = json!({"id": "k", "call": call});
             server.event("calls", 2, "call", Some(new), cx);
         });
-        let theo = json!([person("theo", "Theo Park", None)]);
-        self.play(cx, |server, cx| server.answer("people.by_id", &theo, cx));
     }
 
     fn titles(&self) -> Vec<String> {
@@ -273,6 +278,31 @@ fn settings_are_kept_and_closing_takes_notices_away(cx: &mut TestAppContext) {
     let waits = stage.model.update(cx, |model, cx| model.close(cx));
     assert!(waits.is_none(), "this one hides them at once");
     assert!(stage.titles().is_empty());
+}
+
+/// The system takes its time to take away what it shows, and the app waits for that.
+#[gpui::test]
+fn whatever_comes_while_the_app_ends_is_neither_shown_nor_heard(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let access = cx.update(|cx| aulora_feature::account(SERVER, cx).unwrap());
+    let route = |id: &str| Route::object("mail", "letter", id).unwrap();
+    let notify = |id: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| access.notify("Export", "Done", route(id), cx));
+        cx.run_until_parked();
+    };
+    notify("l1", cx);
+    assert_eq!(stage.titles(), ["Export"]);
+    let waits = stage.model.update(cx, |model, cx| model.close(cx));
+    assert!(waits.is_none() && stage.titles().is_empty());
+    stage.told.cues.borrow_mut().clear();
+    notify("l2", cx);
+    stage.say(cx);
+    stage.calls(cx);
+    pass(RING * 2, cx);
+    assert!(stage.titles().is_empty(), "{:?}", stage.titles());
+    assert!(stage.told.cues.borrow().is_empty());
+    let loud = stage.model.read_with(cx, |model, _| model.ringing());
+    assert_eq!(loud, None);
 }
 
 #[gpui::test]

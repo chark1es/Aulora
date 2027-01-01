@@ -6,6 +6,7 @@ use async_channel::Sender;
 use aulora_client_notices::{Kind, Notice};
 use aulora_ui_gpui::diagnostics::{Level, record};
 use std::{
+    cell::Cell,
     collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
@@ -49,7 +50,11 @@ impl Shown {
 }
 
 /// Hands everything to a thread of its own, because the bus can be slow.
-pub struct Shade(mpsc::Sender<Order>);
+pub struct Shade {
+    orders: mpsc::Sender<Order>,
+    /// The app ends, see [`Shade::rest`].
+    rests: Cell<bool>,
+}
 
 impl Shade {
     pub fn start(events: Sender<Event>) -> Option<Self> {
@@ -68,7 +73,10 @@ impl Shade {
             }
         };
         let thread = thread::Builder::new().name("notices".into()).spawn(run);
-        thread.is_ok().then_some(Self(orders))
+        thread.is_ok().then_some(Self {
+            orders,
+            rests: Cell::new(false),
+        })
     }
 
     pub fn show(&self, notice: &Notice, body: String) {
@@ -88,15 +96,20 @@ impl Shade {
         self.order(Order::Count(count));
     }
 
-    /// `ends` gets a word once everything is done that was asked for until now. False without a bus:
-    /// then nothing is on the screen either.
+    /// The app ends, and shows nothing from here on: that would stay on the screen without it. `ends`
+    /// gets a word once everything is done that was asked for until now. False without a bus: then
+    /// nothing is on the screen either.
     pub fn rest(&self, ends: Sender<()>) -> bool {
-        self.0.send(Order::Rest(ends)).is_ok()
+        self.rests.set(true);
+        self.orders.send(Order::Rest(ends)).is_ok()
     }
 
     fn order(&self, order: Order) {
+        if self.rests.get() && matches!(order, Order::Show { .. }) {
+            return;
+        }
         // Without a bus there is nobody to show it.
-        let _ = self.0.send(order);
+        let _ = self.orders.send(order);
     }
 }
 
@@ -368,9 +381,9 @@ mod tests {
     #[test]
     fn whoever_waits_goes_on_once_a_slow_service_has_taken_all_away() {
         let bus = Bus::new();
-        let closed = Arc::new(Mutex::new(vec![]));
+        let (got, closed) = (Got::default(), Arc::new(Mutex::new(vec![])));
         let service = Service {
-            got: Got::default(),
+            got: got.clone(),
             closed: closed.clone(),
             slow: Duration::from_millis(200),
         };
@@ -393,7 +406,15 @@ mod tests {
         }
         let (ends, ended) = async_channel::bounded(1);
         assert!(shade.rest(ends));
+        // A server tells something while the app waits for that.
+        shade.order(order("d", "too late"));
         ended.recv_blocking().unwrap();
         assert_eq!(closed.lock().unwrap().len(), 3);
+        // Once this is done, so is whatever was asked for before it.
+        let (ends, ended) = async_channel::bounded(1);
+        assert!(shade.rest(ends));
+        ended.recv_blocking().unwrap();
+        let got = got.lock().unwrap();
+        assert!(got.iter().all(|(.., body)| body == "hello"), "{got:?}");
     }
 }
