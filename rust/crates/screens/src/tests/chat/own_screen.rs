@@ -23,7 +23,7 @@ use aulora_media::{
 };
 
 use super::{
-    camera::{Opened, in_a_call},
+    camera::{Opened, comes_in, goes_over, in_a_call},
     *,
 };
 use crate::calling::{Act, Sound};
@@ -277,6 +277,37 @@ fn an_answer_that_nobody_waits_for_records_nothing() {
         phone.settles();
         assert!(recorder.was_never(), "{why}");
     }
+}
+
+/// Nobody shares in either call, and she may in both.
+#[test]
+fn a_yes_for_one_call_shares_nothing_in_the_next() {
+    let (mut phone, recorder) = connected();
+    let join = goes_over(&mut phone);
+    phone.client.hints();
+    phone.share_screen(true);
+    assert_eq!(phone.client.hints(), [Hint::Screen]);
+    comes_in(&mut phone, &join);
+    assert_eq!(phone.shares(), Some(false));
+    // The app gives back what the system has allowed.
+    assert!(!phone.answer_screen(true));
+    phone.settles();
+    assert!(recorder.was_never());
+    assert_eq!(phone.shares(), Some(false));
+    // A question of this call counts.
+    phone.share_screen(true);
+    assert!(phone.answer_screen(true));
+    phone.until("the recording", |phone| {
+        recorder.is_running() && phone.shares() == Some(true)
+    });
+
+    // Nor does one from before she asked for the other call.
+    let (mut phone, recorder) = connected();
+    phone.share_screen(true);
+    goes_over(&mut phone);
+    assert!(!phone.answer_screen(true));
+    phone.settles();
+    assert!(recorder.was_never());
 }
 
 /// The engine hears of the end in a thread of its own, so a yes can still count when the call is

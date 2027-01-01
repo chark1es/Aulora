@@ -7,7 +7,7 @@ use aulora_api::{
     Code, Id,
     access::{Addon, SetAddon},
     calls::{EndCall, LeaveCall},
-    guests::{GuestOptOut, path},
+    guests::{GuestOptOut, GuestTicket, path},
     transcripts::*,
 };
 use aulora_backend::{TranscriberHealth, transcriber_health};
@@ -31,6 +31,11 @@ fn ticket(transcript: &Id) -> GetAudioTicket {
     GetAudioTicket {
         transcript: transcript.clone(),
     }
+}
+
+fn guest_ticket(transcript: &Id) -> Value {
+    let transcript = transcript.clone();
+    serde_json::to_value(GuestTicket { transcript }).unwrap()
 }
 
 /// What a ticket says, without checking its signature.
@@ -223,10 +228,8 @@ async fn each_voice_has_its_own_ticket() {
     let link = hall.link(&mira, |_| {}).await;
     let guest = Guest::new("Mo");
     hall.receive(&mira, &call, &link, &guest).await;
-    assert_eq!(
-        hall.post(path::TICKET, &guest.token, &json!({})).await.0,
-        409
-    );
+    let none = guest_ticket(&id("none"));
+    assert_eq!(hall.post(path::TICKET, &guest.token, &none).await.0, 409);
     let started_at = hall.now();
     let transcript = hall.transcribe(&mira, &call).await;
     hall.server.advance(500);
@@ -258,18 +261,75 @@ async fn each_voice_has_its_own_ticket() {
         (room.transcript, room.opted_out),
         (Some(transcript.clone()), false)
     );
-    let theirs: AudioTicket = guest.send(&hall, path::TICKET, json!({})).await;
+    let theirs: AudioTicket = guest
+        .send(&hall, path::TICKET, guest_ticket(&transcript))
+        .await;
     let speaker = claims(&theirs)["sub"].as_str().unwrap().to_owned();
     assert!(speaker.starts_with("guest:"));
     let before = guest.look(&hall).await.version;
-    let out = GuestOptOut { out: true };
+    let out = GuestOptOut {
+        transcript: transcript.clone(),
+        out: true,
+    };
     guest.send::<Value>(&hall, path::OPT_OUT, out).await;
     let view = guest.look(&hall).await;
     assert!(view.room.unwrap().opted_out && view.version != before);
+    let again = guest_ticket(&transcript);
+    assert_eq!(hall.post(path::TICKET, &guest.token, &again).await.0, 403);
+    hall.close().await;
+}
+
+/// Their page can hear nothing of the server for a while, and the call goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_guest_says_about_one_transcript_counts_for_no_other() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
+    let (call, _, _) = hall.arrive(&mira, "voice").await;
+    let link = hall.link(&mira, |_| {}).await;
+    let guest = Guest::new("Mo");
+    hall.receive(&mira, &call, &link, &guest).await;
+    let first = hall.transcribe(&mira, &call).await;
+    let asks = async |transcript: &Id| {
+        let asked = guest_ticket(transcript);
+        hall.post(path::TICKET, &guest.token, &asked).await.0
+    };
+    let says = async |transcript: &Id, out: bool| {
+        let transcript = transcript.clone();
+        let said = serde_json::to_value(GuestOptOut { transcript, out }).unwrap();
+        hall.post(path::OPT_OUT, &guest.token, &said).await.0
+    };
+    assert_eq!(asks(&first).await, 200);
+    hall.run(&mira, &stop(&first)).await.unwrap();
+    hall.server.advance(31 * SECOND);
+    hall.both().await;
+    assert_eq!(status(&hall, &first).await, "ended");
+    let second = hall.transcribe(&mira, &call).await;
+    assert_ne!(first, second);
+
+    assert_eq!(asks(&first).await, 409);
+    assert_eq!(says(&first, true).await, 409);
+    let room = guest.look(&hall).await.room.unwrap();
     assert_eq!(
-        hall.post(path::TICKET, &guest.token, &json!({})).await.0,
-        403
+        (room.transcript, room.opted_out),
+        (Some(second.clone()), false),
+        "nobody has asked them about this one"
     );
+    // Nor does a yes to the first one let their voice into the second.
+    assert_eq!(says(&second, true).await, 200);
+    assert_eq!(says(&first, false).await, 409);
+    assert!(guest.look(&hall).await.room.unwrap().opted_out);
+    assert_eq!(asks(&second).await, 403);
+    assert_eq!(says(&second, false).await, 200);
+    assert_eq!(asks(&second).await, 200);
+
+    // One of another call isn't theirs, whoever names it.
+    let (other, _, _) = hall.arrive(&theo, "other").await;
+    let sql = format!("UPDATE transcripts SET call_id = '{other}' WHERE id = '{second}'");
+    hall.sql(&sql).await;
+    assert_eq!(asks(&second).await, 409);
+    assert_eq!(says(&second, true).await, 409);
     hall.close().await;
 }
 

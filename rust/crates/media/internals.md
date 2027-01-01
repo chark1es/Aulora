@@ -68,6 +68,10 @@ the directory that it prints.
   automatic.
 - A share stops when the connection has to be rebuilt, because on Wayland
   starting it again would ask the person again.
+- On Wayland the capture begins before the person has chosen anything. Until its first
+  picture comes, `media.sharing` is off, whoever shares goes on, and no sound is
+  recorded. Each share has a destination of its own for its pictures, so a capture that
+  is still closing can't send into the next one.
 - If a background effect can't run, the camera stays off. Sending the room
   unblurred would be worse.
 - **An unplugged camera** turns off with `Problem::Camera`. The engine doesn't take

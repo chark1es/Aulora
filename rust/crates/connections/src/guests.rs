@@ -10,7 +10,7 @@ use aulora_api::{
     },
 };
 use aulora_api_client::Secret;
-use aulora_client_calls::invite::{Lobbies, address, code};
+use aulora_client_calls::invite::{Lobbies, address, code, is_worth_copying};
 use serde_json::Value;
 
 use crate::{
@@ -47,6 +47,14 @@ pub struct NewLink {
     pub max_uses: i32,
 }
 
+/// A link that the server knows, and that nobody has put away yet.
+struct Made {
+    hosted: Hosted,
+    address: Secret,
+    /// What the server said about it.
+    link: Option<GuestLink>,
+}
+
 #[derive(Default)]
 pub struct Guests {
     lobbies: Lobbies,
@@ -63,7 +71,7 @@ pub struct Guests {
     /// The code of the last one, for what, and when, until the server has said whether it's there.
     /// Whoever tries again gets the same link, and the server makes no second one.
     code: Option<(NewLink, Secret, u64)>,
-    made: Option<(Hosted, Secret)>,
+    made: Option<Made>,
     problem: Option<String>,
 }
 
@@ -85,8 +93,8 @@ impl Guests {
 
     /// The new link. Only this device ever knew it, so show it until the person puts it away.
     pub fn made(&self, hosted: &Hosted) -> Option<&Secret> {
-        let (own, link) = self.made.as_ref()?;
-        (own == hosted).then_some(link)
+        let made = self.made.as_ref()?;
+        (made.hosted == *hosted).then_some(&made.address)
     }
 
     /// Why the last link wasn't made.
@@ -133,8 +141,26 @@ impl Guests {
         }
     }
 
+    /// The server has revoked this link, or had done so before. Its list says that only later.
+    pub(crate) fn revoked(&mut self, ctx: &mut Ctx<'_>, link: &Id) {
+        let is_it = |made: &mut Made| made.link.as_ref().is_some_and(|own| own.id == *link);
+        self.made.take_if(is_it);
+        self.again(ctx);
+    }
+
+    /// Nobody copies a link any more that lets nobody in.
+    fn drop_dead(&mut self, now: i64) {
+        let links = self.links.as_ref().and_then(|(_, links)| links.get());
+        let links = links.map_or(&[][..], Vec::as_slice);
+        self.made.take_if(|made| {
+            let link = made.link.as_ref();
+            link.is_some_and(|link| !is_worth_copying(link, links, now))
+        });
+    }
+
     /// Only with a connection. The next one asks by itself.
     pub(crate) fn tick(&mut self, ctx: &mut Ctx<'_>) {
+        self.drop_dead(ctx.server);
         if self.again_at.is_some_and(|at| at <= ctx.server) {
             self.look_again(ctx);
         }
@@ -251,16 +277,16 @@ impl Guests {
         &mut self,
         ctx: &mut Ctx<'_>,
         op: &Id,
-        result: Result<(), &Failure>,
+        result: Result<&Value, &Failure>,
     ) -> bool {
-        let Some((_, hosted, link)) = self.making.take_if(|(own, ..)| own == op) else {
+        let Some((_, hosted, address)) = self.making.take_if(|(own, ..)| own == op) else {
             return false;
         };
         if !result.is_err_and(is_unclear) {
             self.code = None;
         }
         match result {
-            Ok(()) => {
+            Ok(output) => {
                 // Whoever makes a link answers for its guests from then on.
                 if let Hosted::Channel { call, .. } = &hosted {
                     self.known.retain(|known| known != call);
@@ -269,7 +295,12 @@ impl Guests {
                 if self.links(&hosted).is_some() {
                     self.open(ctx, &hosted);
                 }
-                self.made = Some((hosted, link));
+                let link = serde_json::from_value(output.clone()).ok();
+                self.made = Some(Made {
+                    hosted,
+                    address,
+                    link,
+                });
             }
             Err(failure) => self.problem = Some(failure.message.clone()),
         }
@@ -286,6 +317,7 @@ impl Guests {
         if let Some((_, links)) = &mut self.links
             && links.answered(ticket, answer, ctx.server)
         {
+            self.drop_dead(ctx.server);
             ctx.changed(Part::Guests);
             return true;
         }
@@ -316,7 +348,10 @@ impl Guests {
 
     pub(crate) fn wake(&self, server: i64, online: bool) -> Option<i64> {
         let again = self.again_at.filter(|_| online);
-        self.lobbies.wake(server).into_iter().chain(again).min()
+        let made = self.made.as_ref().and_then(|made| made.link.as_ref());
+        let ends = made.map(|link| link.expires_at).filter(|at| *at > server);
+        let wakes = self.lobbies.wake(server).into_iter();
+        wakes.chain(again).chain(ends).min()
     }
 }
 
@@ -351,8 +386,9 @@ impl Services {
 
     /// Guests who are in already stay.
     pub fn revoke_link(&mut self, accounts: &mut Accounts, link: Id, now: Now) -> Step {
-        let command = RevokeGuestLink { link };
-        self.simple(accounts, now, &command, Part::Guests, Then::Links)
+        let command = RevokeGuestLink { link: link.clone() };
+        let then = Then::Revoked(link);
+        self.simple(accounts, now, &command, Part::Guests, then)
     }
 
     /// Lets a guest in who waits, or turns them away.

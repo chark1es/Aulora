@@ -16,7 +16,7 @@ use aulora_media::{
 
 use crate::{
     Client, Pane,
-    calling::Act,
+    calling::{Act, Place},
     chat::Hint,
     view::{Action, Button, Shape, View},
 };
@@ -65,8 +65,8 @@ pub(crate) struct Own {
     /// This app can open one.
     is_there: bool,
     is_back: bool,
-    /// They want to be seen, and the system has to be asked first.
-    wants: bool,
+    /// They want to be seen in this call, and the system has to be asked first.
+    wants: Option<Place>,
     /// The engine was told to turn it on, and hasn't said yet what came of that.
     starts: bool,
 }
@@ -85,7 +85,21 @@ impl Own {
 
     /// The next call begins with the front camera, and without a wish from the last one.
     pub fn forget(&mut self) {
-        (self.is_back, self.wants, self.starts) = (false, false, false);
+        self.is_back = false;
+        self.forget_wish();
+    }
+
+    /// Nobody waits for an answer any more. The camera stays on the side where it is, because a
+    /// call can go on with it.
+    pub fn forget_wish(&mut self) {
+        (self.wants, self.starts) = (None, false);
+    }
+
+    /// They are in this call now. `leaves` says whether they come from another one.
+    pub fn moved(&mut self, leaves: bool, now: &Place) {
+        self.is_back = false;
+        self.starts &= !leaves;
+        self.wants.take_if(|asked| !asked.is_still(now));
     }
 }
 
@@ -191,7 +205,7 @@ impl Client {
     }
 
     pub(crate) fn turn_camera(&mut self, account: u64, on: bool) {
-        self.calling.camera.wants = false;
+        self.calling.camera.wants = None;
         // In the call that they come into, this says it anew.
         if let Some(coming) = &mut self.calling.coming
             && (!on || coming.left.is_none())
@@ -211,7 +225,7 @@ impl Client {
             return;
         }
         // The system knows best whether it still may, because that can have changed.
-        self.calling.camera.wants = true;
+        self.calling.camera.wants = self.calling.place();
         self.hints.push(Hint::Camera);
     }
 
@@ -233,14 +247,13 @@ impl Client {
 
     /// The system's answer to [`Hint::Camera`], or what it already knows.
     pub fn camera(&mut self, allowed: bool, now: Now) -> Vec<Do> {
-        let view = self.calling.calls.as_ref().and_then(|calls| calls.view());
+        self.follow_place();
         // The call can have ended while the question stood there, or the app can be gone.
         let can = self.is_in_call() && self.is_shown;
-        if std::mem::take(&mut self.calling.camera.wants)
-            && let Some((account, _)) = view.filter(|_| can)
-        {
+        let asked = self.calling.camera.wants.take();
+        if let Some(asked) = asked.filter(|_| can) {
             if allowed {
-                self.calling.camera.starts = self.order(account, Command::Camera(true));
+                self.calling.camera.starts = self.order_in(&asked, Command::Camera(true));
             } else {
                 self.tell(NOT_ALLOWED);
             }
@@ -251,7 +264,7 @@ impl Client {
     /// Nobody looks at the app any more, so nobody would know what others see.
     pub(crate) fn close_camera(&mut self) {
         // Nor does it go on when they come back, perhaps much later.
-        self.calling.camera.wants = false;
+        self.calling.camera.wants = None;
         if let Some(coming) = &mut self.calling.coming {
             coming.seen = false;
         }

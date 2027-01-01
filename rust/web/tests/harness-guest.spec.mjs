@@ -331,6 +331,43 @@ test("another invitation in the same tab asks before it takes the place of the f
   await expect(heading(page)).toHaveText("Garden plans");
 });
 
+test("half an invitation is no way back into the visit before", async ({ page, server }) => {
+  const visit = new Visit(server);
+  const half = "/call/guest#agu_0123";
+  await ask(page, visit);
+  // In the address bar, and then from a mail that was open in this tab.
+  await page.goto(half);
+  await expect(heading(page)).toHaveText("This link isn't complete");
+  expect(page.url()).not.toContain("agu_");
+  // Loading the page again answers nothing.
+  await page.reload();
+  await expect(heading(page)).toHaveText("This link isn't complete");
+  await page.goto("about:blank");
+  await page.goto(half);
+  await expect(heading(page)).toHaveText("This link isn't complete");
+  await button(page, "Go back to the one before").click();
+  await expect(heading(page)).toHaveText("Waiting to be let in");
+  expect(await visit.sent("leave")).toEqual([]);
+  await page.reload();
+  await expect(heading(page)).toHaveText("Waiting to be let in");
+
+  // The whole one counts, also after half of it.
+  await page.goto(half);
+  await expect(heading(page)).toHaveText("This link isn't complete");
+  await visit.opens({ title: "Garden plans" });
+  await page.goto(`/call/guest#agu_${"b".repeat(64)}`);
+  await expect(heading(page)).toHaveText("You opened another invitation");
+  await button(page, "Stay with the one before").click();
+  await expect(heading(page)).toHaveText("Waiting to be let in");
+
+  // Nobody is asked about a visit that is over.
+  await page.goto("about:blank");
+  await visit.is("left");
+  await page.goto(half);
+  await expect(heading(page)).toHaveText("This link isn't complete");
+  await expect(button(page, "Go back to the one before")).toHaveCount(0);
+});
+
 test("nobody is heard or seen again only because the page was loaded again", async ({
   page,
   server,
@@ -520,7 +557,7 @@ test("a transcript is announced, and a voice can stay out of it", async ({ page,
   await expect(notice).toContainText("without your voice");
   await expect(out).toHaveAttribute("aria-pressed", "true");
   const told = async () => (await visit.sent("opt-out")).map(({ args }) => args);
-  await expect.poll(told).toEqual([{ out: true }]);
+  await expect.poll(told).toEqual([{ transcript: "t", out: true }]);
 });
 
 test("the notice of a transcript has to be seen before it counts", async ({ page, server }) => {

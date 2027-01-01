@@ -13,7 +13,9 @@ use aulora_api::{
         RevokeGuestLink,
     },
 };
-use aulora_client_calls::invite::{Stand, address, code, is_too_short, lifetimes, stand, uses};
+use aulora_client_calls::invite::{
+    Stand, address, code, is_too_short, is_worth_copying, lifetimes, stand, uses,
+};
 use aulora_web_identity::run;
 use aulora_web_ui::{Choice, For, Show, TextField};
 use aulora_web_workspace::copy;
@@ -48,6 +50,9 @@ pub fn links(book: Book) -> AnyView {
         })
     });
     let all = RwSignal::new(Vec::<GuestLink>::new());
+    // The new link and its address, until it is over. Only this page ever had the code.
+    let fresh = RwSignal::new(None::<(GuestLink, String)>);
+    let asked = StoredValue::new(0_u32);
     let load = move || {
         // A command can have its answer after this dialog is gone.
         let question = hosted.try_with_value(|hosted| match hosted {
@@ -61,10 +66,17 @@ pub fn links(book: Book) -> AnyView {
             },
         });
         let Some(question) = question else { return };
+        let number = asked.try_update_value(|last| {
+            *last += 1;
+            *last
+        });
         spawn_local(async move {
             // Whoever doesn't answer for the guests of a call may still make a link,
             // and answers for them from then on.
-            if let Ok(found) = book.shell.http().ask(&question).await {
+            if let Ok(found) = book.shell.http().ask(&question).await
+                // An older answer can come last. It knows nothing of what was asked for since.
+                && asked.try_get_value() == number
+            {
                 all.try_set(found);
             }
         });
@@ -79,11 +91,18 @@ pub fn links(book: Book) -> AnyView {
             book.ask_for_guests(call);
         }
     });
+    let revoked = Callback::new(move |link: Id| {
+        // Its list says it only later, or not at all.
+        if fresh.with_untracked(|fresh| fresh.as_ref().is_some_and(|(own, _)| own.id == link)) {
+            fresh.set(None);
+        }
+        load();
+    });
     view! {
         <p>
             "Whoever has a link can ask to join without an account. Someone in the call lets them in."
         </p>
-        {new_link(book, hosted, made)}
+        {new_link(book, hosted, all, fresh, made)}
         <Show when=linked>
             <h3>"Links"</h3>
             <ul role="list" class="rows" aria-label="Links">
@@ -92,7 +111,7 @@ pub fn links(book: Book) -> AnyView {
                     key=|link| (link.id.clone(), link.revoked, link.paused, link.uses)
                     let(link)
                 >
-                    {one_link(book, link, load)}
+                    {one_link(book, link, revoked)}
                 </For>
             </ul>
             <p class="hint">"Guests who are in the call stay when their link is revoked."</p>
@@ -128,11 +147,7 @@ pub fn links(book: Book) -> AnyView {
     .into_any()
 }
 
-fn one_link(
-    book: Book,
-    link: GuestLink,
-    load: impl Fn() + Copy + Send + Sync + 'static,
-) -> AnyView {
+fn one_link(book: Book, link: GuestLink, revoked: Callback<Id>) -> AnyView {
     let link = StoredValue::new(link);
     let stands = Memo::new(move |_| {
         let now = book.now.get();
@@ -154,7 +169,11 @@ fn one_link(
     let about = format!("Revoke the link: {label}");
     let revoke = move |_| {
         let link = link.with_value(|link| link.id.clone());
-        run(book.shell, RevokeGuestLink { link }, move |()| load());
+        let command = RevokeGuestLink { link: link.clone() };
+        run(book.shell, command, move |()| {
+            // The dialog can be closed by now.
+            revoked.try_run(link);
+        });
     };
     view! {
         <li class="row">
@@ -172,8 +191,14 @@ fn one_link(
     .into_any()
 }
 
-/// Makes a link and shows it once. Only this page ever had the code.
-fn new_link(book: Book, hosted: StoredValue<Hosted>, made: Callback<()>) -> AnyView {
+/// Makes a link and shows it once.
+fn new_link(
+    book: Book,
+    hosted: StoredValue<Hosted>,
+    all: RwSignal<Vec<GuestLink>>,
+    fresh: RwSignal<Option<(GuestLink, String)>>,
+    made: Callback<()>,
+) -> AnyView {
     let now = book.shell.live().server_time();
     let meeting = untrack(|| {
         hosted.with_value(|hosted| match hosted {
@@ -196,7 +221,14 @@ fn new_link(book: Book, hosted: StoredValue<Hosted>, made: Callback<()>) -> AnyV
     };
     let label = RwSignal::new(String::new());
     let count = RwSignal::new(DEFAULT_USES.to_string());
-    let link = RwSignal::new(None::<String>);
+    let link = Memo::new(move |_| {
+        let now = book.now.get();
+        fresh.with(|fresh| {
+            let (link, address) = fresh.as_ref()?;
+            let offers = all.with(|all| is_worth_copying(link, all, now));
+            offers.then(|| address.clone())
+        })
+    });
     let (busy, problem) = (RwSignal::new(false), RwSignal::new(None::<String>));
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
@@ -204,7 +236,7 @@ fn new_link(book: Book, hosted: StoredValue<Hosted>, made: Callback<()>) -> AnyV
             return;
         }
         // It was for somebody else, and must not be copied for this one if this fails.
-        link.set(None);
+        fresh.set(None);
         let max_uses = match uses(&count.get_untracked()) {
             Ok(max_uses) => max_uses,
             Err(message) => return problem.set(Some(message.into())),
@@ -230,9 +262,9 @@ fn new_link(book: Book, hosted: StoredValue<Hosted>, made: Callback<()>) -> AnyV
             let done = live.run(&command).await;
             busy.try_set(false);
             match done {
-                Ok(_) => {
+                Ok(new) => {
                     let origin = window().location().origin().unwrap_or_default();
-                    link.try_set(Some(address(&origin, &code)));
+                    fresh.try_set(Some((new, address(&origin, &code))));
                     made.try_run(());
                 }
                 Err(failure) => {

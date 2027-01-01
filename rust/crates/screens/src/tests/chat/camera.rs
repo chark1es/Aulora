@@ -286,6 +286,41 @@ fn whoever_chose_to_be_seen_joins_with_their_camera_on() {
     assert!(!phone.client.hints().contains(&Hint::Camera) && !eyes.are_open());
 }
 
+/// Mira asks for the call in another channel. The server has the question now, and the first call
+/// goes on until it answers.
+pub(super) fn goes_over(phone: &mut Phone) -> Value {
+    phone.camera(Act::Join(id("general")));
+    phone.until("the second wish to join", |phone| {
+        phone.left("calls.start").len() == 2
+    });
+    phone.left("calls.start").remove(1)
+}
+
+/// The server lets her into it, and she is connected there.
+pub(super) fn comes_in(phone: &mut Phone, join: &Value) {
+    let mut entered = fixtures::call(1, &[("mira", 1)]);
+    (entered["id"], entered["channel"]) = ("c2".into(), "general".into());
+    let joined = json!({"type": "joined", "call": entered, "generation": 1, "created": true});
+    phone.done(join, joined);
+    let grant = json!({"type": "grant", "grant": {
+        "url": "wss://calls.example.org", "token": "t2", "generation": 1, "room": 1,
+        "expiresAt": 9_000_000, "serverNow": 1_000,
+        "rights": {"speak": true, "camera": true, "share": true},
+    }});
+    phone.until("the question for a grant", |phone| {
+        phone.answer("/v2/query/calls.grant", grant.clone())
+    });
+    let relay = json!({"urls": ["turn:relay.example.org"], "username": "u", "credential": "p",
+        "ttlSeconds": 3_600, "expiresAt": 3_600});
+    phone.until("the question for a relay", |phone| {
+        phone.answer("/v2/query/calls.relay", relay.clone())
+    });
+    phone.until("the second call", |phone| {
+        let call = phone.client.call();
+        call.is_some_and(|call| call.title == "general" && call.is_on() && call.state.is_none())
+    });
+}
+
 /// Mira is muted in the first call and is on her way into the second one, where she would be
 /// heard. The server hasn't answered yet.
 fn on_the_way() -> (Phone, Seats, Value) {
@@ -296,16 +331,12 @@ fn on_the_way() -> (Phone, Seats, Value) {
     phone.camera(Act::Mute(true));
     phone.until("being muted", |_| told(&room, "t").last() == Some(&true));
     room.1.lock().unwrap().clear();
-    phone.camera(Act::Join(id("general")));
-    phone.until("the second wish to join", |phone| {
-        phone.left("calls.start").len() == 2
-    });
-    let join = phone.left("calls.start").remove(1);
+    let join = goes_over(&mut phone);
     (phone, room, join)
 }
 
 /// Gives the engine time for whatever it could still do.
-fn goes_on(phone: &mut Phone) {
+pub(super) fn goes_on(phone: &mut Phone) {
     for _ in 0..20 {
         thread::sleep(Duration::from_millis(5));
         phone.call(Client::calls_work);
@@ -330,23 +361,7 @@ fn nobody_is_unmuted_in_the_call_that_they_leave() {
     // The answer is late, and then it is yes.
     let (mut phone, room, join) = on_the_way();
     is_quiet(&mut phone, &room);
-    let mut entered = fixtures::call(1, &[("mira", 1)]);
-    (entered["id"], entered["channel"]) = ("c2".into(), "general".into());
-    let joined = json!({"type": "joined", "call": entered, "generation": 1, "created": true});
-    phone.done(&join, joined);
-    let grant = json!({"type": "grant", "grant": {
-        "url": "wss://calls.example.org", "token": "t2", "generation": 1, "room": 1,
-        "expiresAt": 9_000_000, "serverNow": 1_000,
-        "rights": {"speak": true, "camera": true, "share": true},
-    }});
-    phone.until("the question for a grant", |phone| {
-        phone.answer("/v2/query/calls.grant", grant.clone())
-    });
-    let relay = json!({"urls": ["turn:relay.example.org"], "username": "u", "credential": "p",
-        "ttlSeconds": 3_600, "expiresAt": 3_600});
-    phone.until("the question for a relay", |phone| {
-        phone.answer("/v2/query/calls.relay", relay.clone())
-    });
+    comes_in(&mut phone, &join);
     phone.until("being heard in the second call", |_| {
         told(&room, "t2").last() == Some(&false)
     });
@@ -354,6 +369,87 @@ fn nobody_is_unmuted_in_the_call_that_they_leave() {
         !told(&room, "t").contains(&false),
         "the first call hears it"
     );
+}
+
+/// Mira shows something with the camera at the back of her phone.
+fn filming_the_room() -> (Phone, Eyes) {
+    let (mut phone, eyes) = filming();
+    phone.camera(Act::TurnAround);
+    phone.until("the other camera", |_| {
+        *eyes.all.lock().unwrap() == [FRONT, BACK]
+    });
+    (phone, eyes)
+}
+
+#[test]
+fn the_camera_does_not_turn_around_in_a_call_that_goes_on() {
+    let shows_the_room = |phone: &mut Phone, eyes: &Eyes| {
+        goes_on(phone);
+        // Whatever else is chosen meanwhile.
+        phone.camera(Act::Mirror(false));
+        goes_on(phone);
+        assert_eq!(*eyes.all.lock().unwrap(), [FRONT, BACK], "they see Mira");
+        assert!(eyes.are_open() && phone.sees_camera());
+        assert!(phone.client.call().unwrap().camera.unwrap().is_back);
+    };
+    // The answer is late, and then it is no.
+    let (mut phone, eyes) = filming_the_room();
+    let join = goes_over(&mut phone);
+    shows_the_room(&mut phone, &eyes);
+    phone.done(&join, json!({"type": "full"}));
+    shows_the_room(&mut phone, &eyes);
+    phone.camera(Act::Dismiss);
+    shows_the_room(&mut phone, &eyes);
+
+    // The answer is late, and then it is yes. The next call begins with the front.
+    let (mut phone, eyes) = filming_the_room();
+    let join = goes_over(&mut phone);
+    shows_the_room(&mut phone, &eyes);
+    comes_in(&mut phone, &join);
+    phone.until("its end", |phone| !eyes.are_open() && !phone.sees_camera());
+    assert!(!phone.client.call().unwrap().camera.unwrap().is_back);
+    phone.client.hints();
+    phone.camera(Act::Camera(true));
+    assert_eq!(phone.client.hints(), [Hint::Camera]);
+    phone.call(|client, now| client.camera(true, now));
+    phone.until("the camera", |phone| eyes.are_open() && phone.sees_camera());
+    assert_eq!(*eyes.all.lock().unwrap(), [FRONT, BACK, FRONT]);
+}
+
+/// She asks for it in the first call, while the second one takes its time to let her in.
+#[test]
+fn what_the_system_allows_for_one_call_changes_nothing_in_the_next() {
+    let (mut phone, eyes) = connected();
+    assert!(phone.client.calls_from_1x(None));
+    // She comes in quiet, or she would want to be heard there anyway.
+    phone.camera(Act::JoinMuted(true));
+    let join = goes_over(&mut phone);
+    phone.client.hints();
+    phone.camera(Act::Mute(false));
+    phone.camera(Act::Camera(true));
+    assert_eq!(phone.client.hints(), [Hint::Microphone, Hint::Camera]);
+    assert!(phone.client.call().unwrap().wants_microphone);
+    comes_in(&mut phone, &join);
+    assert!(!phone.client.call().unwrap().wants_microphone);
+    phone.call(|client, now| client.microphone(true, now));
+    phone.call(|client, now| client.camera(true, now));
+    goes_on(&mut phone);
+    let call = phone.client.call().unwrap();
+    assert!(call.is_muted && !phone.sees_camera());
+    assert!(eyes.all.lock().unwrap().is_empty());
+
+    // In the same call it counts, however long the other one takes.
+    let (mut phone, eyes) = connected();
+    assert!(phone.client.calls_from_1x(None));
+    phone.camera(Act::JoinMuted(true));
+    goes_over(&mut phone);
+    phone.camera(Act::Mute(false));
+    phone.camera(Act::Camera(true));
+    phone.call(|client, now| client.microphone(true, now));
+    phone.call(|client, now| client.camera(true, now));
+    phone.until("being heard and seen", |phone| {
+        !phone.client.call().unwrap().is_muted && eyes.are_open() && phone.sees_camera()
+    });
 }
 
 #[test]
