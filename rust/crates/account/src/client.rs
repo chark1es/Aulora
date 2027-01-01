@@ -1,6 +1,9 @@
 //! Everyone who is signed in on this device, and someone who is adding a workspace.
 
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 use aulora_api::{
     Call, Code, Command, Failure, Id, Query, SessionOver,
@@ -51,6 +54,10 @@ pub struct Accounts {
     /// Those whose sign-in is neither deleted nor written down as left. The next start would sign
     /// them in again.
     unsettled: Vec<Id>,
+    /// See [`Accounts::hold`].
+    held: BTreeSet<u64>,
+    /// New sign-ins to those, by the number of the one before.
+    late: Vec<(u64, Session)>,
     makes: Makes,
     told: Vec<Told>,
 }
@@ -72,6 +79,8 @@ impl Accounts {
             arrived: None,
             leaving: BTreeMap::new(),
             unsettled: vec![],
+            held: BTreeSet::new(),
+            late: vec![],
             makes: Makes::default(),
             told: vec![],
         };
@@ -286,6 +295,13 @@ impl Accounts {
     }
 
     pub fn handle(&mut self, event: Event, now: Now) -> Vec<Do> {
+        let mut out = self.happened(event, now);
+        // One that was on hold can be gone by itself.
+        out.extend(self.arrive_late(now));
+        out
+    }
+
+    fn happened(&mut self, event: Event, now: Now) -> Vec<Do> {
         match event {
             Event::Recalled(saved) => self.recalled(saved, now),
             Event::Saved { ticket, kept, gone } if self.leaving.contains_key(&ticket) => {
@@ -406,7 +422,7 @@ impl Accounts {
         }
         // And what it means for everybody else.
         let gone = Departed::Gone;
-        out.extend(self.handle(Event::Saved { ticket, kept, gone }, now));
+        out.extend(self.happened(Event::Saved { ticket, kept, gone }, now));
         out
     }
 
@@ -502,10 +518,54 @@ impl Accounts {
         out
     }
 
+    /// Somebody decides whether this account goes from here, and the app still looks what that costs.
+    /// Whoever signs in to it again meanwhile comes only after the decision: a new sign-in would go on
+    /// with everything that the old one has, such as what it hasn't sent. So [`Told::SignedIn`] waits
+    /// for [`Accounts::release`] or [`Accounts::leave`]. Nothing else waits: what leaves meanwhile is
+    /// for whoever carries it out, such as `Desk::hold`.
+    pub fn hold(&mut self, number: u64) {
+        if self.account(number).is_some() {
+            self.held.insert(number);
+        }
+    }
+
+    /// The account stays, or another sign-in takes its place now.
+    pub fn release(&mut self, number: u64, now: Now) -> Vec<Do> {
+        self.held.remove(&number);
+        self.arrive_late(now)
+    }
+
+    /// Takes in everybody who had to wait for a decision that is there by now.
+    fn arrive_late(&mut self, now: Now) -> Vec<Do> {
+        let accounts = &self.accounts;
+        let is_here = |number: &u64| accounts.iter().any(|own| own.number == *number);
+        self.held.retain(is_here);
+        let late = std::mem::take(&mut self.late);
+        let (waits, comes): (Vec<_>, Vec<_>) = late
+            .into_iter()
+            .partition(|(number, _)| self.held.contains(number));
+        self.late = waits;
+        let all = comes.into_iter();
+        all.flat_map(|(_, session)| self.take_in(session, now))
+            .collect()
+    }
+
     /// Someone has just signed in.
     fn arrived_with(&mut self, session: Session, now: Now) -> Vec<Do> {
         self.enter = None;
+        let held = self.accounts.iter().find(|own| {
+            let is_same = own.kept.origin == session.origin && own.kept.user == session.user;
+            is_same && self.held.contains(&own.number)
+        });
+        if let Some(number) = held.map(|own| own.number) {
+            self.late.push((number, session));
+            return vec![];
+        }
         self.visit = None;
+        self.take_in(session, now)
+    }
+
+    fn take_in(&mut self, session: Session, now: Now) -> Vec<Do> {
         let removed = session.removed.clone();
         let kept = Kept::from(session);
         let (mut out, mut gone) = (vec![], vec![]);
@@ -560,8 +620,13 @@ impl Accounts {
                 });
                 // Nobody waited for this session any more. Without this it would stay in
                 // the person's list as a device that they don't know.
+                let is_late = |token: &Secret| {
+                    let mut late = self.late.iter();
+                    late.any(|(_, session)| session.token.as_ref() == Some(token))
+                };
                 if let Some(token) = token
                     && self.accounts.iter().all(|it| it.kept.token != token)
+                    && !is_late(&token)
                 {
                     out.push(Do::Send {
                         ticket: self.tickets.ask(Asked::Nothing),
@@ -1134,6 +1199,7 @@ impl Accounts {
     /// The connection ends now, and nothing can be sent for the account from here on. They have
     /// agreed that what isn't sent is lost, so nobody may read it later.
     pub fn leave(&mut self, number: u64, now: Now) -> Vec<Do> {
+        self.held.remove(&number);
         let account = self.accounts.iter_mut().find(|a| a.number == number);
         let Some(account) = account.filter(|a| !a.is_leaving()) else {
             return vec![];
@@ -1141,6 +1207,8 @@ impl Accounts {
         let mut out = account.part(now.ticks, &mut self.tickets);
         self.pass_on();
         out.push(self.keep(Asked::Nothing));
+        // Whoever has signed in again since the yes begins with nothing.
+        out.extend(self.arrive_late(now));
         out
     }
 

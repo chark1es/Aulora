@@ -9,6 +9,7 @@ use aulora_api::Id;
 use aulora_conversation::is_written;
 use aulora_storage::{Result, Risk, Store, Why};
 use gpui::App;
+use serde_json::Value;
 use std::{
     collections::BTreeSet,
     hash::{DefaultHasher, Hash, Hasher},
@@ -37,9 +38,27 @@ struct Place {
     unwritten: fn(u64, &App) -> Option<u64>,
     /// These words themselves, for copying. Also if the session has just ended, and then it may be
     /// something too that the store is only about to take.
-    words: fn(u64, &App) -> Vec<String>,
+    words: fn(u64, &App) -> Vec<Words>,
+    /// Whether these can be in this draft, by its stream and its slot.
+    fits: fn(&str, &str) -> bool,
     /// The slots of its drafts that nobody has written.
     own: &'static [&'static str],
+}
+
+/// Words, and whom they are about if that is all that tells them from the others of the feature.
+type Words = (Option<Id>, String);
+
+/// Those of a feature that doesn't say more of them.
+fn plain(words: Vec<String>) -> Vec<Words> {
+    words.into_iter().map(|text| (None, text)).collect()
+}
+
+/// Something that only the memory has, and where it belongs. So nobody takes it for saved because the
+/// same words are somewhere else.
+pub struct Unkept {
+    pub text: String,
+    about: Option<Id>,
+    place: &'static Place,
 }
 
 const COUNT: usize = 6;
@@ -50,7 +69,8 @@ static PLACES: [Place; COUNT] = [
         store: |store, _| aulora_desktop_notes::has_unsaved(store),
         mark: aulora_desktop_notes::unsaved_mark,
         unwritten: aulora_desktop_notes::unwritten_mark,
-        words: aulora_desktop_notes::unwritten_words,
+        words: |account, cx| plain(aulora_desktop_notes::unwritten_words(account, cx)),
+        fits: |stream, _| stream == "notes",
         own: &aulora_desktop_notes::OWN_SLOTS,
     },
     // Those about people.
@@ -60,7 +80,12 @@ static PLACES: [Place; COUNT] = [
         store: |store, me| aulora_desktop_people::has_unsaved(store, &format!("user:{me}")),
         mark: aulora_desktop_people::unsaved_mark,
         unwritten: aulora_desktop_people::unwritten_mark,
-        words: aulora_desktop_people::unwritten_words,
+        words: |account, cx| {
+            let notes = aulora_desktop_people::unwritten_notes(account, cx).into_iter();
+            notes.map(|(about, text)| (Some(about), text)).collect()
+        },
+        // Each of them says whom it is about.
+        fits: |_, _| false,
         own: &[],
     },
     Place {
@@ -69,7 +94,8 @@ static PLACES: [Place; COUNT] = [
         store: |store, _| aulora_desktop_board::has_unsaved(store),
         mark: aulora_desktop_board::unsaved_mark,
         unwritten: aulora_desktop_board::unwritten_mark,
-        words: aulora_desktop_board::unwritten_words,
+        words: |account, cx| plain(aulora_desktop_board::unwritten_words(account, cx)),
+        fits: |stream, _| stream.starts_with("board:"),
         own: &aulora_desktop_board::OWN_SLOTS,
     },
     Place {
@@ -78,7 +104,8 @@ static PLACES: [Place; COUNT] = [
         store: |store, _| aulora_drive::has_unsaved(store),
         mark: aulora_drive_gpui::unsaved_mark,
         unwritten: aulora_drive_gpui::unwritten_mark,
-        words: aulora_drive_gpui::unwritten_words,
+        words: |account, cx| plain(aulora_drive_gpui::unwritten_words(account, cx)),
+        fits: |stream, _| stream.starts_with("file:") || stream.starts_with("google:"),
         own: &aulora_drive::OWN_SLOTS,
     },
     Place {
@@ -87,7 +114,8 @@ static PLACES: [Place; COUNT] = [
         store: aulora_ui_connections::has_unsaved,
         mark: aulora_ui_connections::unsaved_mark,
         unwritten: aulora_ui_connections::unwritten_mark,
-        words: aulora_ui_connections::unwritten_words,
+        words: |account, cx| plain(aulora_ui_connections::unwritten_words(account, cx)),
+        fits: |_, slot| slot.starts_with("connections.draft."),
         own: &aulora_ui_connections::OWN_SLOTS,
     },
     // Messages. The question before signing out has words of its own for them.
@@ -100,6 +128,7 @@ static PLACES: [Place; COUNT] = [
         // The store can still refuse some that are on their way. `People` waits for that, and hands
         // them over itself.
         words: |_, _| vec![],
+        fits: |_, _| false,
         own: &[],
     },
 ];
@@ -145,19 +174,41 @@ pub fn unwritten(account: u64, cx: &App) -> [Vec<u64>; 2] {
 }
 
 /// All words that only the memory has.
-pub fn words_of(account: u64, cx: &App) -> Vec<String> {
-    let all = PLACES.iter();
-    all.flat_map(|place| (place.words)(account, cx)).collect()
+pub fn words_of(account: u64, cx: &App) -> Vec<Unkept> {
+    let all = PLACES.iter().flat_map(|place| {
+        let words = (place.words)(account, cx).into_iter();
+        words.map(move |(about, text)| Unkept { text, about, place })
+    });
+    all.collect()
 }
 
-/// Whether the store has exactly this text in a draft that was saved since the start, alone or as one
-/// text of a form. Call it in the store's thread.
-pub fn holds(store: &Store, words: &str) -> bool {
-    let quoted = serde_json::to_string(words).ok();
-    store.typed().any(|(stream, slot, _)| {
+/// Whether the store has exactly this text where it belongs: as the note about that person, or else in a
+/// draft of the same feature that was saved since the start, alone or as one text of a form. If nobody
+/// can say, it hasn't. Call it in the store's thread.
+pub fn holds(store: &Store, own: &Unkept) -> bool {
+    if let Some(about) = &own.about {
+        let stream = format!("user:{}", store.account().id());
+        return aulora_desktop_people::has_note(store, &stream, about, &own.text);
+    }
+    let mut drafts = store.typed();
+    drafts.any(|(stream, slot, _)| {
+        if is_own(slot) || !(own.place.fits)(stream, slot) {
+            return false;
+        }
         let draft = store.long_draft(stream, slot).unwrap_or_default();
-        draft == words || quoted.as_ref().is_some_and(|quoted| draft.contains(quoted))
+        let form = serde_json::from_str::<Value>(&draft);
+        draft == own.text || form.is_ok_and(|form| has_text(&form, &own.text))
     })
+}
+
+/// Whether one of the texts in a form is exactly this one. The names of its fields are nobody's words.
+fn has_text(form: &Value, words: &str) -> bool {
+    match form {
+        Value::String(text) => text == words,
+        Value::Array(all) => all.iter().any(|one| has_text(one, words)),
+        Value::Object(all) => all.values().any(|one| has_text(one, words)),
+        _ => false,
+    }
 }
 
 /// Nobody has written what is in this slot.
@@ -254,6 +305,50 @@ mod tests {
         let known = PLACES.iter().flat_map(|place| place.crates).chain(&OTHERS);
         let known: BTreeSet<String> = known.map(|own| (*own).to_owned()).collect();
         assert_eq!(found, known, "add a place for it, or say why it needs none");
+    }
+
+    /// Words of this feature, by the crate that writes its drafts.
+    fn of(feature: &str, about: Option<&str>, text: &str) -> Unkept {
+        let mut places = PLACES.iter();
+        Unkept {
+            text: text.to_owned(),
+            about: about.and_then(Id::new),
+            place: places.find(|it| it.crates.contains(&feature)).unwrap(),
+        }
+    }
+
+    /// The place of an event in a calendar says nothing about a note with the same words.
+    #[test]
+    fn words_are_only_saved_where_they_belong() {
+        let owner = aulora_storage::Account::new("https://chat.example.org", "mira").unwrap();
+        let (mut store, _) = aulora_storage::fixtures::on_disk(owner);
+        store.authorize().unwrap();
+        let notes = r#"{"kai":{"base":null,"text":"Lisbon"}}"#;
+        let event = r#"{"form":{"title":"Sales","location":"London"}}"#;
+        for (slot, text) in [
+            ("people.notes", notes),
+            ("connections.draft.event", event),
+            ("connections.draft.comment.maps#7", "Looks good"),
+        ] {
+            store.save_long_draft("user:mira", slot, text).unwrap();
+        }
+        for (own, is_there) in [
+            (of("desktop-people", Some("theo"), "London"), false),
+            (of("desktop-people", Some("theo"), "Lisbon"), false),
+            (of("desktop-people", Some("kai"), "Lisbon"), true),
+            (of("connections", None, "London"), true),
+            (of("connections", None, "Looks good"), true),
+            (of("connections", None, "Lisbon"), false),
+            // The name of a field.
+            (of("connections", None, "location"), false),
+            (of("boards", None, "London"), false),
+            (of("notebook", None, "London"), false),
+            (of("drive", None, "London"), false),
+        ] {
+            assert_eq!(holds(&store, &own), is_there, "{}", own.text);
+        }
+        let _ = store.deny();
+        assert!(!holds(&store, &of("desktop-people", Some("kai"), "Lisbon")));
     }
 
     #[test]

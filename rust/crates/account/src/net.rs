@@ -1,7 +1,7 @@
 //! Requests and the live connection to one server, over a TLS that asks the app whom to
 //! trust.
 
-use std::{ops::Range, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, ops::Range, sync::Arc, time::Duration};
 
 use aulora_api::{MAX_SERVER_FRAME, Server as Frame, SessionOver, attachments::MAX_THUMBNAIL};
 use aulora_api_client::{Fetch, Origin, Reply, Secret, sign_in::Method};
@@ -14,7 +14,7 @@ use reqwest::{
 use rustls::{ClientConfig, client::danger::ServerCertVerifier, crypto::CryptoProvider};
 use serde_json::Value;
 use tokio::{
-    sync::{mpsc::UnboundedReceiver, oneshot},
+    sync::{mpsc::UnboundedReceiver, oneshot, watch},
     time::timeout,
 };
 use tokio_tungstenite::{
@@ -66,6 +66,26 @@ pub enum End {
     Closed(Option<Refusal>),
     /// With the reason, if the server said one.
     Unauthorized(Option<SessionOver>),
+}
+
+/// Somebody is about to leave, and can still change their mind. Until then no frame begins to go out.
+pub struct Hold {
+    /// The connections that wait.
+    pub all: watch::Receiver<BTreeSet<u64>>,
+    /// This one.
+    pub socket: u64,
+}
+
+impl Hold {
+    /// Ends at once if nobody holds this connection.
+    async fn over(&mut self) {
+        let socket = self.socket;
+        let waited = self.all.wait_for(|all| !all.contains(&socket)).await;
+        if waited.is_err() {
+            // The app is gone, and so is this connection in a moment.
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 impl Server {
@@ -152,12 +172,13 @@ impl Server {
 
     /// Runs one live connection until it ends. Closes it once nobody can send any more
     /// frames. `received` gets each frame with its size in bytes, and ends the connection with
-    /// false.
+    /// false. While there is a `hold`, it listens and doesn't begin to send anything.
     pub async fn live(
         &self,
         token: &Secret,
         mut frames: UnboundedReceiver<String>,
         mut closed: oneshot::Receiver<()>,
+        mut hold: Hold,
         received: impl Fn(Frame, usize) -> bool,
     ) -> End {
         let Ok(mut request) = self.origin.socket().into_client_request() else {
@@ -188,6 +209,7 @@ impl Server {
             }
             _ => return End::Closed(self.refused()),
         };
+        let mut next = None;
         loop {
             tokio::select! {
                 // Ahead of the frames that still wait.
@@ -196,9 +218,15 @@ impl Server {
                     let _ = timeout(GOODBYE, socket.close(None)).await;
                     return End::Asked;
                 }
-                frame = frames.recv() => {
-                    let Some(text) = frame else {
-                        return End::Asked;
+                frame = frames.recv(), if next.is_none() => match frame {
+                    Some(text) => next = Some(text),
+                    None => return End::Asked,
+                },
+                // Looked at again for each frame, right before it goes: somebody can have agreed to leave
+                // while the one before it was stuck.
+                () = hold.over(), if next.is_some() => {
+                    let Some(text) = next.take() else {
+                        continue;
                     };
                     let sent = tokio::select! {
                         biased;

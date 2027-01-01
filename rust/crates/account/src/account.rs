@@ -320,6 +320,12 @@ impl Account {
         }
     }
 
+    /// The connection that is open or on its way.
+    #[cfg(feature = "device")]
+    pub(crate) fn socket(&self) -> Option<u64> {
+        self.socket
+    }
+
     pub(crate) fn has_socket(&self, socket: u64) -> bool {
         self.socket == Some(socket)
     }

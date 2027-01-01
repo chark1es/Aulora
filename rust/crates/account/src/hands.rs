@@ -125,6 +125,24 @@ impl Hands {
         }
     }
 
+    /// See [`Net::hold`].
+    pub fn hold(&self, socket: u64) {
+        match self {
+            Self::Threads { network, .. } => network.hold(socket),
+            #[cfg(any(test, feature = "fixtures"))]
+            Self::Played(_) => {}
+        }
+    }
+
+    /// See [`Net::release`].
+    pub fn release(&self, socket: u64) {
+        match self {
+            Self::Threads { network, .. } => network.release(socket),
+            #[cfg(any(test, feature = "fixtures"))]
+            Self::Played(_) => {}
+        }
+    }
+
     /// What a test's key store says to this, if somebody leaves with it: nothing is there any more.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn plays(&self, order: &Do) -> Option<Event> {

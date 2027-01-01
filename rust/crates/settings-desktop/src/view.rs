@@ -79,6 +79,7 @@ pub(crate) struct View {
     /// From another window, until the settings are here.
     moved: Option<SharedString>,
     follows: Vec<Subscription>,
+    _sign_ins: Option<Subscription>,
 }
 
 enum Wanted {
@@ -119,7 +120,34 @@ impl View {
             proves: false,
             moved: None,
             follows: vec![],
+            _sign_ins: aulora_feature::hear_sign_ins(cx, |this, number, cx| {
+                this.come_back(number, cx);
+            }),
         }
+    }
+
+    /// Somebody has signed in. If that is the person of this tab, the same page goes on with the new
+    /// session. Nothing that was typed comes along: what wasn't saved is offered for copying, because
+    /// the server can have other settings by now.
+    fn come_back(&mut self, number: u64, cx: &mut Context<Self>) {
+        let own = self.host.account(cx);
+        if own.is_none_or(|own| own.number() != number) {
+            return;
+        }
+        let known = self.model.as_ref();
+        if known.is_some_and(|model| model.read(cx).access.number() == number) {
+            return;
+        }
+        let page = self.page.clone();
+        self.leave(cx);
+        self.page = page;
+        self.typed.clear();
+        self.picked.clear();
+        self.looks.clear();
+        self.compared = None;
+        self.notice = None;
+        self.proves = false;
+        self.begin(cx);
     }
 
     fn begin(&mut self, cx: &mut Context<Self>) {

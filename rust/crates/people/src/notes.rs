@@ -206,6 +206,13 @@ impl Note {
     }
 }
 
+/// Whether `kept`, from [`People::keep`], has exactly this text as the note about this person. The same
+/// words about somebody else are another note.
+pub fn keeps_note(kept: &str, about: &Id, text: &str) -> bool {
+    let kept: BTreeMap<Id, Draft> = serde_json::from_str(kept).unwrap_or_default();
+    kept.get(about).is_some_and(|draft| draft.text == text)
+}
+
 impl People {
     /// The note about this person, for every view of it.
     pub fn note(&self, about: &Id) -> Noted {
@@ -327,11 +334,12 @@ impl People {
         step.says.push(Say::Tell(text));
     }
 
-    /// The text of every note that isn't saved, for copying.
-    pub fn unsaved_words(&self) -> impl Iterator<Item = String> {
-        let drafts = self.notes.values().filter_map(|note| note.draft.as_ref());
-        let words = drafts.map(|draft| draft.text.clone());
-        words.filter(|words| !words.trim().is_empty())
+    /// Every note that isn't saved, with whom it is about, for copying.
+    pub fn unsaved_notes(&self) -> impl Iterator<Item = (&Id, &str)> {
+        let all = self.notes.iter();
+        let drafts = all.filter_map(|(about, note)| Some((about, note.draft.as_ref()?)));
+        let words = drafts.map(|(about, draft)| (about, draft.text.as_str()));
+        words.filter(|(_, words)| !words.trim().is_empty())
     }
 
     /// Every note that isn't saved, for the app to seal and keep until [`People::restore`].

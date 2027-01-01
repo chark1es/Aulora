@@ -75,7 +75,13 @@ from any thread. Hand it to the thread that has the `Desk`, and there to `Desk::
 - **Nothing that draws waits for the disk.** All of these marks go through `Notes`, one thread that keeps their order.
   Give the same one to `Net::noting` and to an app's own stores.
 - **An app that has to look first** whether they have agreed to all that is lost calls `Desk::hold` at the yes. Then
-  nothing leaves for the account, until `Desk::sign_out` drops it or `Desk::release` goes on.
+  nothing begins to leave for the account, until `Desk::sign_out` drops it or `Desk::release` goes on. That is also so
+  for changes that its connection has already: `Net::hold` counts at once, and each frame looks at it right before it
+  goes. Whatever the system has taken by then can't come back, and neither can a request that isn't a change on the
+  connection, such as a part of a file.
+- **Whoever signs in again during that look** waits for what comes of it, because a new sign-in goes on with everything
+  that the old one hasn't sent. `Told::SignedIn` comes right after `Desk::release`, or after `Told::Left` and with
+  nothing of it.
 - **Whoever signs in again while they leave** has left first: `Told::Left` comes before `Told::SignedIn`, and the new
   sign-in gets a new store. The old one is marked, so the next start would delete whatever they had written there since.
 - **A second process of the app** can read the key store too, such as the one for pushes on an iPhone. `Here` is a
