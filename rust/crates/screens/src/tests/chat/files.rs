@@ -2,6 +2,7 @@
 
 use aulora_account::Bytes;
 use aulora_api::attachments::Variant;
+use aulora_conversation::Place;
 
 use super::*;
 use crate::{
@@ -260,6 +261,144 @@ fn whoever_goes_on_writing_sends_again_themselves() {
     assert_eq!(phone.board().field.files.len(), 1);
     assert_eq!(phone.board().field.files[0].question, None);
     assert!(phone.left("chat.send").is_empty());
+}
+
+/// They look for a link in another app before they answer about the photo.
+#[test]
+fn what_another_app_shares_meanwhile_goes_only_after_another_send() {
+    for sends_photo in [true, false] {
+        let mut phone = Phone::with(vec![message(1, "theo")]);
+        let (account, file) = (phone.account, phone.asks());
+        phone.write("the lake");
+        phone.send();
+        let link = Some("https://a.example/lake".to_owned());
+        phone.call(|client, now| client.share(link, 0, now));
+        phone.act(&Action::ShareIn(account, id("general")));
+        // Every app says that the field has it now, so this is no change by hand.
+        let text = phone.board().field.fill.unwrap();
+        assert_eq!(text, "the lake\nhttps://a.example/lake");
+        phone.write(&text);
+        phone.call(|client, now| {
+            if sends_photo {
+                client.send_anyway(account, file, now)
+            } else {
+                client.take_out(account, file, now)
+            }
+        });
+        assert!(phone.left("chat.send").is_empty(), "{sends_photo}");
+        let talk = phone.client.talk(&phone.room()).unwrap();
+        assert!(talk.unsent(&Place::Channel).next().is_none());
+        assert_eq!(talk.draft(&Slot::Channel), text);
+
+        // Now they have seen all of it.
+        phone.send();
+        if sends_photo {
+            phone.upload("a1");
+        }
+        let call = phone.left("chat.send").pop().unwrap();
+        assert_eq!(call["args"]["body"], json!(text));
+    }
+}
+
+#[test]
+fn another_reply_target_or_an_edit_takes_the_wish_to_send_back() {
+    /// What somebody does while the question is open, and whether the message still goes then.
+    type Meanwhile = (&'static str, bool, fn(&mut Phone));
+    let cases: [Meanwhile; 5] = [
+        ("nothing", true, |_| {}),
+        ("a reply to another", false, |phone| {
+            phone.does("m3", Does::Reply);
+        }),
+        ("no reply any more", false, |phone| {
+            let room = phone.room();
+            phone.call(|client, now| client.cancel(&room, now));
+        }),
+        ("an edit", false, |phone| phone.does("m2", Does::Edit)),
+        ("an edit that they gave up", false, |phone| {
+            phone.does("m2", Does::Edit);
+            let room = phone.room();
+            phone.call(|client, now| client.cancel(&room, now));
+        }),
+    ];
+    for (what, goes, meanwhile) in cases {
+        let messages = vec![message(1, "theo"), message(2, "mira"), message(3, "theo")];
+        let mut phone = Phone::with(messages);
+        phone.does("m1", Does::Reply);
+        let (account, file) = (phone.account, phone.asks());
+        phone.write("the lake");
+        phone.send();
+        meanwhile(&mut phone);
+        phone.call(|client, now| client.take_out(account, file, now));
+        let sent = phone.left("chat.send");
+        assert_eq!(sent.len(), usize::from(goes), "{what}");
+        assert!(sent.iter().all(|call| call["args"]["replyTo"] == "m1"));
+        // Nor does it save a message that they have only begun to change.
+        assert!(phone.left("chat.edit").is_empty(), "{what}");
+        let talk = phone.client.talk(&phone.room()).unwrap();
+        let draft = if goes { "" } else { "the lake" };
+        assert_eq!(talk.draft(&Slot::Channel), draft, "{what}");
+    }
+}
+
+#[test]
+fn a_reply_goes_to_the_channel_too_only_if_that_was_chosen_before_send() {
+    for turns in [false, true] {
+        let mut phone = Phone::with(vec![message(1, "theo")]);
+        phone.does("m1", Does::Thread);
+        let thread = Room {
+            thread: Some(id("m1")),
+            ..phone.room()
+        };
+        let (account, now) = (phone.account, phone.now());
+        let (file, out) = phone.client.attach(&thread, "Lake.dng".into(), now);
+        phone.settle(out);
+        let file = file.unwrap();
+        phone.client.ask_about(account, file, raw());
+        phone.call(|client, now| client.write(&thread, "the lake".into(), now));
+        phone.call(|client, now| client.send(&thread, now));
+        if turns {
+            phone.client.also(&thread, true);
+        }
+        phone.call(|client, now| client.take_out(account, file, now));
+        let count = phone.client.rooms.talks(account).unwrap().unsent().len();
+        assert_eq!(count, usize::from(!turns));
+        if turns {
+            phone.call(|client, now| client.send(&thread, now));
+            let waits = phone.client.rooms.talks(account).unwrap().unsent();
+            assert!(waits[0].copy.is_some());
+        }
+    }
+}
+
+#[test]
+fn a_photo_that_waits_for_an_answer_goes_when_its_session_is_replaced() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let (account, file) = (phone.account, phone.asks());
+    // The app still makes a copy of this one.
+    let second = phone.attach("Hut.dng");
+    phone.client.chores();
+    let owner = phone.client.owner(account).unwrap().to_owned();
+    phone.signs_in_again();
+    assert!(!phone.client.has(account));
+    let free = |source: &str| Chore::Free {
+        owner: owner.clone(),
+        source: source.into(),
+    };
+    assert!(phone.client.chores().contains(&free("copy1")));
+    for asks in [true, false] {
+        let source = format!("late {asks}");
+        let late = Picked {
+            source: source.clone(),
+            ..raw()
+        };
+        if asks {
+            phone.client.ask_about(account, second, late);
+        } else {
+            phone.call(|client, now| client.picked(account, file, late, now));
+        }
+        assert_eq!(phone.client.chores(), [free(&source)]);
+    }
+    assert!(phone.client.coming.asking.is_empty());
 }
 
 #[test]

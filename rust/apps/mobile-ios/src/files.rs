@@ -95,6 +95,15 @@ enum Found {
     Portrait(u64, Result<Picture, String>),
 }
 
+impl Found {
+    /// Nobody waits for it any more. The file can be there only now, after it was deleted once.
+    fn come_too_late(self) {
+        if let Self::Taken(_, path, _) = self {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 /// What a file is: its kind, its shape, and the size of its small picture.
 type Known = (String, Option<(u32, u32)>, Option<u64>);
 
@@ -231,11 +240,12 @@ impl Files {
         find: impl FnOnce() -> Found + Send + 'static,
     ) {
         let (sender, wake) = (self.sender.clone(), self.wake);
-        self.helper.apart(file, find, move |found| {
+        let tell = move |found: Option<Found>| {
             // The app never lets go of the other end.
             let _ = sender.send(found.unwrap_or(otherwise));
             turn::wake(wake);
-        });
+        };
+        self.helper.apart(file, find, tell, Found::come_too_late);
     }
 
     // Files on their way into a message.

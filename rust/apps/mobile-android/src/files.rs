@@ -65,8 +65,34 @@ pub enum Held {
         address: Global<Uri<'static>>,
         _leave: Global<JObject<'static>>,
     },
-    /// The camera app has just written it for this one. It goes as soon as it is read.
-    Camera(PathBuf),
+    /// The camera app has just written it for this one.
+    Camera(Shot),
+}
+
+/// A place for a photo of the camera app, which can say where it was taken. Whatever is there goes
+/// with this, also if nobody takes it after all.
+pub struct Shot(PathBuf);
+
+impl Shot {
+    pub fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// Whether the camera app has written one.
+    pub fn is_there(&self) -> bool {
+        self.0.metadata().is_ok_and(|file| file.len() > 0)
+    }
+}
+
+impl Drop for Shot {
+    fn drop(&mut self) {
+        // It isn't there either if nobody opened the camera, or once it was read.
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 /// A file that someone picked, and for whom.
@@ -466,7 +492,7 @@ impl Desk {
     fn prepare(self: &Arc<Self>, chosen: &Chosen) -> std::result::Result<(About, Source), Lost> {
         let opened = match &chosen.from {
             Held::App(from) | Held::Lent { address: from, .. } => self.open(from),
-            Held::Camera(path) => taken(path),
+            Held::Camera(shot) => taken(shot.path()),
         };
         let (mut about, file) = opened.ok_or(Lost::Unreadable)?;
         let mime = about.mime.clone().unwrap_or_default();
@@ -838,6 +864,31 @@ mod tests {
         assert_eq!(as_jpeg("IMG_0001.HEIC"), "IMG_0001.jpg");
         assert_eq!(as_jpeg("a.b.heif"), "a.b.jpg");
         assert_eq!(as_jpeg("photo"), "photo.jpg");
+    }
+
+    /// A card that is full, or whose account is gone, never gets to read it.
+    #[test]
+    fn a_photo_of_the_camera_goes_with_whoever_has_it() {
+        let name = format!("aulora-shot-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let shot = Shot::new(path.clone());
+        assert!(!shot.is_there(), "nobody has taken it yet");
+        fs::write(&path, b"").unwrap();
+        assert!(!shot.is_there(), "the camera app was only opened");
+        fs::write(&path, b"a photo").unwrap();
+        assert!(shot.is_there());
+        drop(Held::Camera(shot));
+        assert!(!path.exists());
+
+        // One that is read is as large as it was, and nothing of it stays.
+        fs::write(&path, b"a photo").unwrap();
+        let shot = Shot::new(path.clone());
+        let (about, mut file) = taken(shot.path()).unwrap();
+        assert!(!path.exists());
+        drop(shot);
+        let mut read = String::new();
+        file.read_to_string(&mut read).unwrap();
+        assert_eq!((about.size, read.as_str()), (Some(7), "a photo"));
     }
 
     #[test]

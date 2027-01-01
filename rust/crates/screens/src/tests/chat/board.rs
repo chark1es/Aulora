@@ -948,6 +948,74 @@ fn a_file_that_was_stopped_while_it_was_prepared_leaves_nothing() {
     assert!(phone.client.hints().is_empty());
 }
 
+/// The session ends while a question about one file is open, and while the app still prepares two
+/// others.
+#[test]
+fn a_photo_for_a_card_goes_when_its_session_is_replaced() {
+    let mut phone = Phone::at_card();
+    let account = phone.account;
+    let files = ["asks.dng", "late.dng", "later.jpg"].map(|name| {
+        let file = phone
+            .client
+            .attach_to_card(account, &id("c1"), name.to_owned());
+        (name.to_owned(), file.unwrap())
+    });
+    let picked = |name: &str| Picked {
+        source: format!("copy of {name}"),
+        name: name.into(),
+        mime: "image/x-adobe-dng".into(),
+        size: 5,
+        modified: None,
+        dimensions: None,
+        thumbnail_size: None,
+    };
+    let owner = phone.client.owner(account).unwrap().to_owned();
+    let free = |name: &str| Chore::Free {
+        owner: owner.clone(),
+        source: format!("copy of {name}"),
+    };
+    let [asks, late, later] = &files;
+    phone.client.ask_about(account, asks.1, picked(&asks.0));
+    assert!(!phone.client.chores().contains(&free(&asks.0)));
+    phone.signs_in_again();
+    assert_ne!(phone.account, account);
+    // The folder is that of the new session too, so nothing else of it goes.
+    assert_eq!(phone.client.owner(phone.account), Some(owner.as_str()));
+    let chores = phone.client.chores();
+    assert!(chores.contains(&free(&asks.0)), "{chores:?}");
+    let clears = |chore: &Chore| matches!(chore, Chore::Clear { .. });
+    assert!(!chores.iter().any(clears), "{chores:?}");
+
+    phone.client.hints();
+    phone.client.ask_about(account, late.1, picked(&late.0));
+    assert_eq!(phone.client.chores(), [free(&late.0)]);
+    assert!(phone.client.hints().is_empty());
+    phone.call(|client, now| client.picked(account, later.1, picked(&later.0), now));
+    assert_eq!(phone.client.chores(), [free(&later.0)]);
+}
+
+#[test]
+fn a_full_card_offers_no_camera() {
+    let mut phone = Phone::at_card();
+    let (account, card) = (phone.account, id("c1"));
+    let mut last = None;
+    for _ in 0..MAX_FILES {
+        assert!(titles(&mut phone.client).contains(&"Add a photo".to_owned()));
+        // The app is still preparing all of them.
+        last = phone
+            .client
+            .attach_to_card(account, &card, "ladder.jpg".into());
+    }
+    let shown = titles(&mut phone.client);
+    for words in ["Add a photo", "Add a file"] {
+        assert!(!shown.contains(&words.to_owned()), "{shown:?}");
+    }
+    let detail = phone.row("This card is full").detail;
+    assert_eq!(detail, "A card can have up to 20 files.");
+    phone.client.drop_coming(account, last.unwrap());
+    phone.row("Add a photo");
+}
+
 #[test]
 fn lost_access_takes_the_board_and_leaves_the_own_words() {
     let mut phone = Phone::at_card();

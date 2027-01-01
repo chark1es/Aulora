@@ -852,6 +852,32 @@ fn lapses(phone: &mut Phone, reason: SessionOver) {
     phone.hear(Server::SignInRequired { reason });
 }
 
+impl Phone {
+    /// The session ends, and the same person signs in again. The account has another number then.
+    pub(super) fn signs_in_again(&mut self) {
+        lapses(self, SessionOver::RanOut);
+        self.out.clear();
+        self.press("Sign in again");
+        let is_check = |one: &Do| matches!(one, Do::Check { .. });
+        let check = self.out.iter().position(is_check).expect("a question");
+        let gate = open_gate(&[self.out.remove(check)]);
+        self.call(|client, now| client.handle(gate, now));
+        assert!(self.answer("/v2/setup", json!({"claimed": true, "complete": true})));
+        let methods = json!({"local": true, "register": false, "minPasswordLength": 12,
+            "providers": []});
+        assert!(self.answer(METHODS, methods));
+        let fields = [
+            (Kind::Email, "mira@example.org"),
+            (Kind::Password, "secret"),
+        ];
+        self.enter("Sign in", &fields);
+        let session = json!({"type": "session", "user": "mira", "session": "s2",
+            "token": "t0ken"});
+        assert!(self.answer("/v2/auth/sign-in", session));
+        self.account = self.client.accounts.all()[0].number;
+    }
+}
+
 fn labels(phone: &mut Phone) -> Vec<String> {
     let buttons = view(&mut phone.client).shape.buttons.into_iter();
     buttons.map(|button| button.label).collect()

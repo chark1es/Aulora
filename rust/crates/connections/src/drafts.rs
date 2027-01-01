@@ -169,6 +169,17 @@ fn written_in(rough: &Value) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
+/// Whether nothing of what was there is left: somebody chose all of it, and wrote over it.
+pub(crate) fn is_anew(before: &str, now: &str) -> bool {
+    // A full stop or a blank at both ends says nothing.
+    let counts = |c: char| !c.is_whitespace() && !c.is_ascii_punctuation();
+    let begins = before.chars().zip(now.chars());
+    let ends = before.chars().rev().zip(now.chars().rev());
+    let stays = |(one, other): &(char, char)| one == other;
+    let mut same = begins.take_while(stays).chain(ends.take_while(stays));
+    !same.any(|(c, _)| counts(c))
+}
+
 /// Both of them, as nobody has seen them together.
 fn join(slot: &str, before: &str, now: &str) -> String {
     if now.is_empty() || now == before {
@@ -331,7 +342,7 @@ impl Drafts {
     }
 
     /// The same for a comment, with the account that is connected now. It only counts for words that
-    /// are begun with this.
+    /// are begun with this, also if they take the place of all that was there in one step.
     pub fn typed_as(&mut self, ctx: &mut Ctx<'_>, name: &str, text: String, account: Option<&str>) {
         let slot = format!("{PREFIX}{name}");
         let draft = self.all.entry(slot.clone()).or_default();
@@ -342,7 +353,11 @@ impl Drafts {
         draft.early |= draft.text.is_none();
         if text.is_empty() {
             draft.author = None;
-        } else if draft.text.as_ref().is_none_or(String::is_empty) {
+        } else if draft
+            .text
+            .as_ref()
+            .is_none_or(|before| is_anew(before, &text))
+        {
             draft.author = account.map(str::to_owned);
         }
         draft.text = Some(text);
@@ -570,5 +585,28 @@ impl Drafts {
             }
         }
         ctx.changed(Part::Drafts);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_that_take_the_place_of_all_others_are_begun_anew() {
+        for (before, now, anew) in [
+            ("", "N", true),
+            ("Fine.", "", true),
+            ("Fine.", "N", true),
+            // Both only end like a sentence.
+            ("Fine.", "No way.", true),
+            ("Fine.", "Fine, and more.", false),
+            ("Fine.", "F", false),
+            ("Fine.", "All fine", true),
+            ("fine.", "All fine.", false),
+            ("👍", "👍👍", false),
+        ] {
+            assert_eq!(is_anew(before, now), anew, "{before:?} to {now:?}");
+        }
     }
 }

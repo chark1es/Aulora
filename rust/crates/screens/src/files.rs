@@ -157,9 +157,14 @@ impl Coming {
         self.asking.remove(&(account, file));
     }
 
-    pub fn retain(&mut self, is_there: impl Fn(u64) -> bool) {
+    /// Returns the copies that wait for an answer which nobody can give any more.
+    #[must_use]
+    pub fn retain(&mut self, is_there: impl Fn(u64) -> bool) -> Vec<((u64, u64), Picked)> {
         self.fetched.retain(|(account, _), _| is_there(*account));
-        self.asking.retain(|(account, _), _| is_there(*account));
+        let gone = self
+            .asking
+            .extract_if(.., |(account, _), _| !is_there(*account));
+        gone.collect()
     }
 }
 
@@ -380,13 +385,27 @@ impl Client {
         // conversation doesn't know of it yet.
         self.coming.asking.retain(|(account, file), picked| {
             let is_wanted = rooms.talks(*account).is_some_and(|talks| talks.has(*file));
-            if !is_wanted && let Some(owner) = rooms.owner(*account).map(str::to_owned) {
+            if !is_wanted && let Some(owner) = rooms.past_owner(*account).map(str::to_owned) {
                 let source = std::mem::take(&mut picked.source);
                 rooms.chores.push(Chore::Free { owner, source });
             }
             is_wanted
         });
         std::mem::take(&mut self.rooms.chores)
+    }
+
+    /// Nobody needs this copy any more, which was made for the file with this number. Its account
+    /// can be gone.
+    pub(crate) fn free_copy(&mut self, account: u64, file: u64, source: String) {
+        let Some(owner) = self.rooms.past_owner(account).map(str::to_owned) else {
+            return;
+        };
+        self.rooms.chores.push(if drive::is_file(file) {
+            let what = drive::Copying::Free(source);
+            Chore::Copy { owner, what }
+        } else {
+            Chore::Free { owner, source }
+        });
     }
 
     /// Names the folder for the copies of this account, as its store is named.
@@ -454,6 +473,11 @@ impl Client {
 
     /// The app has a copy, from which it can read whenever a [`Chore::Read`] comes.
     pub fn picked(&mut self, account: u64, file: u64, picked: Picked, now: Now) -> Vec<Do> {
+        if !self.has(account) {
+            // Its session ended while the app was still making the copy.
+            self.free_copy(account, file, picked.source);
+            return vec![];
+        }
         if drive::is_file(file) {
             return self.picked_for_drive(account, file, picked, now);
         }
@@ -473,7 +497,7 @@ impl Client {
     /// goes if the app ends.
     pub fn ask_about(&mut self, account: u64, file: u64, picked: Picked) {
         if !self.has(account) {
-            return;
+            return self.free_copy(account, file, picked.source);
         }
         self.coming.fetched.remove(&(account, file));
         let name = clean(&picked.name);
@@ -492,13 +516,14 @@ impl Client {
 
     /// Someone sends the file all the same.
     pub fn send_anyway(&mut self, account: u64, file: u64, now: Now) -> Vec<Do> {
+        let room = self.waits_with(account, file);
         let mut out = match self.coming.asking.remove(&(account, file)) {
             Some(picked) => self.picked(account, file, picked, now),
             None => self.files(account, now, |talks, accounts| {
                 talks.send_anyway(accounts, file, now)
             }),
         };
-        out.extend(self.send_answered(account, now));
+        out.extend(self.send_answered(room, now));
         out
     }
 
@@ -513,20 +538,37 @@ impl Client {
         added.into_iter().find(asks).map(|added| added.file)
     }
 
-    /// Someone wanted to send these messages before they had answered everything.
-    fn send_answered(&mut self, account: u64, now: Now) -> Vec<Do> {
-        let mut out = vec![];
-        for room in self.sending.clone() {
-            if room.account != account || self.question(&room).is_some() {
-                continue;
-            }
-            self.sending.remove(&room);
-            // Nothing can be left of it, without the file.
-            if self.can_send(&room) {
-                out.extend(self.send(&room, now));
-            }
+    /// The room where someone wanted to send before they had answered about this file.
+    fn waits_with(&self, account: u64, file: u64) -> Option<Room> {
+        let talks = self.rooms.talks(account)?;
+        let has_it = |room: &&Room| {
+            let added = talks.added(&room.channel, &room.slot());
+            room.account == account && added.iter().any(|own| own.file == file)
+        };
+        self.sending.keys().find(has_it).cloned()
+    }
+
+    /// Goes on with what someone wanted to send there, once they have answered everything. What is
+    /// another message by now waits until they send that.
+    fn send_answered(&mut self, room: Option<Room>, now: Now) -> Vec<Do> {
+        let Some(room) = room else {
+            return vec![];
+        };
+        // They may have begun to change a message meanwhile, and that one asks nothing.
+        let is_same = match (self.sending.get(&room), self.wanted_now(&room, now)) {
+            (Some(then), Some(current)) => then.is_still(&current),
+            _ => false,
+        };
+        if is_same && self.question(&room).is_some() {
+            return vec![];
         }
-        out
+        self.sending.remove(&room);
+        // Nothing can be left of it, without the file.
+        if is_same && self.can_send(&room) {
+            self.send(&room, now)
+        } else {
+            vec![]
+        }
     }
 
     pub fn lost(&mut self, account: u64, file: u64, lost: Lost, now: Now) -> Vec<Do> {
@@ -555,11 +597,12 @@ impl Client {
 
     /// Someone doesn't want this file in the message, whatever its state is.
     pub fn take_out(&mut self, account: u64, file: u64, now: Now) -> Vec<Do> {
+        let room = self.waits_with(account, file);
         self.coming.fetched.remove(&(account, file));
         let mut out = self.files(account, now, |talks, accounts| {
             talks.remove(accounts, file, now)
         });
-        out.extend(self.send_answered(account, now));
+        out.extend(self.send_answered(room, now));
         out
     }
 
