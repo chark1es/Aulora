@@ -12,9 +12,9 @@ use crate::{
 use anyhow::{anyhow, bail, ensure};
 use aulora_crypto::{Context, ResealError, ResealStore, SealedRow, StoreError, reseal};
 use serde::{Deserialize, Serialize};
-use sqlx::{AssertSqlSafe, PgConnection};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::atomic::{AtomicBool, AtomicI64, Ordering},
     time::Duration,
 };
@@ -368,7 +368,7 @@ async fn sweep(state: &State, place: Sealed, version: &str, until: Instant) -> R
 type Found = (String, String, String);
 
 /// Every column that text can be in, as table, name and type.
-async fn catalog(state: &State) -> Result<Vec<Found>> {
+async fn catalog(pool: &PgPool) -> Result<Vec<Found>> {
     Ok(sqlx::query_as(
         "SELECT c.relname::text, a.attname::text, t.typname::text
          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
@@ -378,7 +378,7 @@ async fn catalog(state: &State) -> Result<Vec<Found>> {
             AND t.typname IN ('text', 'varchar', 'bpchar', 'json', 'jsonb', 'bytea', '_text')
          ORDER BY c.relname, a.attnum",
     )
-    .fetch_all(state.pool())
+    .fetch_all(pool)
     .await?)
 }
 
@@ -397,12 +397,12 @@ fn has(column: &str, kind: &str) -> String {
 /// Counts the rows that have one of the two words, for each place where there are any.
 /// `look_at` gives SQL for what to look at in a column, or leaves the column out.
 async fn search(
-    state: &State,
+    pool: &PgPool,
     words: [&str; 2],
     look_at: impl Fn(&str, &str) -> Option<String>,
 ) -> Result<Vec<(String, i64)>> {
     let mut tables: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-    for (table, column, kind) in catalog(state).await? {
+    for (table, column, kind) in catalog(pool).await? {
         // The registry's own proof of each key.
         if table == "encryption_keys" {
             continue;
@@ -424,7 +424,7 @@ async fn search(
         let counts: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(sql))
             .bind(words[0])
             .bind(words[1])
-            .fetch_one(state.pool())
+            .fetch_one(pool)
             .await?;
         let places = columns.into_iter().map(|(place, _)| place);
         found.extend(places.zip(counts).filter(|(_, count)| *count > 0));
@@ -436,17 +436,16 @@ fn quoted(column: &str) -> String {
     format!("\"{column}\"")
 }
 
-/// Everything here that still needs this version of the key, found by looking through
-/// the whole database. It reads every table once, so ask rarely.
-pub(crate) async fn uses(state: &State, version: &str) -> Result<Vec<Use>> {
+/// The columns of a database that hold something sealed or marked with this version, whatever
+/// server uses it. `named` is what the features say about theirs.
+async fn held(pool: &PgPool, named: &[Sealed], version: &str) -> Result<Vec<Use>> {
     let holds = |place: &str| {
-        let listed = state.registry().sealed.iter();
-        let mut listed = listed.filter(|sealed| name(sealed) == place);
+        let mut listed = named.iter().filter(|sealed| name(sealed) == place);
         listed.next().map(|sealed| sealed.holds)
     };
     let sealed = format!("aulora-sse-v1.{version}.");
     let marked = format!("aulora-mac-v1.{version}.");
-    let found = search(state, [&sealed, &marked], |table, column| {
+    let found = search(pool, [&sealed, &marked], |table, column| {
         let passing = matches!(holds(&format!("{table}.{column}")), Some(Holds::Passing));
         (!passing).then(|| quoted(column))
     });
@@ -459,6 +458,13 @@ pub(crate) async fn uses(state: &State, version: &str) -> Result<Vec<Use>> {
             ends,
         });
     }
+    Ok(uses)
+}
+
+/// Everything here that still needs this version of the key, found by looking through
+/// the whole database. It reads every table once, so ask rarely.
+pub(crate) async fn uses(state: &State, version: &str) -> Result<Vec<Use>> {
+    let mut uses = held(state.pool(), &state.registry().sealed, version).await?;
     let mut db = state.pool().acquire().await?;
     let values = attachments::sealed_by(&mut db, version).await?;
     if values > 0 {
@@ -471,12 +477,39 @@ pub(crate) async fn uses(state: &State, version: &str) -> Result<Vec<Use>> {
     Ok(uses)
 }
 
+/// The older versions that a database without a server still needs, by the same look that lets a
+/// key go: what one finds, the other does too. `with_files` also asks for uploads, where nobody
+/// reads the files themselves. An upload that nobody has looked at can need any of them.
+pub(crate) async fn needed(pool: &PgPool, with_files: bool) -> Result<BTreeSet<String>> {
+    let named: Vec<Sealed> = crate::modules()
+        .into_iter()
+        .flat_map(|module| module.sealed)
+        .collect();
+    let older: Vec<String> = sqlx::query_scalar(
+        "SELECT version FROM encryption_keys WHERE status = 'retired' AND removed_at IS NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut needed = BTreeSet::new();
+    for version in older {
+        let mut is_needed = !held(pool, &named, &version).await?.is_empty();
+        if with_files && !is_needed {
+            let mut db = pool.acquire().await?;
+            is_needed = attachments::sealed_by(&mut db, &version).await? > 0;
+        }
+        if is_needed {
+            needed.insert(version);
+        }
+    }
+    Ok(needed)
+}
+
 /// Columns that hold something sealed or marked and that no feature has named. A new
 /// key would never reach them. Every test asks this at its end.
 #[doc(hidden)]
 pub async fn unnamed_seals(state: &State) -> Result<Vec<String>> {
     let found = search(
-        state,
+        state.pool(),
         ["aulora-sse-v1.", "aulora-mac-v1."],
         |table, column| {
             let mut named = state.registry().sealed.iter();

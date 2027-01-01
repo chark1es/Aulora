@@ -249,7 +249,10 @@ cp "$site/.env" "$work/before"
 ctl install --yes
 cmp "$site/.env" "$work/before"
 # The answers that made it leave these to the installer, and by now they are there.
-for name in AULORA_ENCRYPTION_KEY POSTGRES_PASSWORD S3_SECRET_KEY; do echo "$name=" >> "$work/answers"; done
+# An empty line for the last one would leave a restore without an administrator of Postgres.
+for name in AULORA_ENCRYPTION_KEY POSTGRES_PASSWORD S3_SECRET_KEY AULORA_ADMIN_DATABASE_URL; do
+  echo "$name=" >> "$work/answers"
+done
 ctl install --yes --answers "$work/answers"
 cmp "$site/.env" "$work/before" || fail 'an empty answer replaced a key'
 if ctl install --yes --set AULORA_ENCRYPTION_KEY="$(openssl rand -base64 32)" 2> "$work/errors"; then
@@ -257,6 +260,17 @@ if ctl install --yes --set AULORA_ENCRYPTION_KEY="$(openssl rand -base64 32)" 2>
 fi
 grep -q 'another AULORA_ENCRYPTION_KEY than' "$work/errors" || { cat "$work/errors"; fail 'it failed otherwise'; }
 cmp "$site/.env" "$work/before"
+
+step 'a repair never reaches another installation'
+if ctl install --yes --set COMPOSE_PROJECT_NAME=another 2> "$work/errors"; then fail 'it became another one'; fi
+grep -q 'the answers call this installation another' "$work/errors" || { cat "$work/errors"; fail 'it failed otherwise'; }
+cmp "$site/.env" "$work/before"
+# The settings of one in another folder, under the name of the one that runs here.
+mkdir "$work/twin"
+sed 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=another/' "$work/before" > "$work/twin/.env"
+if "$ctl" install --yes --dir "$work/twin" 2> "$work/errors"; then fail 'it took the containers of another one'; fi
+grep -q 'belong to the installation in' "$work/errors" || { cat "$work/errors"; fail 'it failed otherwise'; }
+[ "$(sql 'SELECT 1')" = 1 ] || fail 'the password of the other one is in place'
 
 step 'changed settings reach exactly what needs them'
 named() { sed -n 's/^warning *changed settings: .*: \(.*\)\. Run.*/\1/p' "$work/check"; }

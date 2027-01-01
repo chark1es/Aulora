@@ -318,13 +318,19 @@ def trusted(keys, last, before):
 
 # What a run's name begins with if somebody chose only a part of its tests.
 PART = "Only a part:"
+# What starts all tests of a workflow. Those of Rust are only whole if somebody starts them: a pull
+# request and the merge queue leave out what the change didn't touch, and the long ones always.
+WHOLE = ("workflow_dispatch",)
+# CI leaves out nothing on main either.
+ALSO_WHOLE = {"ci.yml": ("push",)}
 
 
-def newest(runs):
-    """How the newest whole run went. One of a part says nothing about the rest, and that of a
-    pull request leaves out what the change didn't touch."""
+def newest(name, runs):
+    """How the newest whole run of this workflow went. Any other says nothing about the rest, also
+    if it is green."""
+    whole = (*WHOLE, *ALSO_WHOLE.get(name, ()))
     for run in runs:
-        if run["event"] != "pull_request" and not run["display_title"].startswith(PART):
+        if run["event"] in whole and not run["display_title"].startswith(PART):
             return run["conclusion"] or run["status"]
     return None
 
@@ -468,7 +474,7 @@ def plan():
     checks = {}
     for name in WORKFLOWS:
         runs = gh(f"repos/{repo}/actions/workflows/{name}/runs?head_sha={commit}&per_page=100", {})
-        checks[name] = newest(runs.get("workflow_runs", []))
+        checks[name] = newest(name, runs.get("workflow_runs", []))
     tags = git("ls-remote", "--tags", "--refs", "origin")
     if tags is None:
         raise Refused("the tags of the repository can't be read")

@@ -16,6 +16,8 @@ use std::time::Duration;
 
 const POLICY: &str = "aulora";
 const VERSION: &str = "AULORA_ENCRYPTION_KEY_VERSION";
+/// Where the bundled one is. Any other address is a Vault that somebody else looks after.
+pub const ADDRESS: &str = "http://vault:8200";
 /// What a root key in here needs, and gets new values in [`setup`].
 const CHANGED: [&str; 7] = [
     "AULORA_EKM_PROVIDER",
@@ -76,6 +78,37 @@ pub fn is_on(env: &EnvFile) -> bool {
     profiles.split(',').any(|profile| profile.trim() == "vault")
 }
 
+/// Whether a root key of this installation, the one of now or an older one, is in the bundled Vault.
+/// The list of services doesn't say so: somebody can have written another one since.
+pub fn is_needed(env: &EnvFile) -> bool {
+    let is_in = |provider: Option<&str>, address: Option<&str>| {
+        provider == Some("vault")
+            && address.is_some_and(|address| address.trim_end_matches('/') == ADDRESS)
+    };
+    let provider = env.get("AULORA_EKM_PROVIDER");
+    let address = env.get("VAULT_ADDR");
+    // Whatever else is wrong with the older ones, the check of the settings or the server says so.
+    let older = key::retired(env).unwrap_or_default();
+    is_in(provider, address)
+        || older.values().any(|entry| {
+            // It only has what differs from the settings.
+            let own = |name: &str| entry[name].as_str();
+            is_in(
+                own("AULORA_EKM_PROVIDER").or(provider),
+                own("VAULT_ADDR").or(address),
+            )
+        })
+}
+
+/// Puts the bundled Vault back into the services if a key is in it. Says whether it was missing.
+pub fn keep(env: &mut EnvFile) -> bool {
+    let is_missing = !is_on(env) && is_needed(env);
+    if is_missing {
+        add_profile(env, "vault");
+    }
+    is_missing
+}
+
 /// Whether the bundled Vault runs and has to be opened.
 pub fn is_closed(machine: &dyn Machine, env: &EnvFile) -> bool {
     is_on(env)
@@ -102,7 +135,8 @@ pub fn reopen(machine: &dyn Machine, folder: &Folder) {
 /// Whether the root key is in a bundled Vault that has nothing in it, because this is another
 /// machine than the one where it was made. It starts that Vault to ask it.
 pub fn is_lost(machine: &dyn Machine, env: &EnvFile) -> anyhow::Result<bool> {
-    if !is_on(env) || env.get("AULORA_EKM_PROVIDER") != Some("vault") {
+    let is_here = is_on(env) || is_needed(env);
+    if !is_here || env.get("AULORA_EKM_PROVIDER") != Some("vault") {
         return Ok(false);
     }
     machine.docker(&["compose", "up", "-d", "vault"], None)?;
@@ -235,7 +269,7 @@ pub fn setup(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<()> {
     env.set("AULORA_EKM_PROVIDER", "vault");
     env.set("AULORA_EKM_KEY_ID", "aulora-kek");
     env.set("AULORA_KEK_WRAPPED", &wrapped);
-    env.set("VAULT_ADDR", "http://vault:8200");
+    env.set("VAULT_ADDR", ADDRESS);
     env.set("VAULT_TOKEN", token.trim());
     // Of another Vault, which an older key can still be in.
     for name in ["VAULT_TRANSIT_MOUNT", "VAULT_NAMESPACE"] {
@@ -394,6 +428,55 @@ mod tests {
                 "5": local,
             })
         );
+    }
+
+    #[test]
+    fn a_key_in_the_bundled_vault_keeps_it_among_the_services() {
+        let after = |settings: &[(&str, &str)]| {
+            let mut env = EnvFile::default();
+            for (name, value) in settings {
+                env.set(name, value);
+            }
+            let is_kept = keep(&mut env);
+            let profiles = env.get("COMPOSE_PROFILES").unwrap_or_default().to_owned();
+            (is_kept, profiles)
+        };
+        let provider = ("AULORA_EKM_PROVIDER", "vault");
+        let bundled = ("VAULT_ADDR", "http://vault:8200/");
+        let calls = ("COMPOSE_PROFILES", "calls");
+        assert_eq!(
+            after(&[provider, bundled, calls]),
+            (true, "calls,vault".into())
+        );
+        assert_eq!(after(&[provider, bundled]), (true, "vault".into()));
+        let on = ("COMPOSE_PROFILES", "calls, vault");
+        assert_eq!(
+            after(&[provider, bundled, on]),
+            (false, "calls, vault".into())
+        );
+        // Only an older key is in there, and its entry says all of it or only what differs.
+        for (older, address) in [
+            (
+                r#"{"1":{"AULORA_EKM_PROVIDER":"vault","VAULT_ADDR":"http://vault:8200"}}"#,
+                "https://elsewhere.example",
+            ),
+            (
+                r#"{"1":{"AULORA_EKM_PROVIDER":"vault"}}"#,
+                "http://vault:8200",
+            ),
+        ] {
+            let older = ("AULORA_RETIRED_KEYS", older);
+            let found = after(&[older, ("VAULT_ADDR", address), calls]);
+            assert_eq!(found, (true, "calls,vault".into()));
+        }
+        // Somebody else's Vault, an address that nothing uses any more, and no Vault at all.
+        for settings in [
+            &[provider, ("VAULT_ADDR", "https://elsewhere.example")][..],
+            &[("AULORA_EKM_PROVIDER", "local"), bundled],
+            &[("AULORA_ENCRYPTION_KEY", "key")],
+        ] {
+            assert_eq!(after(settings), (false, String::new()));
+        }
     }
 
     #[test]

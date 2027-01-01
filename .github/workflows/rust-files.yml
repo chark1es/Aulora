@@ -1,5 +1,6 @@
 name: Rust files
-# A release doesn't count a run of a part. release.py knows it by the beginning of this name.
+# A release doesn't count a run of a part. release.py knows it by the beginning of this name. Nor
+# does it count one of the merge queue, which leaves out the histories and sometimes everything.
 run-name: >-
   ${{ github.event_name == 'workflow_dispatch' && inputs.seed != '' &&
   format('Only a part: {0}, seed {1}', inputs.suite, inputs.seed) || '' }}
