@@ -363,6 +363,54 @@ fn a_comment_belongs_to_the_account_of_its_first_letter() {
     assert!(phone.left("github.comment").is_empty());
 }
 
+/// Somebody chooses all of an old comment and writes another one, faster than the phone writes it
+/// down.
+#[test]
+fn a_comment_that_takes_the_place_of_another_belongs_to_whoever_begins_it() {
+    let paper = Paper::Services(Text::Comment(comment_draft(&subject())));
+    let other = || {
+        let account = json!({"id": "8", "name": "mira-work"});
+        connection_of("active", "c2", account)
+    };
+    for empties in [true, false] {
+        let mut phone = Phone::connected();
+        phone.at_the_pull();
+        phone.press("Comment");
+        phone.put(&paper, 0, "Fine.");
+        phone.is_left();
+
+        let mut phone = phone.again().with_connections(other());
+        phone.at_the_pull();
+        phone.press("Comment");
+        let fill = phone.sheet(&paper).fields.remove(0).fill.unwrap();
+        phone.put(&paper, 0, &fill.text);
+        // No time passes between these.
+        if empties {
+            phone.put(&paper, 0, "");
+        }
+        for text in ["N", "No", "None"] {
+            phone.put(&paper, 0, text);
+        }
+        phone.is_left();
+
+        // It goes out as the first one only after a yes.
+        let mut phone = phone.again().with_github("active");
+        phone.at_the_pull();
+        phone.press("Comment");
+        phone.button(&paper, "Comment");
+        assert_eq!(phone.title(), "Send it as mira-gh?", "{empties}");
+        assert!(phone.left("github.comment").is_empty());
+        // And as the one who has written it without any question.
+        let mut phone = phone.again().with_connections(other());
+        phone.at_the_pull();
+        phone.press("Comment");
+        phone.button(&paper, "Comment");
+        let args = phone.args("github.comment");
+        let sent = (&args["account"], &args["body"]);
+        assert_eq!(sent, (&json!("8"), &json!("None")), "{empties}");
+    }
+}
+
 /// The phone's disk says only after the first letters what somebody wrote there before.
 #[test]
 fn a_comment_from_before_is_there_before_anybody_writes_on() {

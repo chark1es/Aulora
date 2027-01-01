@@ -795,6 +795,55 @@ fn a_reminder_of_someone_who_left_is_taken_away_at_the_next_start() {
     assert_eq!(phone.taken(), [id]);
 }
 
+/// The phone's secure storage can take long to forget a sign-in, or not say whether it has. The app
+/// can end before that, and what the system has comes at its moment all the same.
+#[test]
+fn a_reminder_goes_before_the_phone_has_forgotten_who_signs_out() {
+    for is_iphone in [false, true] {
+        let mut phone = Phone::new().scheduled("read");
+        phone.client.is_iphone = is_iphone;
+        let mut phone = phone.reminding();
+        let (alerts, list) = phone.carried(true);
+        let own = alerts.iter().find_map(|alert| match alert {
+            Alert::Later(at, notice) => Some(Version::of(*at, notice)),
+            _ => None,
+        });
+        let own = own.expect("a reminder");
+        let allows = |list: &str| {
+            let list: Reminders = serde_json::from_str(list).unwrap();
+            list.allows(&own.id, own.at, own.mark)
+        };
+        assert!(allows(&list.unwrap()));
+
+        // Nobody answers what this asks of the storage.
+        let (account, now) = (phone.account, phone.now());
+        let leave = Action::SignOut(account);
+        let out = phone.client.act(&leave, &Typed::default(), now);
+        let ticket = out.iter().find_map(|one| match one {
+            Do::Keep { ticket, gone, .. } if !gone.is_empty() => Some(*ticket),
+            _ => None,
+        });
+        let (alerts, list) = phone.carried(true);
+        let back = Alert::TakeBack(own.id.clone());
+        assert!(alerts.contains(&back), "iPhone {is_iphone}: {alerts:?}");
+        assert!(!allows(&list.expect("another list")));
+        assert!(phone.client.has(account));
+
+        // Then it says that it doesn't know. Nothing brings the reminder back meanwhile.
+        let unsure = Event::Saved {
+            ticket: ticket.expect("somebody leaves"),
+            kept: false,
+            gone: Departed::Unsure,
+        };
+        phone.call(|client, now| client.handle(unsure, now));
+        phone.pass(MINUTE as u64);
+        phone.call(|client, now| client.shown(false, now));
+        phone.call(|client, now| client.shown(true, now));
+        assert!(phone.client.has(account));
+        assert!(phone.given().is_empty(), "iPhone {is_iphone}");
+    }
+}
+
 /// The ID of the one reminder that there is, and the list with it.
 fn the_only_one(phone: &mut Phone) -> (String, String) {
     let (alerts, list) = phone.carried(true);

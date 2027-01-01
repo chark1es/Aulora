@@ -55,7 +55,7 @@ use jni::{
 use crate::{
     android::*,
     call,
-    files::{Chosen, Done, Files, Held, Saved, Saving},
+    files::{Chosen, Done, Files, Held, Saved, Saving, Shot},
     hiding,
     net::{self, PhoneKeys},
     notices::{self, Heard, Touch},
@@ -159,7 +159,7 @@ pub struct App {
     pictures: RefCell<Pictures<Global<Bitmap<'static>>>>,
     /// Where someone picks files for, while they are in another app, and where the camera app
     /// writes a photo if they take one instead.
-    picking: RefCell<Option<(Goal, Option<PathBuf>)>>,
+    picking: RefCell<Option<(Goal, Option<Shot>)>>,
     /// The pictures of others in a call. They outlive the views, which Android makes anew when
     /// someone turns the phone.
     stage: RefCell<Vec<Rc<Drawn>>>,
@@ -1129,11 +1129,12 @@ impl App {
         // Without a place for a photo there are still the files.
         let photo = self.photos.as_ref().filter(|_| can).and_then(|folder| {
             let name = random::<16>()?.map(|byte| format!("{byte:02x}")).concat();
-            Some(folder.join(name))
+            Some(Shot::new(folder.join(name)))
         });
         // A file has one next version.
         let several = !matches!(goal, Goal::Drive(_, Goes::Version(..)));
-        if pick(env, activity, photo.as_deref(), several).is_ok() {
+        let place = photo.as_ref().map(Shot::path);
+        if pick(env, activity, place, several).is_ok() {
             self.picking.replace(Some((goal.clone(), photo)));
             // The server says how large a file can be, while someone chooses.
             return self.run(env, |client, now| client.choosing(goal.account(), now));
@@ -1159,15 +1160,9 @@ impl App {
         } else {
             Vec::new()
         };
-        if let Some(photo) = photo {
-            let is_there = photo.metadata().is_ok_and(|file| file.len() > 0);
-            if is_done && found.is_empty() && is_there {
-                found.push(Held::Camera(photo));
-            } else {
-                // It isn't there either if nobody opened the camera.
-                let _ = fs::remove_file(photo);
-            }
-        }
+        // Without a place for it here, the photo goes.
+        let photo = photo.filter(|photo| is_done && found.is_empty() && photo.is_there());
+        found.extend(photo.map(Held::Camera));
         self.add(env, &goal, found)
     }
 

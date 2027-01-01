@@ -99,6 +99,8 @@ impl Client {
     pub(crate) fn add_below(&mut self, room: &Room, text: String, now: Now) -> Vec<Do> {
         // The caret goes behind it.
         self.carets.remove(room);
+        // Nobody has wanted to send this with the rest.
+        self.sending.remove(room);
         let slot = room.slot();
         self.with(room, now, |talk, now| talk.add_text(slot, text, now))
     }
@@ -138,7 +140,7 @@ impl Client {
             };
             // Groups can have the same name in every workspace, so those have theirs instead.
             let heading = if all.len() > 1 {
-                account.name().to_owned()
+                self.title_of(account)
             } else {
                 group
             };

@@ -67,7 +67,8 @@ impl Client {
         let Some(alerts) = &mut self.alerts else {
             return;
         };
-        if !std::mem::take(&mut alerts.looks) && !is_other {
+        let looks = std::mem::take(&mut alerts.looks);
+        if !looks && !is_other && !self.reminds_who_leaves() {
             return;
         }
         let accounts = self.accounts.all().iter();
@@ -83,6 +84,16 @@ impl Client {
             alerts.take_back(is_here, &known, &forgotten, now.unix);
             alerts.hand_over(known, now.unix);
         }
+    }
+
+    /// Whether the system may still show something of an account that somebody has just signed out of.
+    /// That can't wait until the phone has forgotten the sign-in: the app can end before that.
+    fn reminds_who_leaves(&self) -> bool {
+        let given = self.alerts.iter().flat_map(|own| own.reminders.0.values());
+        let mut given = given.filter(|one| one.state != State::Gone);
+        let all = self.accounts.all().iter();
+        let leaving: Vec<String> = all.filter(|own| own.is_leaving()).map(lasting).collect();
+        !leaving.is_empty() && given.any(|one| leaving.contains(&one.owner))
     }
 
     /// The app has written [`Alert::List`], or it couldn't. The reminders that waited for it follow in
@@ -141,7 +152,10 @@ impl Client {
     fn ahead(&self, number: u64, now: Now) -> Option<Ahead> {
         let account = self.accounts.account(number)?;
         // Whoever signs in again gets them back.
-        if account.lapse().is_some() || account.lists.standing() == Standing::Outside {
+        if account.is_leaving()
+            || account.lapse().is_some()
+            || account.lists.standing() == Standing::Outside
+        {
             return Some(Ahead::Over);
         }
         let services = &self.sections.services.of(number)?.services;

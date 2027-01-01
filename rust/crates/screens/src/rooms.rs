@@ -43,6 +43,8 @@ struct Room {
 #[derive(Default)]
 pub(crate) struct Rooms {
     rooms: BTreeMap<u64, Room>,
+    /// Whose store the accounts had that are gone. Another app can still hand over a file for one.
+    gone: BTreeMap<u64, String>,
     pub errands: Vec<Errand>,
     pub chores: Vec<Chore>,
     /// Those whose store can't be opened. Nobody knows what was in it.
@@ -66,6 +68,12 @@ impl Rooms {
 
     pub fn owner(&self, account: u64) -> Option<&str> {
         self.rooms.get(&account).map(|room| room.owner.as_str())
+    }
+
+    /// The same, also for an account that is gone, to free a copy that was made for it.
+    pub fn past_owner(&self, account: u64) -> Option<&str> {
+        let gone = || self.gone.get(&account).map(String::as_str);
+        self.owner(account).or_else(gone)
     }
 
     pub fn is_busy(&self) -> bool {
@@ -107,6 +115,7 @@ impl Rooms {
             }
             Told::Left { number, .. } => {
                 if let Some(Room { owner, .. }) = self.rooms.remove(number) {
+                    self.gone.insert(*number, owner.clone());
                     // Another sign-in to the same account goes on with them.
                     if self.rooms.values().all(|room| room.owner != owner) {
                         self.chores.push(Chore::Clear { owner });
@@ -153,7 +162,9 @@ impl Rooms {
         let there: BTreeSet<u64> = accounts.all().iter().map(|a| a.number).collect();
         let gone = |number: &u64| !there.contains(number);
         for number in self.rooms.keys().copied().filter(gone).collect::<Vec<_>>() {
-            self.rooms.remove(&number);
+            if let Some(Room { owner, .. }) = self.rooms.remove(&number) {
+                self.gone.insert(number, owner);
+            }
             // After the new one, so that the store stays open.
             self.errands.push(Errand::Close(number));
         }

@@ -31,7 +31,7 @@ use crate::{
     Agenda, Back, Ctx, GitHub, Goal, Guests, Letter, Linked, Links, Making, Meetings, Part, Say,
     Shown, Step, Subject, Transcripts, Wish,
     cabinet::{Came, Job, LETTERS, Place},
-    drafts::{Drafts, Release},
+    drafts::{Drafts, Release, is_anew},
     github::Look,
     letters::{End, Letters},
 };
@@ -1572,6 +1572,13 @@ impl Services {
     /// Whether everything of it is written down.
     pub fn is_draft_saved(&self, name: &str) -> bool {
         self.drafts.is_saved(name)
+    }
+
+    /// Whether somebody begins anew with this text, instead of going on with what was there. Whoever
+    /// collects what is typed has to pass it on at once then, or a comment keeps the account that
+    /// the one before it was begun with. An empty text is such a beginning too.
+    pub fn begins_anew(before: &str, now: &str) -> bool {
+        is_anew(before, now)
     }
 
     /// Empty text forgets it.

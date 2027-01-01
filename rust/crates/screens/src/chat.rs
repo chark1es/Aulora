@@ -73,6 +73,31 @@ impl Room {
     }
 }
 
+/// What someone wanted to send while a question about one of its files was open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Wanted {
+    slot: Slot,
+    text: String,
+    replies_to: Option<Id>,
+    /// It replies to a message that wasn't here yet.
+    awaits_quote: bool,
+    /// It goes to the channel too.
+    also: bool,
+}
+
+impl Wanted {
+    /// Whether what would go now is what they wanted then.
+    pub(crate) fn is_still(&self, now: &Self) -> bool {
+        // The message that it replies to may have come meanwhile. Whoever chooses another one
+        // takes the whole wish back.
+        let has_come = self.awaits_quote && !now.awaits_quote && now.replies_to.is_some();
+        let quotes_same = (&self.replies_to, self.awaits_quote)
+            == (&now.replies_to, now.awaits_quote)
+            || has_come;
+        quotes_same && (&self.slot, &self.text, self.also) == (&now.slot, &now.text, now.also)
+    }
+}
+
 /// What someone does with a message, or with one that waits to be sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Does {
@@ -709,7 +734,7 @@ impl Client {
             }
         }
         self.editing.retain(|room, _| wanted.contains(room));
-        self.sending.retain(|room| wanted.contains(room));
+        self.sending.retain(|room, _| wanted.contains(room));
         self.also.retain(|room| wanted.contains(room));
         self.lasts.retain(|room, _| wanted.contains(room));
         self.written.retain(|room, _| wanted.contains(room));
@@ -976,10 +1001,14 @@ impl Client {
 
     /// Someone turned that switch.
     pub fn also(&mut self, room: &Room, on: bool) {
-        if on {
-            self.also.insert(room.clone());
+        let is_other = if on {
+            self.also.insert(room.clone())
         } else {
-            self.also.remove(room);
+            self.also.remove(room)
+        };
+        if is_other {
+            // They said where it goes before that.
+            self.sending.remove(room);
         }
     }
 
@@ -1118,6 +1147,18 @@ impl Client {
         self.with(room, now, |talk, now| talk.typed(slot, text, now))
     }
 
+    /// What would go if somebody sent it now.
+    pub(crate) fn wanted_now(&self, room: &Room, now: Now) -> Option<Wanted> {
+        let (talk, slot) = (self.talk(room)?, self.slot(room));
+        Some(Wanted {
+            text: talk.draft(&slot).to_owned(),
+            replies_to: talk.quoted(&slot).map(|message| message.id.clone()),
+            awaits_quote: talk.awaits_quote(&slot),
+            also: self.also_there(room, now) == Some(true),
+            slot,
+        })
+    }
+
     /// The button beside the field.
     pub fn send(&mut self, room: &Room, now: Now) -> Vec<Do> {
         if self.is_leaving(room.account) {
@@ -1128,8 +1169,10 @@ impl Client {
         if let Slot::Edit(message) = &slot {
             return self.save(room, message.clone(), now);
         }
+        self.sending.remove(room);
         if let Some(file) = self.question(room) {
-            self.sending.insert(room.clone());
+            let wanted = self.wanted_now(room, now);
+            self.sending.extend(wanted.map(|own| (room.clone(), own)));
             self.hints.push(Hint::Ask(room.clone(), file));
             return vec![];
         }
@@ -1296,6 +1339,7 @@ impl Client {
 
     /// The reply or the edit is given up.
     pub fn cancel(&mut self, room: &Room, now: Now) -> Vec<Do> {
+        self.sending.remove(room);
         self.problems.remove(room);
         self.carets.remove(room);
         match self.editing.remove(room) {
@@ -1320,6 +1364,7 @@ impl Client {
                 vec![]
             }
             Does::Reply => {
+                self.sending.remove(room);
                 self.leave_edit(room);
                 self.hints.push(Hint::Write(room.clone()));
                 self.with(room, now, |talk, now| {
@@ -1384,6 +1429,7 @@ impl Client {
             }
             Does::Anyway(file) => self.send_anyway(room.account, *file, now),
             Does::Edit => {
+                self.sending.remove(room);
                 self.editing.insert(room.clone(), message.clone());
                 self.carets.remove(room);
                 self.hints.push(Hint::Write(room.clone()));

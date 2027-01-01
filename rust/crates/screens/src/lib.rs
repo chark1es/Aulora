@@ -89,7 +89,7 @@ use self::{
     arriving::Arriving,
     asking::{Ask, Pick},
     calling::Calling,
-    chat::{Hint, Room},
+    chat::{Hint, Room, Wanted},
     files::Coming,
     finding::{Ahead, Finding},
     log::Log,
@@ -281,6 +281,8 @@ pub struct Client {
     /// Whether there was anything to go back to when someone began to add one.
     has_others: bool,
     panes: Panes<u64, Pane>,
+    /// What the person of each account is called, also once its session is over.
+    people: BTreeMap<u64, String>,
     /// Where someone was in the last run, until the accounts are here.
     before: Place,
     /// Whether what was open then may end the app.
@@ -327,8 +329,8 @@ pub struct Client {
     emojis: Emojis,
     /// Files that a message waits for.
     coming: Coming,
-    /// The rooms where someone wanted to send before they had answered every question.
-    sending: BTreeSet<Room>,
+    /// What someone wanted to send in each room before they had answered every question.
+    sending: BTreeMap<Room, Wanted>,
     /// The threads where the next reply goes to the channel too.
     also: BTreeSet<Room>,
     /// The last message in view in each room.
@@ -379,6 +381,7 @@ impl Client {
             typed: Typed::default(),
             has_others: false,
             panes: Panes::default(),
+            people: BTreeMap::new(),
             before: Place::default(),
             trial: reopening::Trial::default(),
             authority,
@@ -405,7 +408,7 @@ impl Client {
             readings: BTreeMap::new(),
             emojis: Emojis::default(),
             coming: Coming::default(),
-            sending: BTreeSet::new(),
+            sending: BTreeMap::new(),
             also: BTreeSet::new(),
             lasts: BTreeMap::new(),
             saved: None,
@@ -489,6 +492,7 @@ impl Client {
                 self.follow(told);
             }
         }
+        out.extend(self.follow_persons());
         self.follow_trial(now);
         self.check_rest();
         self.check_call();
@@ -498,6 +502,69 @@ impl Client {
         out.append(&mut self.owed);
         self.ask_demo(out, now);
         self.log.sent(out);
+    }
+
+    /// Keeps what the person of each account is called, and asks for it where that tells two of them
+    /// apart.
+    fn follow_persons(&mut self) -> Vec<Do> {
+        let mut nameless = vec![];
+        for account in self.accounts.all() {
+            let me = &account.kept.user;
+            if let Some(name) = account.lists.name_of(me) {
+                if self.people.get(&account.number).map(String::as_str) != Some(name) {
+                    self.people.insert(account.number, name.to_owned());
+                }
+            } else if account.is_online()
+                && account.lists.name().is_some()
+                && self.beside(account).next().is_some()
+            {
+                nameless.push((account.number, me.clone()));
+            }
+        }
+        let mut out = vec![];
+        for (number, me) in nameless {
+            // It is only asked for once.
+            out.extend(self.accounts.ask_names(number, vec![me]));
+        }
+        out
+    }
+
+    /// The other accounts at the same server.
+    fn beside<'a>(&'a self, own: &'a Account) -> impl Iterator<Item = &'a Account> {
+        let all = self.accounts.all().iter();
+        all.filter(move |other| other.number != own.number && other.host() == own.host())
+    }
+
+    fn person(&self, account: &Account) -> Option<&str> {
+        self.people.get(&account.number).map(String::as_str)
+    }
+
+    /// What an account is called where somebody has to tell it from the others: its workspace, with
+    /// the person if two are at that server, and with the server if another workspace has the same
+    /// name.
+    pub(crate) fn title_of(&self, account: &Account) -> String {
+        let name = account.name();
+        let mut more = vec![];
+        if self.beside(account).next().is_some() {
+            let id = &account.kept.user;
+            more.push(match self.person(account) {
+                Some(person) if self.beside(account).any(|o| self.person(o) == Some(person)) => {
+                    format!("{person}, {id}")
+                }
+                Some(person) => person.to_owned(),
+                // Nobody has said it yet, or nobody can any more.
+                None => id.to_string(),
+            });
+        }
+        let is_elsewhere = |other: &Account| other.host() != account.host() && other.name() == name;
+        if self.accounts.all().iter().any(is_elsewhere) {
+            more.push(account.host().to_owned());
+        }
+        if more.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name} ({})", more.join(", "))
+        }
     }
 
     /// Whether somebody signs out there, and the phone's disk hasn't said yet that it knows. What
@@ -755,6 +822,8 @@ impl Client {
                 self.panes.cut_in(&number, |_| true);
                 // Its own screen says it. This is for whoever is somewhere else.
                 let is_here = self.panes.here() == Some(&number);
+                let own = self.accounts.account(number);
+                let name = own.map_or(name, |own| self.title_of(own));
                 self.notice = (!is_here).then(|| format!("{name}: {}", why.message()));
                 // What somebody typed a moment ago must be there for the next sign-in.
                 let now = self.now;
@@ -826,9 +895,14 @@ impl Client {
         self.spots
             .retain(|spot, _| spot.account().is_none_or(is_there));
         self.rescued.retain(|(number, _)| is_there(*number));
-        self.coming.retain(is_there);
+        self.people.retain(|number, _| is_there(*number));
+        let unanswered = self.coming.retain(is_there);
         self.orders.retain(|(number, _)| is_there(*number));
         self.entering.retain(|(number, _)| is_there(*number));
+        // Another sign-in to the same account goes on with the folder that these copies are in.
+        for ((account, file), picked) in unanswered {
+            self.free_copy(account, file, picked.source);
+        }
     }
 
     /// Someone goes away from a list. `top` is its first row in view, and how much of that
@@ -1322,11 +1396,12 @@ impl Client {
     fn first(&mut self, number: u64, notice: Option<String>) -> Option<View> {
         let several = self.has_several();
         let account = self.accounts.account(number)?;
+        let title = self.title_of(account);
         if account.is_leaving() {
-            return Some(leaving(account, several, notice));
+            return Some(leaving(account, title, several, notice));
         }
         if let Some(why) = account.lapse() {
-            return Some(lapsed(account, why, several, notice));
+            return Some(lapsed(account, title, why, several, notice));
         }
         let calls = self.in_calls(number);
         let above = self.above_channels(number);
@@ -1341,6 +1416,9 @@ impl Client {
             above,
             self.authority,
         );
+        if view.shape.is_list {
+            view.shape.title = title;
+        }
         self.dress(number, &mut view);
         // Last, because it can take the place of all that.
         if let Some(account) = self.accounts.account(number) {
@@ -1495,7 +1573,7 @@ impl Client {
     fn workspaces(&self, notice: Option<String>) -> View {
         let rows = self.accounts.all().iter().map(|account| Row {
             id: account.number as i64,
-            title: account.name().to_owned(),
+            title: self.title_of(account),
             detail: match account.status() {
                 Some(status) => {
                     format!("{} · {}", account.host(), state(status, self.authority))
@@ -1736,12 +1814,12 @@ fn joining(account: &Account, authority: &'static str) -> View {
 }
 
 /// While somebody signs out. Nothing else of the account is shown any more.
-fn leaving(account: &Account, several: bool, notice: Option<String>) -> View {
+fn leaving(account: &Account, title: String, several: bool, notice: Option<String>) -> View {
     let switch = several.then(|| Button::other(Action::Switch, "Switch"));
     let status = account.status().map(|status| status.message().to_owned());
     View {
         shape: Shape {
-            title: account.name().to_owned(),
+            title,
             text: Some("This phone deletes everything of this workspace.".into()),
             buttons: switch.into_iter().collect(),
             goes_back: true,
@@ -1754,8 +1832,14 @@ fn leaving(account: &Account, several: bool, notice: Option<String>) -> View {
 }
 
 /// For someone whose session is over. Nothing else of the account is shown until they sign in.
-fn lapsed(account: &Account, why: Lapse, several: bool, notice: Option<String>) -> View {
-    let name = account.name();
+/// `name` says which account it is, because what isn't sent goes with the right one only.
+fn lapsed(
+    account: &Account,
+    name: String,
+    why: Lapse,
+    several: bool,
+    notice: Option<String>,
+) -> View {
     let ask = Ask {
         title: format!("Remove {name} from this phone?"),
         text:
@@ -1775,7 +1859,7 @@ fn lapsed(account: &Account, why: Lapse, several: bool, notice: Option<String>) 
     let text = "What you haven’t sent is still on this phone, and is there again after that.";
     View {
         shape: Shape {
-            title: name.to_owned(),
+            title: name,
             text: Some(format!("{}\n\n{text}", why.message())),
             fields: vec![],
             buttons,
