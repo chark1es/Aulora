@@ -18,8 +18,8 @@ use aulora_api::{
     access::Addon,
     calls::{Call, CallStatus, Granted, Relay, SeatState},
     guests::{
-        GuestMedia, GuestOptOut, GuestPerson, GuestRoom, GuestView, Knock, LOBBY_MS, LinkCode,
-        MAX_AFFILIATION, MAX_NAME, Preview, TOKEN_PREFIX, Watch, path, well_formed,
+        GuestMedia, GuestOptOut, GuestPerson, GuestRoom, GuestTicket, GuestView, Knock, LOBBY_MS,
+        LinkCode, MAX_AFFILIATION, MAX_NAME, Preview, TOKEN_PREFIX, Watch, path, well_formed,
     },
     transcripts::AudioTicket,
 };
@@ -513,12 +513,14 @@ async fn ticket(
     Shared(state): Shared<State>,
     from: Address,
     headers: HeaderMap,
+    Body(wire): Body<GuestTicket>,
 ) -> Result<Private<AudioTicket>> {
     let _turn = turn(&state, &from, &headers).await?;
     let (mut tx, now) = moment(&state).await?;
     let guest = admitted(&mut tx, &headers, now).await?;
     let call = guest.call.ok_or_else(unusable)?;
-    let ticket = transcripts::guest_ticket(&state, &mut tx, &call, &guest.id, now).await?;
+    let asked = &wire.transcript;
+    let ticket = transcripts::guest_ticket(&state, &mut tx, &call, asked, &guest.id, now).await?;
     Ok(Private(ticket))
 }
 
@@ -533,7 +535,7 @@ async fn opt_out(
     let now = ctx.now;
     let guest = admitted(ctx.db(), &headers, now).await?;
     let call = guest.call.ok_or_else(unusable)?;
-    transcripts::guest_opts_out(&mut ctx, &call, &guest.id, wire.out).await?;
+    transcripts::guest_opts_out(&mut ctx, &call, &wire.transcript, &guest.id, wire.out).await?;
     // Their own view shows it.
     host::lobby_changed(&mut ctx, &call);
     ctx.commit().await?;

@@ -39,6 +39,11 @@ const BGRA: u32 = 0x4247_5241;
 const SETTINGS: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
 
+/// Whoever shares here has chosen it in our own picker.
+pub(super) fn asks_while_starting() -> bool {
+    false
+}
+
 pub(super) fn permission(ask: bool) -> Permission {
     if CGPreflightScreenCaptureAccess() || ask && CGRequestScreenCaptureAccess() {
         Permission::Granted

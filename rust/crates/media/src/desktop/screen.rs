@@ -38,6 +38,10 @@ impl ShareHost for SystemScreens {
         platform::sources()
     }
 
+    fn asks_while_starting(&self) -> bool {
+        platform::asks_while_starting()
+    }
+
     fn start(
         &self,
         source: SourceId,

@@ -61,7 +61,8 @@ pub mod path {
     pub const MEDIA: &str = "/v2/guest/media";
     /// To [`SeatState`](crate::calls::SeatState), while `report` is set.
     pub const REPORT: &str = "/v2/guest/report";
-    /// To an [`AudioTicket`](crate::transcripts::AudioTicket).
+    /// [`GuestTicket`](super::GuestTicket) to an
+    /// [`AudioTicket`](crate::transcripts::AudioTicket).
     pub const TICKET: &str = "/v2/guest/ticket";
     /// [`GuestOptOut`](super::GuestOptOut) to nothing.
     pub const OPT_OUT: &str = "/v2/guest/opt-out";
@@ -195,9 +196,19 @@ pub struct GuestMedia {
     pub camera: Option<bool>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// `transcript` is the one whose notice the guest has read. Another one can run by now, and each
+/// asks everybody anew, so what was meant for one counts for no other.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GuestTicket {
+    pub transcript: Id,
+}
+
+/// The same for whether their voice stays out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GuestOptOut {
+    pub transcript: Id,
     pub out: bool,
 }
 

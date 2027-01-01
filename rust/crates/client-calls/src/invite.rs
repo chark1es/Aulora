@@ -105,6 +105,15 @@ impl Stand {
     }
 }
 
+/// Whether there is a reason left to copy a new link. `made` is what the server said about it when
+/// it was made, and `links` is what it has said since. A paused one can work again.
+#[must_use]
+pub fn is_worth_copying(made: &GuestLink, links: &[GuestLink], now: i64) -> bool {
+    let known = links.iter().find(|link| link.id == made.id);
+    let over = |link: &GuestLink| !stand(link, now).can_be_revoked();
+    !over(made) && !known.is_some_and(over)
+}
+
 /// Above those who wait.
 #[must_use]
 pub fn waiting(count: usize) -> String {
@@ -262,6 +271,34 @@ mod tests {
         assert_eq!(stand(&one, 99), Stand::UsedUp);
         one.revoked = true;
         assert_eq!(stand(&one, 100), Stand::Revoked);
+    }
+
+    #[test]
+    fn a_link_that_lets_nobody_in_is_not_offered_any_more() {
+        let made = link();
+        let now_is = |change: fn(&mut GuestLink)| {
+            let mut now = link();
+            change(&mut now);
+            now
+        };
+        // The server hasn't said anything about it yet, or it is another one that is over.
+        assert!(is_worth_copying(&made, &[], 99));
+        let other = now_is(|link| (link.id, link.revoked) = (id("other"), true));
+        assert!(is_worth_copying(&made, &[other], 99));
+        assert!(is_worth_copying(&made, &[link()], 99));
+        assert!(is_worth_copying(
+            &made,
+            &[now_is(|one| one.paused = true)],
+            99
+        ));
+        assert!(!is_worth_copying(
+            &made,
+            &[now_is(|one| one.revoked = true)],
+            99
+        ));
+        assert!(!is_worth_copying(&made, &[now_is(|one| one.uses = 2)], 99));
+        // Its time ends without any news.
+        assert!(!is_worth_copying(&made, &[], 100));
     }
 
     #[test]

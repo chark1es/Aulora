@@ -159,7 +159,9 @@ only draws `transcriber`, and offers these:
 - **Cameras and shareable screens** come from `hosts.camera.devices()` and
   `hosts.share.sources()`. Call both on a blocking thread, since they can take
   seconds. macOS needs `hosts.share.permission(true)` first, and `open_settings` if
-  that was refused. On Wayland there is one source, the system's own picker.
+  that was refused. On Wayland there is one source, the system's own picker. Ask about
+  the sound before `Share(SystemPicker)`, because nobody can change it while the system
+  asks. The engine announces that share, and starts its sound, with the first picture.
 - **Settings** has the names and values that 1.x stored. `Settings` applies changes
   without restarting what didn't change.
 

@@ -124,6 +124,9 @@ pub enum Command {
     /// quieter, so there they are heard at any number but 0.
     Volume(UserId, f32),
     Settings(Box<Settings>),
+    /// Does this only while that call is the present one. For what the system has allowed after
+    /// a question: another call can have begun before the answer.
+    In(CallId, Box<Self>),
     /// Runs the microphone's meter outside a call, for the settings page.
     TestMicrophone(bool),
     /// Opens the camera outside a call, for whoever wants to see themselves first. Nobody else
@@ -373,7 +376,10 @@ enum Done {
     ShareSinks(u64, u64, Result<ShareSinks, TransportError>),
     /// The share goes out in another codec from now on.
     ShareMoved(u64, u64, Result<Arc<dyn VideoSink>, TransportError>),
-    ShareOpen(u64, Result<Sharing, ShareError>),
+    ShareOpen(u64, Result<Capture, ShareError>),
+    /// Its first picture is there, so the person has chosen what others may see.
+    ShareChosen(u64),
+    ShareSound(u64, Result<SystemSound, ShareError>),
     ShareEnded(u64, ShareError),
     /// What the server has said to one of our shares: whether it runs.
     ShareTold(ShareId, Result<bool, Refusal>),
@@ -388,20 +394,47 @@ type ShareSinks = (
     Option<Result<Arc<dyn AudioSink>, TransportError>>,
 );
 
-/// Where the capture sends its pictures. It can change under a running capture,
+/// Where the capture of one share sends its pictures. It can change under a running capture,
 /// because starting that again would make Wayland ask the person again.
+///
+/// Each share has its own. A capture that is still ending, or only just starting, can therefore
+/// never send into the next one.
 #[derive(Clone, Default)]
-struct ShareSlot(Arc<std::sync::Mutex<Option<Arc<dyn VideoSink>>>>);
+struct ShareSlot(Arc<std::sync::Mutex<Destination>>);
+
+#[derive(Default)]
+enum Destination {
+    /// Nobody may see anything yet.
+    #[default]
+    Waits,
+    Open(Arc<dyn VideoSink>),
+    /// The share is over, which nothing takes back.
+    Over,
+}
 
 impl ShareSlot {
-    fn set(&self, sink: Option<Arc<dyn VideoSink>>) {
-        *lock(&self.0) = sink;
+    fn open(&self, sink: Arc<dyn VideoSink>) {
+        let mut place = lock(&self.0);
+        if !matches!(*place, Destination::Over) {
+            *place = Destination::Open(sink);
+        }
     }
 
-    fn push(&self, picture: Picture<'_>) {
-        let sink = lock(&self.0).clone();
-        if let Some(sink) = sink {
-            sink.push(picture);
+    /// Once this returns, `show` of no picture runs any more.
+    fn close(&self) {
+        *lock(&self.0) = Destination::Over;
+    }
+
+    /// `show` is for our own preview, which all shares have in common.
+    fn push(&self, picture: Picture<'_>, show: impl FnOnce()) {
+        let sink = match &*lock(&self.0) {
+            Destination::Open(sink) => Arc::clone(sink),
+            Destination::Waits | Destination::Over => return,
+        };
+        sink.push(picture);
+        let place = lock(&self.0);
+        if matches!(*place, Destination::Open(_)) {
+            show();
         }
     }
 }
@@ -426,11 +459,6 @@ impl AudioSink for HeldSound {
             self.sink.push(frame);
         }
     }
-}
-
-struct Sharing {
-    _picture: Capture,
-    sound: Option<Result<SystemSound, ShareError>>,
 }
 
 /// Our media as the server should know it, for the seat that it belongs to.
@@ -618,7 +646,12 @@ struct Driver {
     /// Nothing of the sound of this share may leave any more.
     share_over: Arc<AtomicBool>,
     share_codec: VideoCodec,
-    share: Option<Sharing>,
+    /// The system still asks what to share. The server and the room hear nothing of it yet.
+    share_asks: bool,
+    share: Option<Capture>,
+    /// Takes the system's sound once the pictures run.
+    share_sink: Option<Result<Arc<dyn AudioSink>, TransportError>>,
+    share_sound: Option<Result<SystemSound, ShareError>>,
     shown: BTreeMap<TrackKey, (u32, u32)>,
     volumes: BTreeMap<UserId, f32>,
 
@@ -692,7 +725,10 @@ impl Driver {
             share_slot: ShareSlot::default(),
             share_over: Arc::default(),
             share_codec: VideoCodec::Vp8,
+            share_asks: false,
             share: None,
+            share_sink: None,
+            share_sound: None,
             shown: BTreeMap::new(),
             volumes: BTreeMap::new(),
             meter: LinkMeter::default(),
@@ -798,6 +834,12 @@ impl Driver {
 
     fn command(&mut self, command: Command) {
         let effects = match command {
+            Command::In(call, command) => {
+                if self.session.call().is_some_and(|own| own.id == call) {
+                    self.command(*command);
+                }
+                return;
+            }
             Command::Join(target) => {
                 // A second pane can ask for the same call while the first still waits.
                 if !self.session.joining() {
@@ -1107,7 +1149,7 @@ impl Driver {
             Done::ShareSinks(link, request, answer) => {
                 if link == self.link && request == self.share_request && self.media.sharing {
                     match answer {
-                        Ok(sinks) => self.capture_share(sinks),
+                        Ok(sinks) => self.send_share(sinks),
                         Err(error) => self.share_failed(ShareError::Failed(error.to_string())),
                     }
                 }
@@ -1116,23 +1158,41 @@ impl Driver {
             Done::ShareMoved(link, request, answer) => {
                 if link == self.link && request == self.share_request && self.media.sharing {
                     match answer {
-                        Ok(sink) => self.share_slot.set(Some(sink)),
+                        Ok(sink) => self.share_slot.open(sink),
                         Err(error) => self.share_failed(ShareError::Failed(error.to_string())),
                     }
                 }
                 vec![]
             }
             Done::ShareOpen(request, answer) => {
-                if request == self.share_request && self.media.sharing {
+                if request == self.share_request && self.has_share() {
                     match answer {
-                        Ok(share) => {
-                            if let Some(Err(error)) = &share.sound {
-                                self.problem(Problem::ShareSound(error.clone()));
-                            }
-                            self.share = Some(share);
+                        Ok(capture) => {
+                            self.share = Some(capture);
+                            self.start_share_sound();
                         }
                         Err(error) => self.share_failed(error),
                     }
+                } else if let Ok(capture) = answer {
+                    // Stopped while it was starting.
+                    release(capture);
+                }
+                vec![]
+            }
+            Done::ShareChosen(request) => {
+                if request == self.share_request && self.share_asks {
+                    self.announce_share();
+                }
+                vec![]
+            }
+            Done::ShareSound(request, answer) => {
+                if request == self.share_request && self.media.sharing {
+                    if let Err(error) = &answer {
+                        self.problem(Problem::ShareSound(error.clone()));
+                    }
+                    self.share_sound = Some(answer);
+                } else if let Ok(sound) = answer {
+                    release(sound.keep);
                 }
                 vec![]
             }
@@ -1151,7 +1211,7 @@ impl Driver {
                 vec![]
             }
             Done::ShareEnded(request, error) => {
-                if request == self.share_request && self.media.sharing {
+                if request == self.share_request && self.has_share() {
                     self.share_failed(error);
                 }
                 vec![]
@@ -1331,7 +1391,7 @@ impl Driver {
             connection.set_muted(true);
             close(connection);
         }
-        if self.media.sharing {
+        if self.has_share() {
             // The capture writes into the room that is gone, so it starts over.
             self.stop_sharing();
             if self.session.call().is_some() {
@@ -1410,7 +1470,7 @@ impl Driver {
         }
         if rights.share && !old.share {
             self.solve(refused(Source::Share).kind());
-        } else if !rights.share && self.media.sharing {
+        } else if !rights.share && self.has_share() {
             self.stop_sharing();
             self.problem(refused(Source::Share));
         }
@@ -1475,12 +1535,11 @@ impl Driver {
             self.test_camera(false);
             self.problem(Problem::Camera(DeviceError::Missing));
         }
-        if let Some(share) = &mut self.share
-            && let Some(Ok(sound)) = &share.sound
+        if let Some(Ok(sound)) = &self.share_sound
             && sound.broken.get()
         {
             let error = ShareError::Failed("the system's sound can't be recorded any more".into());
-            share.sound = Some(Err(error.clone()));
+            self.share_sound = Some(Err(error.clone()));
             self.unpublish(Source::ShareSound);
             self.problem(Problem::ShareSound(error));
         }
@@ -1846,21 +1905,51 @@ impl Driver {
     // Sharing.
 
     fn start_sharing(&mut self, source: SourceId) {
-        let Some(connection) = self.connection.clone() else {
+        if self.connection.is_none() {
             return;
-        };
+        }
         if !self.rights.share {
             self.problem(Problem::NotPermitted(Source::Share));
             return;
         }
+        // A new one replaces our own, or a question that still stands there.
+        self.stop_sharing();
         self.solve(3);
         self.solve(4);
         self.share_request += 1;
+        self.share_slot = ShareSlot::default();
+        self.share_over = Arc::default();
+        self.share_source = Some(source);
+        if self.is_asked_first() {
+            // They can look around for as long as they like, and then choose nothing. Until they
+            // have chosen, whoever shares now goes on, and nobody hears our sound.
+            self.share_asks = true;
+            self.capture_share();
+        } else {
+            self.announce_share();
+        }
+    }
+
+    /// Whether the system lets the person choose once the capture has begun.
+    fn is_asked_first(&self) -> bool {
+        self.share_source == Some(SourceId::SystemPicker) && self.hosts.share.asks_while_starting()
+    }
+
+    /// Whether there is a share of ours, also one that nobody knows of yet.
+    fn has_share(&self) -> bool {
+        self.media.sharing || self.share_asks
+    }
+
+    /// From here on the server and the room know of our share.
+    fn announce_share(&mut self) {
+        let Some(connection) = self.connection.clone() else {
+            self.share_failed(ShareError::Disconnected);
+            return;
+        };
+        self.share_asks = false;
         self.share_name = Some(ShareId(format!("share-{}", self.share_request)));
         self.tell_share(true);
-        self.share_over = Arc::default();
         self.media.sharing = true;
-        self.share_source = Some(source);
         self.share_codec = share_codec(self.settings.screen_codec, self.codecs());
         let (link, request) = (self.link, self.share_request);
         let profile = self.share_profile();
@@ -1920,58 +2009,91 @@ impl Driver {
         );
     }
 
-    /// The room is ready to take the picture: start capturing.
-    fn capture_share(&mut self, (picture, sound): ShareSinks) {
+    /// The room is ready to take the picture. The capture runs already if the system asked.
+    fn send_share(&mut self, (picture, sound): ShareSinks) {
+        self.share_slot.open(picture);
+        self.share_sink = sound;
+        if self.share.is_some() {
+            self.start_share_sound();
+        } else if !self.is_asked_first() {
+            self.capture_share();
+        }
+    }
+
+    fn capture_share(&mut self) {
         let Some(source) = self.share_source else {
             return;
         };
-        let old = self.share.take();
-        self.share_slot.set(Some(picture));
         let slot = self.share_slot.clone();
         let request = self.share_request;
         let profile = self.share_profile();
         let host = Arc::clone(&self.hosts.share);
         let shared = Arc::clone(&self.shared);
-        let (hold, over) = (Arc::clone(&self.hold), Arc::clone(&self.share_over));
         let done = self.done.clone();
         self.block(move || {
-            drop(old);
+            let mut told = false;
             let sink = Box::new(move |event: ShareEvent<'_>| match event {
                 ShareEvent::Picture(frame) => {
-                    slot.push(frame);
-                    if !matches!(frame, Picture::I420(_)) {
-                        shared.tiles.push(&TileKey::OwnShare, &OwnShare(frame));
+                    if !std::mem::replace(&mut told, true) {
+                        let _ = done.send(Done::ShareChosen(request));
                     }
+                    slot.push(frame, || {
+                        if !matches!(frame, Picture::I420(_)) {
+                            shared.tiles.push(&TileKey::OwnShare, &OwnShare(frame));
+                        }
+                    });
                 }
                 ShareEvent::Ended(error) => {
                     let _ = done.send(Done::ShareEnded(request, error));
                 }
             });
-            let opened = host.start(source, profile, sink).map(|picture| Sharing {
-                _picture: picture,
-                sound: sound.map(|sink| {
-                    sink.map_err(|error| ShareError::Failed(error.to_string()))
-                        .and_then(|sink| host.start_audio(Arc::new(HeldSound { hold, over, sink })))
-                }),
-            });
-            Done::ShareOpen(request, opened)
+            Done::ShareOpen(request, host.start(source, profile, sink))
         });
     }
 
+    /// Only after the pictures, and in a job of its own: it can take seconds, and a share that is
+    /// stopped meanwhile closes its capture at once.
+    fn start_share_sound(&mut self) {
+        match self.share_sink.take() {
+            None => {}
+            Some(Err(error)) => {
+                let error = ShareError::Failed(error.to_string());
+                self.problem(Problem::ShareSound(error.clone()));
+                self.share_sound = Some(Err(error));
+            }
+            Some(Ok(sink)) => {
+                let request = self.share_request;
+                let host = Arc::clone(&self.hosts.share);
+                let (hold, over) = (Arc::clone(&self.hold), Arc::clone(&self.share_over));
+                self.block(move || {
+                    let sound = host.start_audio(Arc::new(HeldSound { hold, over, sink }));
+                    Done::ShareSound(request, sound)
+                });
+            }
+        }
+    }
+
     fn stop_sharing(&mut self) {
-        if !self.media.sharing {
+        if !self.has_share() {
             return;
         }
         self.share_request += 1;
+        self.share_slot.close();
+        self.share_over.store(true, Ordering::Relaxed);
+        self.share_sink = None;
+        if let Some(capture) = self.share.take() {
+            release(capture);
+        }
+        if let Some(Ok(sound)) = self.share_sound.take() {
+            release(sound.keep);
+        }
+        if std::mem::take(&mut self.share_asks) {
+            // Nobody has heard of it.
+            return;
+        }
         self.tell_share(false);
         self.share_name = None;
         self.media.sharing = false;
-        self.share_slot.set(None);
-        self.share_over.store(true, Ordering::Relaxed);
-        // Stopping can wait for a capture thread, which must not hold us up.
-        if let Some(share) = self.share.take() {
-            tokio::task::spawn_blocking(move || drop(share));
-        }
         self.shared.tiles.blank(&TileKey::OwnShare);
         self.unpublish(Source::Share);
         self.unpublish(Source::ShareSound);
@@ -2107,9 +2229,9 @@ impl Driver {
             transmitting,
             interrupted: self.interrupted,
             sharing_sound: self
-                .share
+                .share_sound
                 .as_ref()
-                .and_then(|share| share.sound.as_ref()?.as_ref().ok())
+                .and_then(|sound| sound.as_ref().ok())
                 .map(|sound| sound.kind),
             sharing_codec: self.media.sharing.then_some(self.share_codec),
             quality: self.quality,
@@ -2162,6 +2284,11 @@ impl DecodedPicture for OwnShare<'_> {
             }
         }
     }
+}
+
+/// Stopping can wait for a capture thread, which must not hold the driver up.
+fn release(capture: Capture) {
+    tokio::task::spawn_blocking(move || drop(capture));
 }
 
 fn close(connection: Arc<dyn Connection>) {

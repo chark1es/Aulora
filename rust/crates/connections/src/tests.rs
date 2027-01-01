@@ -2704,6 +2704,69 @@ fn a_link_is_shown_once_and_the_server_sees_only_its_code() {
     assert!(guests.made(&hosted).is_none() && !guests.is_making());
 }
 
+/// A link for the roofers, as the server lists it.
+fn guest_link(name: &str, change: &Value) -> Value {
+    let mut link = json!({
+        "id": name, "createdBy": "mira", "createdAt": START, "expiresAt": START + HOUR,
+        "maxUses": 5, "uses": 0, "revoked": false, "paused": false, "label": "Roofers",
+    });
+    let change = change.as_object().unwrap().clone();
+    link.as_object_mut().unwrap().extend(change);
+    link
+}
+
+#[test]
+fn a_link_that_is_over_can_not_be_copied_any_more() {
+    let hosted = Hosted::Meeting(id("roadmap"));
+    let is_there = |app: &App| app.services.guests().made(&hosted).is_some();
+    let made = || {
+        let mut app = App::online();
+        app.snapshot("meetings", meetings(&[self::hosted()]));
+        app.call(|services, accounts, now| services.open_guests(accounts, &hosted, now));
+        app.answer("guests.links", json!([]));
+        let new = NewLink {
+            hosted: hosted.clone(),
+            label: "Roofers".into(),
+            life_ms: HOUR,
+            max_uses: 5,
+        };
+        app.call(|services, accounts, now| services.make_link(accounts, new, now));
+        app.done("guests.create_link", guest_link("new", &json!({})));
+        let both = [guest_link("new", &json!({})), guest_link("old", &json!({}))];
+        app.answer("guests.links", json!(both));
+        assert!(is_there(&app));
+        app
+    };
+    let revoke = |app: &mut App, link: &str| {
+        let link = id(link);
+        app.call(|services, accounts, now| services.revoke_link(accounts, link, now));
+    };
+    // Before the list says it, and only once the server has done it.
+    let mut app = made();
+    revoke(&mut app, "old");
+    app.done("guests.revoke_link", json!(null));
+    assert!(is_there(&app), "that was another one");
+    revoke(&mut app, "new");
+    assert!(is_there(&app));
+    app.done("guests.revoke_link", json!(null));
+    assert!(!is_there(&app));
+
+    // Somebody else revoked it, or it has let in as many as it may.
+    for change in [json!({"revoked": true}), json!({"uses": 5})] {
+        let mut app = made();
+        app.call(|services, accounts, now| services.open_guests(accounts, &hosted, now));
+        app.answer("guests.links", json!([guest_link("new", &change)]));
+        assert!(!is_there(&app), "{change}");
+    }
+
+    // Its time is over, and nobody says so.
+    let mut app = made();
+    app.pass(HOUR - MINUTE);
+    assert!(is_there(&app));
+    app.pass(2 * MINUTE);
+    assert!(!is_there(&app));
+}
+
 #[test]
 fn whoever_tries_again_without_an_answer_gets_one_link() {
     let mut app = App::online();

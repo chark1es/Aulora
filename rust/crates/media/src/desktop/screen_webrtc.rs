@@ -32,6 +32,11 @@ fn portal() -> bool {
     cfg!(target_os = "linux") && super::super::is_wayland()
 }
 
+/// The portal answers long after the capturer has begun.
+pub(super) fn asks_while_starting() -> bool {
+    portal()
+}
+
 pub(super) fn permission(_: bool) -> Permission {
     if portal() {
         Permission::AskedEachTime

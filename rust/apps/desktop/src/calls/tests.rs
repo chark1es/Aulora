@@ -19,16 +19,23 @@ use aulora_client_notices::Cue;
 use aulora_client_update::Phase as Update;
 use aulora_from_1x::{Past, Places};
 use aulora_media::{
-    audio::device::{
-        AudioHost, Broken, Device, DeviceError, DeviceList, InputSink, OpenStream, OutputSource,
+    audio::{
+        AudioSink,
+        device::{
+            AudioHost, Broken, Device, DeviceError, DeviceList, InputSink, OpenStream, OutputSource,
+        },
     },
     camera::{CameraHost, CameraSink, OpenCamera},
     engine::{Hosts, Problem, TileKey},
     quality::Stage as Reduction,
     settings::{BackgroundEffect, BlurStrength, CameraResolution, ShareResolution, Suppression},
+    share::{
+        self, Capture, ShareError, ShareEvent, ShareHost, ShareSink, ShareSource, SourceId,
+        SourceKind, SystemAudio, SystemSound,
+    },
     synthetic::{ColourCamera, ColourScreen, ToneAudio},
     transcriber::TranscriberState,
-    video::Layer,
+    video::{Layer, ShareProfile},
 };
 use aulora_ui_gpui::Shell;
 use gpui::{
@@ -37,7 +44,7 @@ use gpui::{
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
     time::Instant,
 };
 
@@ -128,6 +135,14 @@ impl Stage {
         this
     }
 
+    /// The same with other devices.
+    fn with(change: impl FnOnce(MakeHosts) -> MakeHosts, cx: &mut TestAppContext) -> Self {
+        let devices = change(with_two_cameras(hosts(Room::default())));
+        let this = Self::made(devices, vec![], cx);
+        this.finds(None, cx);
+        this
+    }
+
     /// 1.x has left this in `choices.json`, and the app has just read it.
     fn finds(&self, choices: Option<&str>, cx: &mut TestAppContext) {
         if let Some(choices) = choices {
@@ -149,11 +164,14 @@ impl Stage {
 
     /// The same if somebody is signed in to these servers too.
     fn beside(others: Vec<Kept>, cx: &mut TestAppContext) -> Self {
+        Self::made(with_two_cameras(hosts(Room::default())), others, cx)
+    }
+
+    fn made(devices: MakeHosts, others: Vec<Kept>, cx: &mut TestAppContext) -> Self {
         let limit = Limit::new(Duration::from_secs(180));
         let (desktop, events) = start(cx);
         // The store and the engine have threads of their own.
         cx.executor().allow_parking();
-        let devices = with_two_cameras(hosts(Room::default()));
         let people = cx.update(|cx| People::played_with(Some(devices), cx));
         cx.update(|cx| desktop.connect(people.clone(), cx));
         let opener = desktop.clone();
@@ -687,6 +705,37 @@ fn guests_of_a_channel_are_let_in_and_put_out_with_the_keyboard(cx: &mut TestApp
     stage.choose("Make a link", cx);
     let (_, args) = stage.command("guests.create_link", cx);
     assert_eq!(args["channel"], "voice");
+}
+
+#[gpui::test]
+fn a_link_for_one_guest_is_not_copied_for_the_next(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.join(None, cx);
+    guests_are_welcome(&stage, cx);
+    // Somebody waits, so there is a way to the panel.
+    lobby(&stage, 2, &["Ada"], &[], cx);
+    stage.sees("Show guests", cx);
+    stage.choose("Show guests", cx);
+    stage.sees("Make a link", cx);
+    stage.choose("Make a link", cx);
+    let (op, args) = stage.command("guests.create_link", cx);
+    let link = json!({
+        "id": "l1", "createdBy": "mira", "createdAt": 0, "expiresAt": 9_000_000_000_000_i64,
+        "maxUses": args["maxUses"], "uses": 0, "revoked": false, "paused": false, "label": null,
+    });
+    stage.hear(Server::Done { op, output: link }, cx);
+    stage.sees("Copy the link", cx);
+    // The next one is for more than a link can let in.
+    let typed = "How many guests it lets in";
+    stage.choose(typed, cx);
+    stage.press("end", cx);
+    for _ in 0..2 {
+        stage.press("9", cx);
+    }
+    stage.choose("Make a link", cx);
+    stage.sees("Enter a number from 1 to 25.", cx);
+    let page = stage.page(cx);
+    assert!(!page.contains("Copy the link") && !page.contains("The link works."));
 }
 
 #[gpui::test]
@@ -1425,6 +1474,106 @@ fn someone_chooses_what_to_share(cx: &mut TestAppContext) {
     stage.wait("its end", cx, |stage, cx| {
         !stage.view(cx).unwrap().media.sharing
     });
+}
+
+/// A system with a picker of its own, as on Wayland. It asks for as long as `chosen` isn't set.
+struct Portal {
+    screen: ColourScreen,
+    chosen: Arc<AtomicBool>,
+    asked: Arc<AtomicU32>,
+    sounds: Arc<AtomicU32>,
+}
+
+impl ShareHost for Portal {
+    fn permission(&self, _: bool) -> share::Permission {
+        share::Permission::AskedEachTime
+    }
+    fn open_settings(&self) -> Result<(), ShareError> {
+        Ok(())
+    }
+    fn sources(&self) -> Result<Vec<ShareSource>, ShareError> {
+        Ok(vec![ShareSource {
+            id: SourceId::SystemPicker,
+            kind: SourceKind::Screen,
+            name: "Choose a screen or window…".into(),
+            preview: None,
+        }])
+    }
+    fn asks_while_starting(&self) -> bool {
+        true
+    }
+    fn start(
+        &self,
+        source: SourceId,
+        profile: ShareProfile,
+        mut sink: ShareSink,
+    ) -> Result<Capture, ShareError> {
+        assert_eq!(source, SourceId::SystemPicker);
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let chosen = Arc::clone(&self.chosen);
+        let only = Box::new(move |event: ShareEvent<'_>| {
+            if chosen.load(Ordering::SeqCst) {
+                sink(event);
+            }
+        });
+        self.screen.start(SourceId::Screen(1), profile, only)
+    }
+    fn system_audio(&self) -> SystemAudio {
+        SystemAudio::WithCall
+    }
+    fn start_audio(&self, sink: Arc<dyn AudioSink>) -> Result<SystemSound, ShareError> {
+        self.sounds.fetch_add(1, Ordering::SeqCst);
+        self.screen.start_audio(sink)
+    }
+}
+
+#[gpui::test]
+fn the_sound_is_chosen_before_the_system_asks_what_to_share(cx: &mut TestAppContext) {
+    let (chosen, asked, sounds) = (Arc::default(), Arc::default(), Arc::default());
+    let portal = Arc::new(Portal {
+        screen: ColourScreen {
+            bgr: [255, 0, 0],
+            hz: 880.,
+            muted_system: Broken::default(),
+        },
+        chosen: Arc::clone(&chosen),
+        asked: Arc::clone(&asked),
+        sounds: Arc::clone(&sounds),
+    });
+    let own = Arc::clone(&portal);
+    let mut stage = Stage::with(
+        move |others| {
+            Box::new(move |control| Hosts {
+                share: Arc::clone(&own) as Arc<dyn ShareHost>,
+                ..others(control)
+            })
+        },
+        cx,
+    );
+    cx.update(|cx| {
+        stage
+            .calling
+            .update(cx, |calling, _| calling.screens = Some(portal));
+    });
+    stage.join(None, cx);
+    stage.choose("Share screen", cx);
+    stage.sees("The others may hear themselves faintly", cx);
+    assert!(stage.page(cx).contains("Share the computer’s sound"));
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "before they could choose");
+    stage.choose("Share the computer’s sound", cx);
+    assert!(!settings(&stage, cx).stream_audio);
+    stage.choose("Continue", cx);
+    stage.wait("the question of the system", cx, |_, _| {
+        asked.load(Ordering::SeqCst) == 1
+    });
+    assert!(!stage.view(cx).unwrap().media.sharing);
+
+    chosen.store(true, Ordering::SeqCst);
+    stage.wait("the share", cx, |stage, cx| {
+        stage.view(cx).unwrap().media.sharing
+    });
+    cx.run_until_parked();
+    assert_eq!(sounds.load(Ordering::SeqCst), 0, "they said no to that");
 }
 
 #[gpui::test]

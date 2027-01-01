@@ -11,7 +11,7 @@ use crate::{
 use aulora_api::{
     Code, Id,
     calls::{Granted, Media, Relay, SeatState},
-    guests::{GuestMedia, GuestOptOut, GuestPerson, GuestRoom, path},
+    guests::{GuestMedia, GuestOptOut, GuestPerson, GuestRoom, GuestTicket, path},
     read,
     transcripts::AudioTicket,
 };
@@ -1041,11 +1041,13 @@ fn camera_wish(id: &str) -> JsValue {
 struct Desk(Weak<Room>);
 
 impl Clerk for Desk {
-    fn ticket(&self, line: u32, _: Id) {
+    fn ticket(&self, line: u32, transcript: Id) {
         let Some(room) = self.0.upgrade() else { return };
         spawn_local(async move {
-            // The server knows which transcript it is.
-            let asked = room.http.call_as(&room.token, path::TICKET, &());
+            // By its name: this page can be behind, and the guest has read nothing about
+            // another one that runs by now. The next answer to the watch says so.
+            let body = GuestTicket { transcript };
+            let asked = room.http.call_as(&room.token, path::TICKET, &body);
             let answer: Result<AudioTicket, _> = asked.await;
             let answer = answer.map(|ticket| ticket.token);
             let answer = answer.map_err(|failure| Refusal::of(failure.code));
@@ -1066,7 +1068,10 @@ impl Clerk for Desk {
                 if choice_now != Some(choice) {
                     return;
                 }
-                let body = GuestOptOut { out };
+                let body = GuestOptOut {
+                    transcript: transcript.clone(),
+                    out,
+                };
                 let sent = http.call_as::<()>(&token, path::OPT_OUT, &body);
                 match sent.await {
                     Ok(()) => break true,

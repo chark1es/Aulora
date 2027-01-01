@@ -121,8 +121,8 @@ pub(crate) enum Then {
     Calendar,
     /// The server says whether there is a calendar for the copy.
     Copy,
-    /// The links for guests.
-    Links,
+    /// This link for guests is over.
+    Revoked(Id),
     /// The transcripts that someone reads.
     Transcript,
     /// What others see of the links in this message.
@@ -480,7 +480,7 @@ impl Services {
     fn done(&mut self, ctx: &mut Ctx<'_>, op: &Id, result: Result<&Value, &Failure>) {
         if self.links.done(ctx, op, result.map(drop))
             || self.meetings.done(ctx, op, result)
-            || self.guests.done(ctx, op, result.map(drop))
+            || self.guests.done(ctx, op, result)
         {
             return;
         }
@@ -507,7 +507,7 @@ impl Services {
             }),
             (Err(failure), _) => ctx.tell(failure.message.clone()),
             (Ok(_), Then::Calendar) => self.agenda.refresh(ctx),
-            (Ok(_), Then::Links) => self.guests.again(ctx),
+            (Ok(_), Then::Revoked(link)) => self.guests.revoked(ctx, &link),
             (Ok(_), Then::Transcript) => self.transcripts.refresh(ctx),
             (Ok(Value::Bool(false)), Then::Copy) => ctx.tell(NO_CALENDAR),
             (Ok(_), _) => {}

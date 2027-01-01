@@ -12,6 +12,7 @@ use crate::{
     quality::StreamStats,
     session::TranscriptNotice,
     settings::BackgroundEffect,
+    share::{Permission, ShareSink, ShareSource},
     synthetic::{ColourCamera, ColourScreen, ToneAudio},
     transcriber::stand_in,
     video::{
@@ -447,6 +448,96 @@ impl Connection for Joining {
     }
 }
 
+/// Screens whose pictures come, and whose sound begins, when the test says so.
+#[derive(Default)]
+struct Screens {
+    /// The system asks once a capture has begun, as on Wayland.
+    asks: bool,
+    /// Where each capture sends, in the order in which they began.
+    captures: Mutex<Vec<ShareSink>>,
+    running: Arc<Mutex<usize>>,
+    /// The sound takes until this is over.
+    slow_sound: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    sounds: Mutex<usize>,
+}
+
+struct Runs(Arc<Mutex<usize>>);
+
+impl Drop for Runs {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap() -= 1;
+    }
+}
+
+impl Screens {
+    fn asking() -> Arc<Self> {
+        Arc::new(Self {
+            asks: true,
+            ..Self::default()
+        })
+    }
+    fn begun(&self) -> usize {
+        self.captures.lock().unwrap().len()
+    }
+    fn running(&self) -> usize {
+        *self.running.lock().unwrap()
+    }
+    fn sounds(&self) -> usize {
+        *self.sounds.lock().unwrap()
+    }
+    fn says(&self, capture: usize, event: ShareEvent<'_>) {
+        let mut all = self.captures.lock().unwrap();
+        (all[capture])(event);
+    }
+    fn picture(&self, capture: usize) {
+        self.says(
+            capture,
+            ShareEvent::Picture(Picture::Bgra {
+                width: 2,
+                height: 2,
+                stride: 8,
+                data: &[200; 16],
+            }),
+        );
+    }
+}
+
+impl ShareHost for Screens {
+    fn permission(&self, _: bool) -> Permission {
+        Permission::AskedEachTime
+    }
+    fn open_settings(&self) -> Result<(), ShareError> {
+        Ok(())
+    }
+    fn sources(&self) -> Result<Vec<ShareSource>, ShareError> {
+        Ok(vec![])
+    }
+    fn asks_while_starting(&self) -> bool {
+        self.asks
+    }
+    fn start(&self, _: SourceId, _: ShareProfile, sink: ShareSink) -> Result<Capture, ShareError> {
+        self.captures.lock().unwrap().push(sink);
+        *self.running.lock().unwrap() += 1;
+        Ok(Box::new(Runs(Arc::clone(&self.running))))
+    }
+    fn system_audio(&self) -> SystemAudio {
+        SystemAudio::WithCall
+    }
+    fn start_audio(&self, _: Arc<dyn AudioSink>) -> Result<SystemSound, ShareError> {
+        *self.sounds.lock().unwrap() += 1;
+        // Its own statement, or the lock is held while this waits.
+        let slow = self.slow_sound.lock().unwrap().take();
+        if let Some(slow) = slow {
+            let _ = slow.recv();
+        }
+        Ok(SystemSound {
+            kind: SystemAudio::WithCall,
+            broken: Broken::default(),
+            keep: Box::new(()),
+        })
+    }
+}
+
 struct Rig {
     engine: Engine,
     server: Arc<Server>,
@@ -465,6 +556,15 @@ impl Rig {
     }
 
     fn with(settings: Settings, effects: Arc<dyn EffectProvider>) -> Self {
+        Self::changed(settings, |hosts| Hosts { effects, ..hosts })
+    }
+
+    fn sharing(settings: Settings, screens: &Arc<Screens>) -> Self {
+        let share = Arc::clone(screens) as Arc<dyn ShareHost>;
+        Self::changed(settings, |hosts| Hosts { share, ..hosts })
+    }
+
+    fn changed(settings: Settings, change: impl FnOnce(Hosts) -> Hosts) -> Self {
         let server = Arc::new(Server::default());
         let room = Arc::new(Room::default());
         let camera = ColourCamera::new([255, 0, 0]);
@@ -481,11 +581,11 @@ impl Rig {
                 hz: 880.0,
                 muted_system: muted_system.clone(),
             }),
-            effects,
+            effects: Arc::new(NoEffects),
             processor: Arc::new(|| Box::new(Unprocessed)),
             transcriber: Some(dial),
         };
-        let engine = Engine::start(hosts, "me".into(), "here".into(), settings, |_| {});
+        let engine = Engine::start(change(hosts), "me".into(), "here".into(), settings, |_| {});
         let view = engine.view();
         Self {
             engine,
@@ -891,6 +991,163 @@ fn sharing_starts_stops_and_reports_what_went_wrong() {
             .cloned()
             .collect();
         assert_eq!(order[..3], ["share", "unpublish Share", "share"]);
+    });
+}
+
+/// What the others would notice of a share of ours.
+fn is_secret(rig: &Rig, screens: &Screens) -> bool {
+    let (room, server) = (&rig.room, &rig.server);
+    let claims = server.log.lock().unwrap();
+    !rig.view.borrow().media.sharing
+        && !claims.iter().any(|line| line.starts_with("share-"))
+        && room.count("share") + room.count("share audio") == 0
+        && *room.pictures.lock().unwrap() == 0
+        && screens.sounds() == 0
+}
+
+#[test]
+fn nobody_notices_a_share_before_the_system_has_its_answer() {
+    limited(Clock::Real, || async {
+        let screens = Screens::asking();
+        let mut rig = Rig::sharing(plain(), &screens);
+        rig.join().await;
+        let server = Arc::clone(&rig.server);
+        server.tell(shared(&server, 2, None, Some("ana")));
+        rig.engine.send(Command::Share(SourceId::SystemPicker));
+        rig.seen("the question", || screens.begun() == 1).await;
+        // They look around for a while.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(is_secret(&rig, &screens), "Ana's share is cut off");
+
+        // They have chosen.
+        screens.picture(0);
+        rig.until("sharing", |view| view.sharing_sound.is_some())
+            .await;
+        rig.seen("the claim", || server.count("share-1 true") == 1)
+            .await;
+        let room = Arc::clone(&rig.room);
+        rig.seen("pictures", || {
+            screens.picture(0);
+            *room.pictures.lock().unwrap() > 0
+        })
+        .await;
+        assert_eq!((screens.begun(), screens.sounds()), (1, 1));
+        rig.engine.send(Command::StopSharing);
+        rig.seen("the end", || screens.running() == 0).await;
+        rig.seen("its end at the server", || {
+            server.count("share-1 false") == 1
+        })
+        .await;
+    });
+}
+
+#[test]
+fn whoever_closes_the_question_of_the_system_has_shared_nothing() {
+    limited(Clock::Real, || async {
+        let ways: [fn(&Rig, &Screens); 3] = [
+            |_, screens| screens.says(0, ShareEvent::Ended(ShareError::Cancelled)),
+            |rig, _| rig.engine.send(Command::StopSharing),
+            |rig, _| rig.engine.send(Command::Leave),
+        ];
+        for goes in ways {
+            let screens = Screens::asking();
+            let mut rig = Rig::sharing(plain(), &screens);
+            rig.join().await;
+            rig.engine.send(Command::Share(SourceId::SystemPicker));
+            rig.seen("the question", || screens.running() == 1).await;
+            goes(&rig, &screens);
+            rig.seen("its end", || screens.running() == 0).await;
+            // A yes that comes too late.
+            screens.picture(0);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(is_secret(&rig, &screens));
+            assert!(rig.view.borrow().problems.is_empty());
+        }
+    });
+}
+
+#[test]
+fn a_share_through_the_system_goes_without_sound_if_they_say_so() {
+    limited(Clock::Real, || async {
+        let screens = Screens::asking();
+        let mut rig = Rig::sharing(
+            Settings {
+                stream_audio: false,
+                ..plain()
+            },
+            &screens,
+        );
+        rig.join().await;
+        rig.engine.send(Command::Share(SourceId::SystemPicker));
+        rig.seen("the question", || screens.begun() == 1).await;
+        screens.picture(0);
+        rig.until("sharing", |view| view.media.sharing).await;
+        let room = Arc::clone(&rig.room);
+        rig.seen("pictures", || {
+            screens.picture(0);
+            *room.pictures.lock().unwrap() > 0
+        })
+        .await;
+        assert_eq!((room.count("share audio"), screens.sounds()), (0, 0));
+    });
+}
+
+/// The wrong window, and its sound takes seconds to begin.
+#[test]
+fn a_share_that_was_stopped_shows_nothing_in_the_next_one() {
+    limited(Clock::Real, || async {
+        let screens = Arc::new(Screens::default());
+        let (_begins, slow) = std::sync::mpsc::channel();
+        *screens.slow_sound.lock().unwrap() = Some(slow);
+        let mut rig = Rig::sharing(plain(), &screens);
+        rig.join().await;
+        let room = Arc::clone(&rig.room);
+        let pictures = || *room.pictures.lock().unwrap();
+        let show = Command::Show(TileKey::OwnShare, Some((320, 180)));
+        rig.engine.send(show);
+        let engine = rig.engine.clone();
+        let own = || engine.picture(&TileKey::OwnShare);
+
+        rig.engine.send(Command::Share(SourceId::Window(1)));
+        rig.seen("its sound beginning", || screens.sounds() == 1)
+            .await;
+        screens.picture(0);
+        assert_eq!(pictures(), 1);
+        assert!(own().is_some());
+        rig.engine.send(Command::StopSharing);
+        // The sound still hasn't begun, and nobody waits for that.
+        rig.seen("the end of the capture", || screens.running() == 0)
+            .await;
+        rig.engine.send(Command::Share(SourceId::Window(2)));
+        rig.seen("the next one", || screens.begun() == 2).await;
+
+        // What the system still had of the first window.
+        screens.picture(0);
+        assert_eq!(pictures(), 1, "the others see the wrong window");
+        assert!(own().is_none(), "and so do they themselves");
+        screens.says(0, ShareEvent::Ended(ShareError::Gone));
+        screens.picture(1);
+        assert_eq!(pictures(), 2);
+        assert!(own().is_some());
+        rig.until("sharing", |view| view.sharing_sound.is_some())
+            .await;
+        assert!(rig.view.borrow().media.sharing);
+    });
+}
+
+#[test]
+fn what_was_asked_in_one_call_counts_in_no_other() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        rig.join().await;
+        let only = |call: &str, command| Command::In(call.into(), Box::new(command));
+        rig.engine.send(only("c0", Command::Camera(true)));
+        rig.engine
+            .send(only("c0", Command::Share(SourceId::Screen(1))));
+        rig.engine.send(only("c1", Command::Mute(true)));
+        let view = rig.until("muting", |view| view.media.muted).await;
+        assert!(!view.media.camera && !view.media.sharing);
+        assert_eq!(rig.room.count("share"), 0);
     });
 }
 

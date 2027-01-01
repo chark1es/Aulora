@@ -760,6 +760,32 @@ mod tests {
         assert!(matches!(acts[..], [Act::Listen(true), Act::Ticket { .. }]));
     }
 
+    /// The page of a guest can be behind, and the call has another transcript by then.
+    #[test]
+    fn a_ticket_for_one_transcript_sends_nothing_to_the_next() {
+        // The server refuses it, and this page hears only later why.
+        let mut scribe = heard();
+        scribe.frame(sound(1));
+        let over = scribe.ticket(2, Err(Refusal::Over), NOTICE);
+        assert_eq!(over, [Act::Listen(false)]);
+        assert_eq!(scribe.tick(NOTICE + 60_000), []);
+        assert_eq!(scribe.look(Some(&id("t")), true, 70_000), []);
+        assert_eq!(scribe.look(Some(&id("u")), true, 80_000), []);
+        assert_eq!(scribe.state(), Scribing::Notice);
+
+        // It gave one, and the page hears of the other transcript before that.
+        let mut scribe = heard();
+        let acts = scribe.look(Some(&id("u")), true, NOTICE);
+        assert_eq!(acts, [Act::Listen(false), Act::Close]);
+        assert_eq!(scribe.ticket(2, Ok("x".into()), NOTICE), []);
+        assert_eq!(scribe.state(), Scribing::Notice);
+        scribe.sees(true, NOTICE);
+        let acts = scribe.sees(true, 2 * NOTICE);
+        let is_new =
+            |act: &Act| matches!(act, Act::Ticket { transcript, .. } if *transcript == id("u"));
+        assert!(acts.iter().any(is_new), "{acts:?}");
+    }
+
     #[test]
     fn the_end_of_a_transcript_throws_away_what_waits() {
         let mut scribe = ready();
