@@ -43,6 +43,8 @@ pub(super) enum Began {
 /// What someone gives a name to.
 #[derive(Debug)]
 pub(super) struct Naming {
+    /// Tells it from any other one that was open, also for the same thing.
+    pub number: u64,
     pub name: Name,
     pub began: Began,
     pub text: String,
@@ -50,8 +52,10 @@ pub(super) struct Naming {
     pub color: String,
     pub held: Held,
     pub problem: Option<String>,
-    /// The server hasn't answered yet.
-    pub waits: bool,
+    /// The server hasn't answered yet about this name and color. Someone can write on meanwhile.
+    pub sent: Option<(String, String)>,
+    /// The name that the server has taken, if something else stood in the field by then.
+    pub done: Option<String>,
     /// Whether this person may write in a note that they make.
     pub writes: bool,
 }
@@ -62,8 +66,8 @@ pub(super) enum After {
     Nothing,
     /// Closes the first pane that fits, with everything on top of it.
     Close(Fits),
-    /// What someone gave a name to is there.
-    Named,
+    /// What someone gave a name to is there. That is the [`Naming`] with this number.
+    Named(u64),
 }
 
 /// A text as rows, for as long as it is the same.
@@ -87,6 +91,8 @@ pub(super) struct Desk {
     pub against: Against,
     pub writing: BTreeMap<Id, Writing>,
     pub naming: Option<Naming>,
+    /// How many there were.
+    named: u64,
     /// The folder that someone chooses a place for, as it was when they began.
     placing: Option<Folder>,
     acts: BTreeMap<u64, After>,
@@ -126,6 +132,7 @@ impl Desk {
             against: Against::Before,
             writing: BTreeMap::new(),
             naming: None,
+            named: 0,
             placing: None,
             acts: BTreeMap::new(),
             moves: false,
@@ -198,10 +205,79 @@ impl Desk {
                 .collect(),
             ..Outcome::default()
         };
-        for say in step.says {
-            self.said(account, say, &mut out);
+        let mut says = step.says.into_iter().peekable();
+        while let Some(say) = says.next() {
+            // A new note comes right before what its act has to say.
+            let act = match says.peek() {
+                Some(Say::Acted { act, .. }) => Some(*act),
+                _ => None,
+            };
+            match say {
+                Say::Created(note) => self.created(account, note, act, &mut out),
+                say => self.said(account, say, &mut out),
+            }
         }
         out
+    }
+
+    /// The screen with this name, if what was sent from it still stands there.
+    fn is_as_sent(&self, number: u64) -> bool {
+        let naming = self.naming.as_ref().filter(|own| own.number == number);
+        naming.is_some_and(Naming::is_as_sent)
+    }
+
+    /// A note is there that someone made here with this act, or of what they wrote in another one.
+    fn created(&mut self, account: u64, note: Id, act: Option<u64>, out: &mut Outcome) {
+        let pane = |pane| (account, crate::Pane::Notes(pane));
+        if let Some(After::Named(number)) = act.and_then(|act| self.acts.get(&act)) {
+            // Whoever has closed that screen or writes the next name isn't taken away from it.
+            if !self.is_as_sent(*number) {
+                return;
+            }
+            out.opens.push(pane(Pane::Note(note.clone())));
+            // It is empty, so the next thing is to write in it.
+            if self.naming.as_ref().is_some_and(|naming| naming.writes) {
+                out.opens.push(pane(Pane::Write(note)));
+            }
+        } else if std::mem::take(&mut self.moves) {
+            out.closes.push((account, is_note));
+            out.opens.push(pane(Pane::Note(note)));
+        }
+    }
+
+    /// Someone gives a name to this now, or to nothing.
+    fn asks_name(&mut self, name: Option<&Name>) {
+        if self.naming.as_ref().map(|naming| &naming.name) == name {
+            return;
+        }
+        self.named += 1;
+        let (number, book) = (self.named, self.runner.book());
+        self.naming = name.map(|name| Naming::new(number, name.clone(), book));
+    }
+
+    /// The server has answered what was sent from the screen with this number. Only that one hears
+    /// of it, and it closes only if nobody has written on there.
+    fn answered(
+        &mut self,
+        account: u64,
+        number: u64,
+        result: Result<(), String>,
+        out: &mut Outcome,
+    ) {
+        if result.is_ok() && self.is_as_sent(number) {
+            self.naming = None;
+            return out.closes.push((account, is_name));
+        }
+        let naming = self.naming.as_mut().filter(|own| own.number == number);
+        match (result, naming) {
+            (Ok(()), Some(naming)) => naming.goes_on(),
+            (Err(why), Some(naming)) => {
+                naming.sent = None;
+                naming.problem = Some(why);
+            }
+            (Ok(()), None) => {}
+            (Err(why), None) => out.tells.push(why),
+        }
     }
 
     fn said(&mut self, account: u64, say: Say, out: &mut Outcome) {
@@ -216,34 +292,13 @@ impl Desk {
             Say::Library | Say::Note(_) | Say::Found => {}
             Say::Acted { act, result } => match (self.acts.remove(&act), result) {
                 (Some(After::Close(which)), Ok(())) => out.closes.push((account, which)),
-                (Some(After::Named), Ok(())) => {
-                    self.naming = None;
-                    out.closes.push((account, is_name));
-                }
-                (Some(After::Named), Err(why)) => {
-                    if let Some(naming) = &mut self.naming {
-                        naming.waits = false;
-                        naming.problem = Some(why);
-                    }
+                (Some(After::Named(number)), result) => {
+                    self.answered(account, number, result, out);
                 }
                 (Some(_), Err(why)) => out.tells.push(why),
                 (Some(After::Nothing), Ok(())) | (None, _) => {}
             },
-            Say::Created(note) => {
-                let pane = |pane| (account, crate::Pane::Notes(pane));
-                let naming = self.naming.as_ref();
-                let naming = naming.filter(|naming| matches!(naming.name, Name::Note(_)));
-                if let Some(naming) = naming {
-                    out.opens.push(pane(Pane::Note(note.clone())));
-                    // It is empty, so the next thing is to write in it.
-                    if naming.writes {
-                        out.opens.push(pane(Pane::Write(note)));
-                    }
-                } else if std::mem::take(&mut self.moves) {
-                    out.closes.push((account, is_note));
-                    out.opens.push(pane(Pane::Note(note)));
-                }
-            }
+            Say::Created(note) => self.created(account, note, None, out),
             Say::Restored(_) => {
                 out.closes.push((account, is_history));
                 let words = "This version is the note’s text again";
@@ -444,9 +499,7 @@ impl Desks {
             Pane::Name(name) => Some(name),
             _ => None,
         });
-        if desk.naming.as_ref().map(|naming| &naming.name) != name {
-            desk.naming = name.map(|name| Naming::new(name.clone(), desk.runner.book()));
-        }
+        desk.asks_name(name);
         let target = panes.iter().rev().find_map(|pane| match pane {
             Pane::Into(folder) => Some(folder),
             _ => None,
@@ -546,7 +599,7 @@ impl Desks {
 }
 
 impl Naming {
-    fn new(name: Name, book: &Notebook) -> Self {
+    fn new(number: u64, name: Name, book: &Notebook) -> Self {
         let shelves = book.shelves();
         let mut color = words::COLORS[0].1.to_owned();
         let began = match &name {
@@ -570,15 +623,48 @@ impl Naming {
             }
         };
         Self {
+            number,
             name,
             began,
             text,
             color,
             held: Held::default(),
             problem: None,
-            waits: false,
+            sent: None,
+            done: None,
             writes: false,
         }
+    }
+
+    /// The server hasn't answered yet.
+    pub fn waits(&self) -> bool {
+        self.sent.is_some()
+    }
+
+    /// It is on its way as it stands here now.
+    pub fn sends(&mut self, writes: bool) {
+        (self.done, self.writes) = (None, writes);
+        self.sent = Some((self.text.clone(), self.color.clone()));
+    }
+
+    fn is_as_sent(&self) -> bool {
+        let sent = self.sent.as_ref();
+        sent.is_some_and(|(text, color)| *text == self.text && *color == self.color)
+    }
+
+    /// The server has what was sent, and someone has written on since. What they change now is what
+    /// they have just saved.
+    fn goes_on(&mut self) {
+        let Some((text, color)) = self.sent.take() else {
+            return;
+        };
+        let name = text.trim().to_owned();
+        match &mut self.began {
+            Began::Nothing => {}
+            Began::Folder(folder) => folder.name.clone_from(&name),
+            Began::Tag(tag) => (tag.name, tag.color) = (name.clone(), color),
+        }
+        self.done = Some(name);
     }
 }
 
@@ -739,5 +825,160 @@ impl Part for Desks {
             | Paper::Services(_)
             | Paper::Drive(_) => Outcome::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aulora_account::{Chance, fixtures::id};
+    use aulora_api::identity::Device;
+    use aulora_client_notes::Which;
+    use serde_json::json;
+
+    use super::*;
+
+    const NOW: Clock = Clock {
+        ticks: 0,
+        unix: 1_800_000_000_000,
+    };
+    const NOTE: Name = Name::Note(Which::All);
+
+    /// Nothing is open yet.
+    fn desk() -> Desk {
+        let device = Device {
+            name: "Pixel 8".into(),
+            platform: "android".into(),
+        };
+        let chance = Chance {
+            unit: || 1.,
+            bytes: || Some([7; 64]),
+        };
+        let (mut accounts, _) = Accounts::new(device, chance);
+        let (runner, _) = Runner::new(&mut accounts, 1, id("mira"), NOW);
+        Desk::new(runner)
+    }
+
+    fn naming(desk: &mut Desk) -> &mut Naming {
+        desk.naming.as_mut().unwrap()
+    }
+
+    /// This name is on its way under the number of the act.
+    fn sends(desk: &mut Desk, act: u64, text: &str) {
+        let own = naming(desk);
+        own.text = text.into();
+        own.sends(true);
+        let number = own.number;
+        desk.acts.insert(act, After::Named(number));
+    }
+
+    fn answers(desk: &mut Desk, act: u64, result: Result<&str, &str>) -> Outcome {
+        let note = result.ok().map(|note| Say::Created(id(note)));
+        let result = result.map(|_| ()).map_err(str::to_owned);
+        let says = note.into_iter().chain([Say::Acted { act, result }]);
+        let step = Step {
+            says: says.collect(),
+            ..Step::default()
+        };
+        desk.carried(1, step, NOW)
+    }
+
+    fn opened(out: &Outcome) -> Vec<Pane> {
+        let all = out.opens.iter().filter_map(|(_, pane)| match pane {
+            crate::Pane::Notes(pane) => Some(pane.clone()),
+            _ => None,
+        });
+        all.collect()
+    }
+
+    #[test]
+    fn a_new_note_opens_from_the_screen_that_made_it() {
+        let mut desk = desk();
+        desk.asks_name(Some(&NOTE));
+        sends(&mut desk, 1, "Autumn");
+        assert!(naming(&mut desk).waits());
+        let out = answers(&mut desk, 1, Ok("a"));
+        assert_eq!(opened(&out), [Pane::Note(id("a")), Pane::Write(id("a"))]);
+        assert_eq!(out.closes.len(), 1);
+        assert!(desk.naming.is_none());
+    }
+
+    #[test]
+    fn what_someone_writes_while_they_wait_stays() {
+        let mut desk = desk();
+        desk.asks_name(Some(&NOTE));
+        sends(&mut desk, 1, "Autmn");
+        naming(&mut desk).text = "Autumn".into();
+        let out = answers(&mut desk, 1, Ok("a"));
+        assert!(out.opens.is_empty() && out.closes.is_empty());
+        let own = naming(&mut desk);
+        assert_eq!(own.text, "Autumn");
+        assert!(!own.waits());
+        assert_eq!(own.done.as_deref(), Some("Autmn"));
+        // It can be sent now, and says nothing about the first one any more.
+        sends(&mut desk, 2, "Autumn");
+        assert_eq!(naming(&mut desk).done, None);
+        let out = answers(&mut desk, 2, Ok("b"));
+        assert_eq!(opened(&out)[0], Pane::Note(id("b")));
+    }
+
+    #[test]
+    fn an_answer_is_nothing_to_the_next_screen() {
+        let mut desk = desk();
+        for act in 1..=3 {
+            desk.asks_name(None);
+            desk.asks_name(Some(&NOTE));
+            sends(&mut desk, act, "Autumn");
+        }
+        // The same name, and still another screen.
+        let out = answers(&mut desk, 1, Ok("a"));
+        assert!(out.opens.is_empty() && out.closes.is_empty());
+        let out = answers(&mut desk, 2, Err("There are too many notes."));
+        assert_eq!(out.tells, ["There are too many notes."]);
+        assert!(naming(&mut desk).waits());
+        assert_eq!(naming(&mut desk).problem, None);
+        let out = answers(&mut desk, 3, Err("There are too many notes."));
+        assert!(out.tells.is_empty());
+        let own = naming(&mut desk);
+        assert_eq!(own.problem.as_deref(), Some("There are too many notes."));
+        assert!(!own.waits());
+    }
+
+    #[test]
+    fn whoever_writes_on_after_a_new_name_changes_that_one() {
+        let mut desk = desk();
+        desk.asks_name(Some(&Name::Rename(id("trips"))));
+        let folder = json!({"id": "trips", "parent": null, "name": "Trips", "position": 0});
+        naming(&mut desk).began = Began::Folder(serde_json::from_value(folder).unwrap());
+        sends(&mut desk, 1, " Journeys ");
+        naming(&mut desk).text = "Long journeys".into();
+        answers(&mut desk, 1, Err("Offline"));
+        sends(&mut desk, 2, " Journeys ");
+        naming(&mut desk).text = "Long journeys".into();
+        let step = Step {
+            says: vec![Say::Acted {
+                act: 2,
+                result: Ok(()),
+            }],
+            ..Step::default()
+        };
+        desk.carried(1, step, NOW);
+        let Began::Folder(folder) = &naming(&mut desk).began else {
+            panic!("it is still that folder");
+        };
+        assert_eq!(folder.name, "Journeys");
+    }
+
+    #[test]
+    fn a_note_of_what_someone_wrote_in_another_one_still_opens() {
+        let mut desk = desk();
+        desk.moves = true;
+        let step = Step {
+            says: vec![Say::Created(id("b"))],
+            ..Step::default()
+        };
+        let out = desk.carried(1, step, NOW);
+        assert_eq!(opened(&out), [Pane::Note(id("b"))]);
+        assert_eq!(out.closes.len(), 1);
+        assert!(!desk.moves);
     }
 }

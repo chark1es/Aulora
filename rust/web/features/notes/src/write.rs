@@ -159,9 +159,8 @@ impl Writer {
         let own = self.editing.get_untracked().filter(Editing::is_changed);
         self.editing.set(Some(match own {
             None => left,
-            Some(own) if own.text == left.text => own,
             Some(mut own) => {
-                own.keeps_beside(left);
+                own.finds(left);
                 own
             }
         }));

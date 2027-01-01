@@ -22,6 +22,13 @@ const withNotes = test.extend({
     });
     for (const note of made) await owner.run("notes.delete", { note }).catch(() => null);
   },
+  /** Puts something back once the test is over, also after one that failed. */
+  onEnd: async ({ owner }, use) => {
+    const all = [];
+    await use((does) => all.push(does));
+    expect(owner.user).toBeTruthy();
+    for (const does of all) await does();
+  },
 });
 
 /** Theo may see, make and change notes. */
@@ -391,6 +398,188 @@ withNotes.describe("while the new text of a note is still coming", () => {
     await remove();
     await expect(page).toHaveURL(/\/notes$/);
   });
+});
+
+withNotes.describe("while the first text of a note is still coming", () => {
+  // The browser may keep what goes through a service worker from the test.
+  withNotes.use({ serviceWorkers: "block" });
+
+  withNotes("its page deletes nothing, also beside a draft from before", async ({ owner, write }) => {
+    const { id } = await write("Loft", "The old way in");
+    const page = await owner.open(`/notes/${id}`);
+    await press(view(page), "Edit");
+    // Without a title nothing of it is saved, so this stays in the browser.
+    await view(page).getByRole("textbox", { name: "Title" }).fill("");
+    await words(page).fill("My own way in");
+    await page.waitForTimeout(1_000);
+    const path = "**/v2/query/notes.note";
+    const gate = Promise.withResolvers();
+    let fails = true;
+    await owner.context.route(path, async (route) => {
+      const json = { code: "unavailable", message: "Not now." };
+      if (fails) return route.fulfill({ status: 503, json });
+      await gate.promise;
+      // The page that asked can be gone by then.
+      await route.continue().catch(() => null);
+    });
+    await owner.run("notes.update", { note: id, revision: 0, body: "The new way in" });
+    const dialog = page.getByRole("dialog");
+    const remove = dialog.getByRole("button", { name: "Delete", exact: true });
+    const sure = dialog.getByRole("button", { name: "Delete the note", exact: true });
+    const isShut = async () => {
+      await expect(words(page)).toHaveValue("My own way in");
+      await press(view(page), "Folder, tags and more");
+      await expect(remove).toHaveAttribute("aria-disabled", "true");
+      await expect(dialog).toContainText("You can delete this note once its text is here.");
+      await remove.dispatchEvent("click");
+      await page.waitForTimeout(500);
+      await expect(sure).toHaveCount(0);
+    };
+    // The list knows the new revision, and the text can't be read.
+    await page.reload();
+    await expect(view(page).getByText("Not now.")).toBeVisible();
+    await isShut();
+    // Or it takes its time.
+    fails = false;
+    const asked = page.waitForRequest(path);
+    await page.reload();
+    await asked;
+    await isShut();
+    expect(await text(owner, id)).toBe("The new way in");
+    gate.resolve();
+    await expect(remove).toHaveAttribute("aria-disabled", "false");
+    await press(dialog, "Delete");
+    await sure.click();
+    await expect(page).toHaveURL(/\/notes$/);
+    await expect(text(owner, id)).rejects.toThrow();
+  });
+});
+
+withNotes("whoever makes something new makes it once, and loses nothing that they write meanwhile", async ({
+  owner,
+}) => {
+  await owner.run("access.set_addon", { addon: "notes", enabled: true });
+  const named = (name) => `${name} ${randomUUID().slice(0, 8)}`;
+  const made = async (title) => {
+    const { notes } = await owner.ask("notes.list", {});
+    return notes.filter((note) => note.title === title).map((note) => note.id);
+  };
+  // Each answer takes its time here.
+  test.setTimeout(180_000);
+  const late = { timeout: 30_000 };
+  const page = await owner.open("/notes");
+  const dialog = page.getByRole("dialog");
+  const title = dialog.getByRole("textbox", { name: "Title" });
+  await expect(heading(page)).toHaveText("Notes");
+  await stage(owner.context, "slow", { ms: 3_000, files: false });
+
+  // Two quick presses.
+  const twice = named("Twice");
+  await press(view(page), "New note");
+  await title.fill(twice);
+  await title.press("Enter");
+  await title.press("Enter");
+  await expect(dialog).toContainText(`Creating “${twice}”…`);
+  await expect(heading(page)).toHaveText(twice, late);
+  await page.waitForTimeout(3_500);
+  expect(await made(twice)).toHaveLength(1);
+
+  // A name that is corrected while the first one is on its way.
+  const [wrong, right] = [named("Autmn"), named("Autumn")];
+  await view(page).getByRole("link", { name: "All notes" }).click();
+  await press(view(page), "New note");
+  await title.fill(wrong);
+  await title.press("Enter");
+  await title.fill(right);
+  await expect(dialog).toContainText(`“${wrong}” is there now. What you have written since then isn't.`, late);
+  await expect(title).toHaveValue(right);
+  await expect(page).toHaveURL(/\/notes$/);
+  await title.press("Enter");
+  await expect(heading(page)).toHaveText(right, late);
+
+  // Somebody closes the form, and begins with the next note.
+  const [first, second] = [named("First"), named("Second")];
+  await view(page).getByRole("link", { name: "All notes" }).click();
+  await press(view(page), "New note");
+  await title.fill(first);
+  await title.press("Enter");
+  await press(dialog, "Close");
+  await press(view(page), "New note");
+  await title.fill(second);
+  await expect(dialog).toContainText(`“${first}” is there now.`, late);
+  await expect(title).toHaveValue(second);
+  await expect(page).toHaveURL(/\/notes$/);
+  await press(dialog, "Close");
+  for (const name of [twice, wrong, right, first]) {
+    const ids = await made(name);
+    expect(ids).toHaveLength(1);
+    await owner.run("notes.delete", { note: ids[0] });
+  }
+  expect(await made(second)).toHaveLength(0);
+
+  // The same for folders and tags.
+  const field = dialog.getByRole("textbox", { name: "Name" });
+  const folder = named("Huts");
+  await press(view(page), "New folder");
+  await field.fill(folder);
+  await field.press("Enter");
+  await field.press("Enter");
+  await expect(dialog).toHaveCount(0, late);
+  await page.waitForTimeout(3_500);
+  await expect(place(page, folder)).toHaveCount(1);
+  const [soon, later] = [named("Soon"), named("Later")];
+  await press(view(page), "New tag");
+  await field.fill(soon);
+  await field.press("Enter");
+  await field.fill(later);
+  await expect(dialog).toContainText(`“${soon}” is there now.`, late);
+  await expect(field).toHaveValue(later);
+  await press(dialog, "Close");
+  await expect(place(page, soon)).toHaveCount(1);
+  await expect(place(page, later)).toHaveCount(0);
+  await stage(owner.context, "slow");
+});
+
+withNotes("whoever may only delete reaches folders and tags too", async ({ owner, member, onEnd, write }) => {
+  const { title } = await write("Ladder");
+  const word = randomUUID().slice(0, 8);
+  const folder = `Old huts ${word}`;
+  const tag = `Worn ${word}`;
+  await owner.run("notes.create_folder", { name: folder });
+  await owner.run("notes.create_tag", { name: tag, color: "#c2410c" });
+  const theo = await member("Theo Park");
+  // Every member may make and change notes in a new workspace.
+  const everyone = (permissions) =>
+    owner.run("access.set_role_permissions", { role: "everyone", permissions });
+  const before = (await theo.ask("access.explain", { scope: { type: "workspace" } })).permissions;
+  await everyone(String(BigInt(before) & ~((1n << 35n) | (1n << 36n))));
+  onEnd(() => everyone(before));
+  const page = await theo.open("/notes");
+  const actions = view(page).getByRole("button", { name: /^Actions for/ });
+  // So far Theo only reads, and there is nothing to choose from.
+  await expect(list(page, "All notes").getByRole("link", { name: title })).toBeVisible();
+  await expect(place(page, folder)).toBeVisible();
+  await expect(actions).toHaveCount(0);
+  const permissions = String((1n << 34n) | (1n << 37n));
+  const role = await owner.run("access.create_role", { name: "Cleaners", permissions });
+  await owner.run("access.assign_role", { user: theo.user, role });
+
+  const dialog = page.getByRole("dialog");
+  for (const [name, does] of [
+    [`Actions for the folder ${folder}`, "Delete the folder"],
+    [`Actions for the tag ${tag}`, "Delete the tag"],
+  ]) {
+    await press(places(page), name);
+    await expect(dialog.getByRole("textbox")).toHaveCount(0);
+    await press(dialog, does);
+    await expect(dialog).toHaveCount(0);
+    await expect(places(page).getByRole("button", { name })).toHaveCount(0);
+  }
+  await expect(place(page, folder)).toHaveCount(0);
+  await expect(place(page, tag)).toHaveCount(0);
+  await press(view(page), `Actions for ${title}`);
+  await expect(dialog.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Archive" })).toHaveCount(0);
 });
 
 withNotes("a box is ticked where it was seen, or not at all", async ({ owner, write }) => {

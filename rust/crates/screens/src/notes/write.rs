@@ -147,10 +147,10 @@ impl Seen<'_> {
     fn name_page(&self, naming: &Naming) -> Page {
         // One's own change can be here before its answer.
         let asks = match naming.change(self.book) {
-            Change::Contested(words, _) if !naming.waits => Some(words),
+            Change::Contested(words, _) if !naming.waits() => Some(words),
             _ => None,
         };
-        let buttons = if naming.waits {
+        let buttons = if naming.waits() {
             vec![]
         } else if asks.is_some() {
             vec![
@@ -160,11 +160,15 @@ impl Seen<'_> {
         } else {
             vec![Button::main(self.act(Act::Make), naming.name.does())]
         };
-        let state = if naming.waits {
+        let state = if naming.waits() {
             Some(("Saving…".into(), false))
         } else {
             let why = asks.or_else(|| naming.problem.clone());
-            why.map(|why| (why, true))
+            let done = naming
+                .done
+                .as_deref()
+                .map(|name| (words::done(name), false));
+            why.map(|why| (why, true)).or(done)
         };
         Page {
             fields: vec![Field {

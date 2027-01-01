@@ -183,37 +183,47 @@ test("a change to a note outlasts weeks without the server", async ({ owner }) =
 test("two texts of a note that was deleted are given up one after the other", async ({ owner }) => {
   await owner.run("access.set_addon", { addon: "notes", enabled: true });
   const id = await owner.run("notes.create", { title: only("Hut"), body: "Packed" });
-  const other = await owner.run("notes.create", { title: only("Boat"), body: "Afloat" });
+  const others = [];
+  for (const title of ["Boat", "Raft"]) {
+    others.push(await owner.run("notes.create", { title: only(title), body: "Afloat" }));
+  }
+  test.setTimeout(180_000);
   await canWait(owner);
   const page = await owner.open(`/notes/${id}`);
   const words = view(page).getByRole("textbox", { name: "Text, with Markdown" });
   const edit = () => view(page).getByRole("button", { name: "Edit", exact: true }).click();
   await edit();
   await words.fill("Written before the journey");
-  // Before it saves itself.
-  await page.goto(`/notes/${other}`);
-  await edit();
-  await expect(words).toHaveValue("Afloat");
-  // For the store, two weeks are over with this letter, and it stays closed until the server is
-  // reached anew. The connection doesn't notice, so the note itself still comes.
-  await words.evaluate(async (area) => {
-    window.shift = 15 * 24 * 60 * 60 * 1000;
-    area.value = "Afloat!";
-    area.dispatchEvent(new InputEvent("input", { bubbles: true }));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    window.shift = 0;
-  });
-  await go(page, `/notes/${id}`);
-  await expect(view(page).getByText("Packed", { exact: true })).toBeVisible();
-  await expect(words).toHaveCount(0);
-  await stage(owner.context, "outage", { on: true });
-  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
-  await edit();
-  await words.fill("Written after it");
-  await stage(owner.context, "outage", { on: false });
-  // Both are there, and nobody has chosen.
-  await expect(view(page).getByRole("button", { name: "Take the earlier one" })).toBeVisible({ timeout: 60_000 });
-  await expect(words).toHaveValue("Written after it");
+  // The second time nobody has chosen yet, and the same is written again before the store says what
+  // it has. The one behind it still has to be there.
+  for (const other of others) {
+    // Before it saves itself.
+    await page.goto(`/notes/${other}`);
+    await edit();
+    await expect(words).toHaveValue("Afloat");
+    // For the store, two weeks are over with this letter, and it stays closed until the server is
+    // reached anew. The connection doesn't notice, so the note itself still comes.
+    await words.evaluate(async (area) => {
+      window.shift = 15 * 24 * 60 * 60 * 1000;
+      area.value = "Afloat!";
+      area.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      window.shift = 0;
+    });
+    await go(page, `/notes/${id}`);
+    await expect(view(page).getByText("Packed", { exact: true })).toBeVisible();
+    await expect(words).toHaveCount(0);
+    await stage(owner.context, "outage", { on: true });
+    await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+    await edit();
+    await words.fill("Written after it");
+    await stage(owner.context, "outage", { on: false });
+    // Both are there, and nobody has chosen.
+    await expect(view(page).getByRole("button", { name: "Take the earlier one" })).toBeVisible({ timeout: 60_000 });
+    await expect(words).toHaveValue("Written after it");
+    // The browser stores it a moment after that.
+    await page.waitForTimeout(1_000);
+  }
   await owner.run("notes.delete", { note: id });
   await expect(heading(page)).toHaveText("Not available");
   const left = view(page).getByRole("group", { name: "What you wrote" });
@@ -224,7 +234,7 @@ test("two texts of a note that was deleted are given up one after the other", as
   await expect(left).not.toContainText("Written after it");
   await discard.click();
   await expect(left).toHaveCount(0);
-  await owner.run("notes.delete", { note: other });
+  for (const note of others) await owner.run("notes.delete", { note });
 });
 
 test("an answer that comes after its page is gone breaks nothing", async ({

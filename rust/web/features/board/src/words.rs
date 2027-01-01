@@ -1,12 +1,13 @@
 //! Texts of a card that someone changes: its title, the lines of its checklist,
 //! and its description. What was typed stays until it is saved.
 use crate::{
-    card::{Unsaved, Whole},
+    card::{Unsaved, Whole, board_stream},
     tools::{Tool, form},
 };
 use aulora_api::decode;
 use aulora_client_board::{Change, Writing};
 use aulora_client_chat::document::{Tick, ticked};
+use aulora_web_shell::clear_draft;
 use aulora_web_ui::{Show, TextField, composes, focus_when_drawn};
 use aulora_web_workspace::document;
 use leptos::{ev::KeyboardEvent, html::Textarea, prelude::*, task::spawn_local};
@@ -16,6 +17,9 @@ use serde::{Deserialize, Serialize};
 /// or its form was closed, and after somebody else has archived the card and brought it back.
 #[derive(Serialize, Deserialize)]
 struct Kept {
+    /// Which line of which card it is, for [`lost_lines`]: nobody can ask the store for that.
+    #[serde(default)]
+    at: String,
     base: String,
     text: String,
     /// What was sent, while the form that sent it knew no answer. The server can have it by now,
@@ -24,6 +28,53 @@ struct Kept {
     sent: Option<String>,
     /// Why it isn't saved. Nothing while nobody has said that.
     why: Option<String>,
+}
+
+/// Where the draft of a line of the checklist is on its card.
+pub fn item_slot(item: &str) -> String {
+    format!("item:{item}")
+}
+
+/// What somebody wrote in a line of the checklist that isn't there any more, so that its form can't
+/// open.
+#[derive(Clone, PartialEq)]
+pub struct Lost {
+    pub item: String,
+    pub text: String,
+}
+
+/// All of those on this card, as this browser has them. `has` says which lines are still there.
+pub fn lost_lines(whole: Whole, has: impl Fn(&str) -> bool) -> Vec<Lost> {
+    let Some(stream) = whole.held(|card| Some(board_stream(&card.board))) else {
+        return vec![];
+    };
+    let Some(local) = whole.open.shell.local() else {
+        return vec![];
+    };
+    let found = local.with(|store| store.drafts(&stream));
+    let texts = found.map(|found| found.texts).unwrap_or_default();
+    let own = whole.id.with_value(|id| format!("{id}/{}", item_slot("")));
+    let lost = |text: &String| {
+        let kept = decode::<Kept>(text.as_bytes())?;
+        let item = kept.at.strip_prefix(&own)?.to_owned();
+        let has_words = kept.text != kept.base && !kept.text.trim().is_empty();
+        (has_words && !has(&item)).then_some(Lost {
+            item,
+            text: kept.text,
+        })
+    };
+    texts.iter().filter_map(lost).collect()
+}
+
+/// Nobody needs it any more.
+pub fn forget_line(whole: Whole, item: &str) {
+    let stream = untrack(|| whole.held(|card| Some(board_stream(&card.board))));
+    if let Some((stream, local)) = stream.zip(whole.open.shell.local()) {
+        let slot = whole
+            .id
+            .with_value(|id| format!("{id}/{}", item_slot(item)));
+        local.with(|store| clear_draft(store, &stream, &slot));
+    }
 }
 
 const EARLIER: &str = "You began this change earlier. It isn't saved yet.";
@@ -59,6 +110,7 @@ pub fn LineForm(
     // Something was written after what was saved last.
     let left = RwSignal::new(false);
     let draft = whole.draft(&at.0, at.1, Some("text"));
+    let place = whole.id.with_value(|id| format!("{id}/{}", at.0));
     draft.keeps(
         move || {
             // What it began from is another text after each save.
@@ -69,6 +121,7 @@ pub fn LineForm(
                 return String::new();
             }
             let kept = Kept {
+                at: place.clone(),
                 base,
                 text,
                 sent,
