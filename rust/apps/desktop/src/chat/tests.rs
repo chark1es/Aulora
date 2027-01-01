@@ -722,7 +722,10 @@ fn everything_about_a_message_works_with_the_keyboard(cx: &mut TestAppContext) {
         !this.left("chat.edit").is_empty()
     });
     let edit = stage.left("chat.edit")[0].clone();
-    assert_eq!(edit["args"], json!({"message": "m2", "body": "On my way"}));
+    assert_eq!(
+        edit["args"],
+        json!({"message": "m2", "body": "On my way", "seen": 0})
+    );
     let edited = Message {
         body: Some("On my way".into()),
         edited_at: Some(own.at + 1),
