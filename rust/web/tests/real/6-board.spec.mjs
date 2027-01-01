@@ -883,6 +883,13 @@ withBoard("a new card leaves only once the browser has stored that it was sent",
         return real.apply(this, args);
       };
     }
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (window.full && key.startsWith("aulora-journal-")) {
+        throw new DOMException("There is no room", "QuotaExceededError");
+      }
+      return setItem.call(this, key, value);
+    };
   });
   const page = await owner.open(`/board/${trail.id}`);
   const own = column(page, "To do");

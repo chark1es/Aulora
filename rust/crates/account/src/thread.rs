@@ -998,7 +998,7 @@ pub(crate) mod tests {
             assert_eq!(waits, Err(RecvTimeoutError::Timeout));
             if stays {
                 net.release(1);
-                let mut next = || loop {
+                let next = || loop {
                     let got = heard.recv_timeout(SOON).unwrap();
                     if got != large {
                         return got;
