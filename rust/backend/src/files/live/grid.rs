@@ -923,8 +923,36 @@ impl Window {
     }
 }
 
-/// All sheets, and what the window shows of one of them.
-pub(super) fn workbook(book: &Book, window: &Window) -> wire::Workbook {
+/// What a window shows above this row, with the formats behind so many others.
+fn shown(at: usize, window: &Window, above: u32, others: usize) -> wire::Cells {
+    // A cell with nothing but a note looks empty.
+    let is_shown = |held: &Held| held.content != CellContent::Empty || held.format != 0;
+    let cells = window.cells.range(..(above, 0));
+    let cells = cells.filter(|(_, held)| is_shown(held));
+    let parted = cells.clone().filter(|(_, held)| held.is_parted);
+    let parted = parted.map(|((row, column), _)| cell_name(*row, *column));
+    let others = u32::try_from(others).unwrap_or(0);
+    let cells = cells.map(|((row, column), held)| Cell {
+        at: cell_name(*row, *column),
+        holds: held.content.clone(),
+        result: held.result.clone(),
+        // The first one is none, wherever it stands.
+        format: match held.format {
+            0 => 0,
+            own => own + others,
+        },
+    });
+    wire::Cells {
+        sheet: at,
+        cells: cells.collect(),
+        parted: parted.collect(),
+    }
+}
+
+/// All sheets, and what the window shows of one of them. `heads` are the first rows of the same columns, for
+/// a window that begins further down: **what a column is called comes along,** so that whoever compares two
+/// readings of cells far below sees that it is called something else by now.
+pub(super) fn workbook(book: &Book, window: &Window, heads: Option<&Window>) -> wire::Workbook {
     let at = book.sheets.iter().position(|it| it.id == window.sheet);
     let sheets = book.sheets.iter().map(|info| {
         let shown = info.id == window.sheet;
@@ -946,25 +974,18 @@ pub(super) fn workbook(book: &Book, window: &Window) -> wire::Workbook {
             frozen: info.frozen,
         }
     });
-    // A cell with nothing but a note looks empty.
-    let shown = |held: &Held| held.content != CellContent::Empty || held.format != 0;
-    let cells = window.cells.iter().filter(|(_, held)| shown(held));
-    let parted = cells.clone().filter(|(_, held)| held.is_parted);
-    let parted = parted.map(|((row, column), _)| cell_name(*row, *column));
-    let cells = cells.map(|((row, column), held)| Cell {
-        at: cell_name(*row, *column),
-        holds: held.content.clone(),
-        result: held.result.clone(),
-        format: held.format,
-    });
+    let at = at.unwrap_or(0);
+    let mut formats = window.formats.clone();
+    let mut cells = vec![shown(at, window, u32::MAX, 0)];
+    if let Some(heads) = heads {
+        // Those that are in the window too are there already.
+        cells.push(shown(at, heads, window.area.top, formats.len()));
+        formats.extend(heads.formats.iter().cloned());
+    }
     wire::Workbook {
         sheets: sheets.collect(),
-        formats: window.formats.clone(),
-        cells: vec![wire::Cells {
-            sheet: at.unwrap_or(0),
-            cells: cells.collect(),
-            parted: parted.collect(),
-        }],
+        formats,
+        cells,
         // Google has the format of each cell.
         lines: Vec::new(),
         // Google counts as Excel usually does, from March 1900 on.
@@ -975,6 +996,7 @@ pub(super) fn workbook(book: &Book, window: &Window) -> wire::Workbook {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_text_with_two_looks_is_known() {
@@ -989,6 +1011,59 @@ mod tests {
         assert!(is(serde_json::json!([{"startIndex": 5, "format": bold}])));
         assert!(!is(serde_json::json!([{"format": bold}])));
         assert!(!is(serde_json::Value::Null) && !RawCell::default().is_parted());
+    }
+
+    /// Council 9, 508 of seat 5, and 501 of seat 4.
+    #[test]
+    fn a_window_far_down_comes_with_what_its_columns_are_called() {
+        let text = |text: &str| json!({"userEnteredValue": {"stringValue": text}});
+        let bold = json!({"textFormat": {"bold": true}});
+        let mut hours = text("Hours");
+        hours["userEnteredFormat"] = bold;
+        let mut red = text("June");
+        red["userEnteredFormat"] = json!({"textFormat": {"italic": true}});
+        let filtered = json!({"hiddenByFilter": true});
+        let far = json!({"startRow": 5, "rowData": [{"values": [red]}, {"values": [text("July")]}],
+            "rowMetadata": [{}, filtered]});
+        // The sixth row is in both.
+        let heads =
+            json!({"rowData": [{"values": [hours]}, {}, {}, {}, {}, {"values": [text("June")]}]});
+        let raw = json!({"sheets": [{"properties": {"sheetId": 0}, "data": [far, heads]}]});
+        let areas = ["A6:A7", "A1:A6"].map(|name| (0, area(name).unwrap()));
+        let found = read_windows(raw.to_string().as_bytes(), &areas).unwrap();
+        let info = Info {
+            id: 0,
+            title: "Costs".into(),
+            hidden: false,
+            grid: true,
+            rows: 7,
+            columns: 1,
+            frozen: (0, 0),
+            merges: vec![],
+        };
+        let book = Book {
+            sheets: vec![info],
+            marks: vec![],
+        };
+        let read = workbook(&book, &found[0], Some(&found[1]));
+        let cells = read.cells.iter().flat_map(|part| &part.cells);
+        let cells: Vec<_> = cells
+            .map(|cell| {
+                let look = &read.formats[cell.format as usize];
+                (cell.at.as_str(), look.bold, look.italic)
+            })
+            .collect();
+        let wanted = [
+            ("A6", None, Some(true)),
+            ("A7", None, None),
+            ("A1", Some(true), None),
+        ];
+        assert_eq!(cells, wanted);
+        // What a filter hides is said, too.
+        let rows = read.sheets[0].rows.iter();
+        let hidden: Vec<u32> = rows.filter(|row| row.hidden).map(|row| row.row).collect();
+        assert_eq!(hidden, [7]);
+        assert_eq!(workbook(&book, &found[0], None).cells.len(), 1);
     }
 
     #[test]

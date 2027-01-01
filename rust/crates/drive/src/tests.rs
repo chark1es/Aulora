@@ -2818,6 +2818,323 @@ fn an_open_cell_goes_on_only_if_nobody_else_was_there() {
     }
 }
 
+/// A sheet of a spreadsheet with several, each with this many rows and five columns.
+fn part_of(revision: &str, tabs: &[&str], tab: &str, rows: u32, cells: &[(&str, &str)]) -> Value {
+    let mut read = costs(revision, tab, rows, cells);
+    let tabs = tabs.iter().enumerate();
+    let tabs = tabs.map(
+        |(at, own)| json!({"id": own, "sheet": at, "title": own, "level": 0, "size": [rows, 5]}),
+    );
+    read["tabs"] = tabs.collect();
+    read
+}
+
+fn moved_google() -> Value {
+    let why = "That doesn't fit any more: the document has changed since you opened it.";
+    json!({"is": "moved", "revision": null, "why": why})
+}
+
+impl App {
+    /// Opens a spreadsheet and looks at each of these sheets, all at the first revision.
+    fn looks_at(tabs: &[&str], rows: u32, cells: &[(&str, &str)]) -> Self {
+        let mut app = Self::online();
+        app.call(|drive, now| drive.open_doc(&id("plan"), now));
+        app.answer("OpenGoogle", Ok(opened_google("spreadsheet", 1)));
+        for (at, tab) in tabs.iter().enumerate() {
+            if at > 0 {
+                let tab = (*tab).to_owned();
+                app.call(|drive, now| drive.show_tab(&id("plan"), tab, now));
+            }
+            app.answer("ReadGoogle", Ok(part_of("r1", tabs, tab, rows, cells)));
+        }
+        app
+    }
+
+    /// The sheet and the cells that are read next.
+    fn wanted_part(&self) -> Option<(String, String)> {
+        self.wants.iter().find_map(|want| match want {
+            Want::Send { order, .. } => match &**order {
+                Order::ReadGoogle(read) => Some((read.tab.clone()?, read.range.clone()?)),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// Answers each reading of a sheet with what it holds now, until nothing more is asked for.
+    fn reads_parts(&mut self, now: impl Fn(&str) -> Value) -> Vec<String> {
+        let mut read = vec![];
+        while let Some((tab, _)) = self.wanted_part() {
+            assert!(read.len() < 20, "it reads for ever");
+            self.answer("ReadGoogle", Ok(now(&tab)));
+            read.push(tab);
+        }
+        read
+    }
+}
+
+/// Council 9, 502 of seat 4 and 504 of seat 5. Mira has seen 900 in Costs, looks at other sheets, and
+/// multiplies it on the last one. Bob has sorted Costs since. The server refuses the formula for its old
+/// version, and the app reads again what Mira had seen before it tries once more.
+#[test]
+fn a_sheet_that_somebody_has_looked_at_is_never_left_out() {
+    let tabs = ["Costs", "May", "June", "July", "August", "Plan"];
+    for (value, is_same) in [("900", true), ("90", false)] {
+        let mut app = App::looks_at(&tabs, 100, &[("B7", "900")]);
+        app.sets("r1", "Plan", "A1", "=Costs!B7*5");
+        app.passes(2_000);
+        app.answer("EditGoogle", Ok(moved_google()));
+        assert_eq!(app.waits_quietly(), 1);
+        let read = app.reads_parts(|tab| {
+            let value = if tab == "Costs" { value } else { "900" };
+            part_of("r2", &tabs, tab, 100, &[("B7", value)])
+        });
+        // Only what counts for it, and Costs among that.
+        assert!(
+            read.starts_with(&["Plan".into(), "Costs".into()]),
+            "{read:?}"
+        );
+        app.passes(1_000);
+        assert_eq!(app.has("EditGoogle"), usize::from(is_same), "{value}");
+        assert_eq!(app.doc().stop().is_none(), is_same, "{value}");
+        assert_eq!(app.unsaved_cells(), 1);
+    }
+}
+
+/// Bob has sorted Costs, and nothing of that is on the sheet that Mira looks at. It was read again since, so
+/// her formula is for the newest version, and the server has no reason to refuse it.
+#[test]
+fn a_sheet_that_was_seen_in_an_older_version_is_looked_at_again() {
+    let tabs = ["Costs", "Plan"];
+    for (value, is_same) in [("900", true), ("90", false)] {
+        let mut app = App::looks_at(&tabs, 100, &[("B7", "900")]);
+        let now = |tab: &str| {
+            let value = if tab == "Costs" { value } else { "900" };
+            part_of("r2", &tabs, tab, 100, &[("B7", value)])
+        };
+        app.passes(60_000);
+        app.answer("OpenGoogle", Ok(opened_google("spreadsheet", 2)));
+        assert_eq!(app.reads_parts(now), ["Plan"]);
+        // What is on this sheet needs nothing more.
+        app.sets("r2", "Plan", "A1", "=B7*5");
+        app.passes(2_000);
+        assert_eq!(app.saves_cells().0, "r2");
+        let mut app = App::looks_at(&tabs, 100, &[("B7", "900")]);
+        app.passes(60_000);
+        app.answer("OpenGoogle", Ok(opened_google("spreadsheet", 2)));
+        app.reads_parts(now);
+        app.sets("r2", "Plan", "A1", "=Costs!B7*5");
+        app.passes(2_000);
+        assert_eq!(app.waits_quietly(), 1);
+        assert_eq!(app.reads_parts(now), ["Plan", "Costs"]);
+        app.passes(1_000);
+        assert_eq!(app.has("EditGoogle"), usize::from(is_same), "{value}");
+        assert_eq!(app.doc().stop().is_none(), is_same, "{value}");
+    }
+}
+
+/// The same behind another save, where the app itself looks before the formula leaves. It says which sheet
+/// is another one, since Mira looks at another by now.
+#[test]
+fn what_waits_says_which_sheet_is_another_one() {
+    let tabs = ["Costs", "May", "June", "July", "August", "Plan"];
+    let now = |tab: &str| {
+        let value = if tab == "Costs" { "90" } else { "900" };
+        part_of("r2", &tabs, tab, 100, &[("B7", value), ("A1", "x")])
+    };
+    let mut app = App::looks_at(&tabs, 100, &[("B7", "900")]);
+    app.sets("r1", "Plan", "A1", "x");
+    app.passes(2_000);
+    app.sets("r1", "Plan", "A2", "=Costs!B7*5");
+    app.answer("EditGoogle", Ok(saved_google("r2+")));
+    app.passes(2_000);
+    app.reads_parts(now);
+    app.passes(2_000);
+    assert_eq!(app.has("EditGoogle"), 0);
+    match app.doc().stop() {
+        Some(Stop::Moved { why, .. }) => assert!(why.contains("“Costs”"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A formula that doesn't say what it reads can mean any of the sheets, and so many aren't read again.
+#[test]
+fn somebody_is_asked_if_not_all_that_counts_can_be_compared() {
+    let tabs = ["Costs", "May", "June", "July", "Plan"];
+    for (formula, count, goes) in [
+        ("=rent*5", 4, true),
+        ("=rent*5", 5, false),
+        ("=INDIRECT(B1)", 5, false),
+        ("=SUM(B1:B9)", 5, true),
+    ] {
+        let tabs = &tabs[5 - count..];
+        let mut app = App::looks_at(tabs, 100, &[RENT]);
+        app.sets("r1", "Plan", "C1", formula);
+        app.passes(2_000);
+        app.answer("EditGoogle", Ok(moved_google()));
+        app.reads_parts(|tab| part_of("r2", tabs, tab, 100, &[RENT]));
+        app.passes(1_000);
+        assert_eq!(
+            app.has("EditGoogle"),
+            usize::from(goes),
+            "{formula} {count}"
+        );
+        assert_eq!(app.doc().stop().is_none(), goes, "{formula} {count}");
+    }
+}
+
+/// Mira adds a row of her own, and what the app knew of the other sheets before that is gone. She has seen
+/// them all the same.
+#[test]
+fn what_the_app_has_let_go_of_still_counts_as_seen() {
+    let tabs = ["Costs", "Plan"];
+    for looks_again in [false, true] {
+        let mut app = App::looks_at(&tabs, 100, &[RENT]);
+        let row = Edits::Workbook(vec![SheetEdit::InsertRows {
+            sheet: "Plan".into(),
+            rows: "50:50".into(),
+        }]);
+        app.with(|drive, now| drive.edit_doc(&id("plan"), "r1", None, row, now))
+            .unwrap();
+        app.passes(2_000);
+        app.answer("EditGoogle", Ok(saved_google("r2+")));
+        app.reads_parts(|tab| part_of("r2", &tabs, tab, 101, &[RENT]));
+        if looks_again {
+            for tab in tabs {
+                app.call(|drive, now| drive.show_tab(&id("plan"), tab.into(), now));
+                app.answer("ReadGoogle", Ok(part_of("r2", &tabs, tab, 101, &[RENT])));
+            }
+        }
+        app.sets("r2", "Plan", "C1", "=Costs!A1");
+        app.passes(2_000);
+        app.answer("EditGoogle", Ok(moved_google()));
+        app.reads_parts(|tab| part_of("r3", &tabs, tab, 101, &[RENT]));
+        app.passes(1_000);
+        assert_eq!(app.has("EditGoogle"), usize::from(looks_again));
+        assert_eq!(app.doc().stop().is_none(), looks_again);
+    }
+}
+
+/// Council 9, 501 and 505 of seat 4, and 502 of seat 5. The cells hold the same as before. A filter has
+/// hidden one of them, or a formula gives something else because of a cell that isn't on screen.
+#[test]
+fn a_formula_waits_if_what_is_in_sight_or_what_it_shows_is_another() {
+    let read = |revision: &str, gives: f64, is_hidden: bool| {
+        let mut read = costs(revision, "Costs", 1_000, &[("A1", "=A800"), ("A2", "x")]);
+        let holds = &mut read["content"]["holds"];
+        holds["cells"][0]["cells"][0]["result"] =
+            json!({"is": "known", "value": CellContent::Number(gives)});
+        holds["sheets"][0]["rows"] = match is_hidden {
+            true => json!([{"row": 2, "height": null, "hidden": true}]),
+            // Somebody's letters can have made it higher, which says nothing.
+            false => json!([{"row": 2, "height": 40., "hidden": false}]),
+        };
+        read
+    };
+    for (gives, is_hidden, goes) in [
+        (900., false, true),
+        (90., false, false),
+        (900., true, false),
+    ] {
+        // Once it is refused at first, and once it waits behind another save.
+        for waits in [false, true] {
+            let mut app = App::online();
+            app.call(|drive, now| drive.open_doc(&id("plan"), now));
+            app.answer("OpenGoogle", Ok(opened_google("spreadsheet", 1)));
+            app.answer("ReadGoogle", Ok(read("r1", 900., false)));
+            let mut now = read("r2", gives, is_hidden);
+            if waits {
+                app.sets("r1", "Costs", "C1", "y");
+                app.passes(2_000);
+                let cells = now["content"]["holds"]["cells"][0]["cells"].as_array_mut();
+                cells
+                    .unwrap()
+                    .push(json!({"at": "C1", "holds": holds("y")}));
+            }
+            app.sets("r1", "Costs", "B1", "=A1*5+SUBTOTAL(109,A1:A2)");
+            app.passes(2_000);
+            let answer = if waits {
+                saved_google("r2+")
+            } else {
+                moved_google()
+            };
+            app.answer("EditGoogle", Ok(answer));
+            app.passes(2_000);
+            assert_eq!(app.waits_quietly(), 1);
+            app.reads_parts(|_| now.clone());
+            app.passes(1_000);
+            let what = format!("{gives} {is_hidden} {waits}");
+            assert_eq!(app.has("EditGoogle"), usize::from(goes), "{what}");
+            assert_eq!(app.doc().stop().is_none(), goes, "{what}");
+        }
+    }
+}
+
+/// Council 9, 508 of seat 5. Mira types far down, where the name of the column isn't on screen. It comes
+/// along with those cells, so the app sees that somebody has made minutes of the hours.
+#[test]
+fn a_formula_far_down_waits_if_its_column_is_called_something_else() {
+    for (name, goes) in [("Hours", true), ("Minutes", false)] {
+        let mut app = App::online();
+        app.call(|drive, now| drive.open_doc(&id("plan"), now));
+        app.answer("OpenGoogle", Ok(opened_google("spreadsheet", 1)));
+        app.answer(
+            "ReadGoogle",
+            Ok(costs("r1", "Costs", 1_000, &[("B1", "Hours")])),
+        );
+        app.call(|drive, now| drive.show_cells(&id("plan"), (800, 0), (200, 5), now));
+        let far = |revision: &str, name: &str| {
+            let mut read = costs(revision, "Costs", 1_000, &[("A899", "June")]);
+            let heads = json!({"sheet": 0, "cells": [{"at": "B1", "holds": holds(name)}]});
+            let cells = read["content"]["holds"]["cells"].as_array_mut();
+            cells.unwrap().push(heads);
+            read
+        };
+        // Somebody has changed something else before that, so what was read first is an older version.
+        app.answer("ReadGoogle", Ok(far("r2", "Hours")));
+        app.sets("r2", "Costs", "B900", "=2+3");
+        app.passes(2_000);
+        app.answer("EditGoogle", Ok(moved_google()));
+        assert_eq!(app.waits_quietly(), 1);
+        assert_eq!(app.wanted_cells(), "A801:E1000");
+        app.reads_parts(|_| far("r3", name));
+        app.passes(1_000);
+        assert_eq!(app.has("EditGoogle"), usize::from(goes), "{name}");
+        assert_eq!(app.doc().stop().is_none(), goes, "{name}");
+    }
+}
+
+/// Council 9, 509 of seat 5. A formula and another height of its row leave together, and Bob has given that
+/// row his own height since Mira looked.
+#[test]
+fn a_formula_takes_no_height_of_a_row_along_that_nobody_has_seen() {
+    let read = |revision: &str, row: u32, height: f64| {
+        let mut read = costs(revision, "Costs", 100, &[RENT]);
+        read["content"]["holds"]["sheets"][0]["rows"] =
+            json!([{"row": row, "height": height, "hidden": false}]);
+        read
+    };
+    // His row, and another one.
+    for (row, goes) in [(2, false), (3, true)] {
+        let mut app = App::open_costs();
+        app.sets("r1", "Costs", "B2", "=A1");
+        let high = Edits::Workbook(vec![SheetEdit::SetRowHeight {
+            sheet: "Costs".into(),
+            rows: "2:2".into(),
+            height: Some(30.),
+        }]);
+        app.with(|drive, now| drive.edit_doc(&id("plan"), "r1", None, high, now))
+            .unwrap();
+        app.passes(2_000);
+        app.answer("EditGoogle", Ok(moved_google()));
+        assert_eq!(app.waits_quietly(), 2);
+        app.reads_parts(|_| read("r2", row, 60.));
+        app.passes(1_000);
+        assert_eq!(app.has("EditGoogle"), usize::from(goes), "{row}");
+        assert_eq!(app.doc().stop().is_none(), goes, "{row}");
+    }
+}
+
 #[test]
 fn what_waits_for_a_reading_is_kept_until_that_comes() {
     let mut app = three_formulas();
@@ -2879,45 +3196,148 @@ fn what_waits_in_a_google_document_asks_only_if_others_have_written() {
     }
 }
 
-#[test]
-fn what_waits_in_a_presentation_asks_only_if_others_have_written() {
-    let deck = |revision: &str, title: &str| {
+/// A presentation with one box on each slide.
+fn deck(revision: &str, texts: &[&str]) -> Value {
+    let slide = |text: &&str| {
         let shape = json!({"id": 2, "name": "Title", "kind": "shape", "placeholder": "title",
             "geometry": null, "inherited": false, "grouped": false, "fill": null,
             "line": {"paint": null, "width": null}, "text": 0,
-            "paragraphs": [{"text": title, "locked": [], "runs": [], "align": null, "level": 0,
+            "paragraphs": [{"text": text, "locked": [], "runs": [], "align": null, "level": 0,
                 "list": null}]});
-        let slide = json!({"hidden": false, "layout": null, "notes": false, "shapes": [shape]});
-        json!({"revision": revision, "canEdit": true, "tabs": [], "tab": "", "parts": 1,
-            "content": {"kind": "deck", "holds": {"slides": [slide]}}})
+        json!({"hidden": false, "layout": null, "notes": true, "shapes": [shape]})
     };
-    for (now, is_same) in [("blue tiles", true), ("blue red tiles", false)] {
+    let slides: Vec<Value> = texts.iter().map(slide).collect();
+    json!({"revision": revision, "canEdit": true, "tabs": [], "tab": "", "parts": 1,
+        "content": {"kind": "deck", "holds": {"slides": slides}}})
+}
+
+impl App {
+    /// Types in front of what stands on a slide that was read first.
+    fn types_on_slide(&mut self, slide: usize, seen: &str, new: &str) {
+        let edits = Edits::Deck(vec![SlideEdit::Type {
+            slide,
+            text: 0,
+            paragraph: 0,
+            seen: seen.into(),
+            start: 0,
+            end: 0,
+            new: new.into(),
+        }]);
+        let typed = self.with(|drive, now| drive.edit_doc(&id("plan"), "r1", None, edits, now));
+        typed.unwrap();
+        self.passes(2_000);
+    }
+}
+
+#[test]
+fn what_waits_in_a_presentation_goes_on_only_if_google_proves_that_nobody_was_there() {
+    // Also if it reads as it did: see below.
+    for (now, is_proven) in [
+        ("blue tiles", true),
+        ("blue tiles", false),
+        ("blue red tiles", false),
+    ] {
         let mut app = App::online();
         app.call(|drive, now| drive.open_doc(&id("plan"), now));
         app.answer("OpenGoogle", Ok(opened_google("presentation", 1)));
-        app.answer("ReadGoogle", Ok(deck("r1", "tiles")));
-        for (seen, new) in [("tiles", "blue "), ("blue tiles", "new ")] {
-            let edits = Edits::Deck(vec![SlideEdit::Type {
-                slide: 0,
-                text: 0,
-                paragraph: 0,
-                seen: seen.into(),
-                start: 0,
-                end: 0,
-                new: new.into(),
-            }]);
-            app.with(|drive, now| drive.edit_doc(&id("plan"), "r1", None, edits, now))
+        app.answer("ReadGoogle", Ok(deck("r1", &["tiles"])));
+        app.types_on_slide(0, "tiles", "blue ");
+        app.types_on_slide(0, "blue tiles", "new ");
+        let mut saved = saved_google("r2");
+        saved["merged"] = json!(!is_proven);
+        app.answer("EditGoogle", Ok(saved));
+        if !is_proven {
+            app.answer("ReadGoogle", Ok(deck("r2", &[now])));
+        }
+        app.passes(2_000);
+        assert_eq!(app.has("EditGoogle"), usize::from(is_proven), "{now}");
+        assert_eq!(app.doc().stop().is_none(), is_proven, "{now}");
+        assert_eq!(typed(&app.doc().unsaved().unwrap()), "new ");
+    }
+}
+
+/// Council 9, 507 of seat 4 and 503 of seat 5. Two slides of a template have the same words in the same
+/// places, and are for two customers. Bob swaps them while the title of the first slide is on its way, or
+/// gives a box another colour of the theme. Neither is in what is read here.
+#[test]
+fn what_waits_in_a_presentation_never_goes_to_another_slide_that_looks_the_same() {
+    let fill = Edits::Deck(vec![SlideEdit::StyleShape {
+        slide: 1,
+        shape: 2,
+        fill: Some(aulora_api::documents::Paint::Solid {
+            color: "ff0000".into(),
+        }),
+        line: None,
+    }]);
+    for paints in [false, true] {
+        let mut app = App::online();
+        app.call(|drive, now| drive.open_doc(&id("plan"), now));
+        app.answer("OpenGoogle", Ok(opened_google("presentation", 1)));
+        let slides = |title: &'static str| [title, "Pending", "Pending"];
+        app.answer("ReadGoogle", Ok(deck("r1", &slides("Plan"))));
+        app.types_on_slide(0, "Plan", "Our ");
+        if paints {
+            let fill = fill.clone();
+            app.with(|drive, now| drive.edit_doc(&id("plan"), "r1", None, fill, now))
                 .unwrap();
             app.passes(2_000);
+        } else {
+            app.types_on_slide(1, "Pending", "Not ");
         }
-        let mut saved = saved_google("r2");
+        let mut saved = saved_google("r2+");
         saved["merged"] = json!(true);
         app.answer("EditGoogle", Ok(saved));
-        assert!(app.doc().stop().is_none() && app.has("EditGoogle") == 0);
-        app.answer("ReadGoogle", Ok(deck("r2", now)));
-        app.passes(1_000);
-        assert_eq!(app.has("EditGoogle"), usize::from(is_same), "{now}");
-        assert_eq!(app.doc().stop().is_none(), is_same, "{now}");
+        app.answer("ReadGoogle", Ok(deck("r3", &slides("Our Plan"))));
+        app.passes(10_000);
+        assert_eq!(app.has("EditGoogle"), 0, "{paints}");
+        assert!(matches!(app.doc().stop(), Some(Stop::Read { .. })));
+        assert!(app.doc().is_beside() && app.doc().unsaved().is_some());
+    }
+}
+
+/// Council 9, 505 of seat 5. The words are the same, and lead to another heading.
+#[test]
+fn what_waits_in_a_document_asks_if_a_link_leads_elsewhere() {
+    let tab = json!({"id": "t1", "title": "Tab 1", "level": 0});
+    let linked = |text: &str, heading: &str| {
+        let mut content = page(text);
+        if let Content::Word(word) = &mut content
+            && let Block::Paragraph(own) = &mut word.blocks[0]
+        {
+            let end = text.chars().count();
+            own.links.push(aulora_api::documents::Link {
+                start: end - 5,
+                end,
+                target: format!("#heading={heading}"),
+            });
+        }
+        content
+    };
+    for (heading, is_same) in [("h.1", true), ("h.2", false)] {
+        let mut app = App::online();
+        app.call(|drive, now| drive.open_doc(&id("plan"), now));
+        app.answer("OpenGoogle", Ok(opened_google("document", 1)));
+        let first = linked("see tiles", "h.1");
+        app.answer("ReadGoogle", Ok(read_google("r1", &tab, &first)));
+        app.type_into_doc("see tiles", "to ");
+        // This would take the link away.
+        let over = Edits::Word(vec![WordEdit::Type {
+            paragraph: 0,
+            seen: "to see tiles".into(),
+            start: 7,
+            end: 12,
+            new: "boats".into(),
+        }]);
+        app.with(|drive, now| drive.edit_doc(&id("plan"), "r1", Some("t1"), over, now))
+            .unwrap();
+        let mut saved = saved_google("r2+");
+        saved["merged"] = json!(true);
+        app.answer("EditGoogle", Ok(saved));
+        let now = linked("to see tiles", heading);
+        app.answer("ReadGoogle", Ok(read_google("r3", &tab, &now)));
+        app.passes(2_000);
+        assert_eq!(app.has("EditGoogle"), usize::from(is_same), "{heading}");
+        assert_eq!(app.doc().stop().is_none(), is_same, "{heading}");
     }
 }
 
@@ -3384,6 +3804,77 @@ fn a_player_gets_the_parts_that_it_wants_and_says_when_it_has_all() {
     assert_eq!((middle.from, middle.is_last), (PART, false));
     app.call(|drive, now| drive.cancel(first.load, now));
     assert!(app.drive.loads().is_empty() && app.has("fetch") == 0);
+}
+
+/// Council 9, 506 of seat 4. All of a file is there, and the disk can't give it its name. The app tells
+/// people to rename it, so it stays until they take the download away themselves.
+#[test]
+fn a_whole_file_without_its_name_stays_until_somebody_removes_it() {
+    const WHY: &str = "All of it is there as “a.part”.";
+    let whole = |at_once: bool| {
+        let mut app = App::online();
+        app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+        app.snapshot(
+            "files:user:mira",
+            json!({"files": [file("a", 1)], "next": null}),
+        );
+        let to = To::Folder("/home/mira".into());
+        app.with(|drive, now| drive.load(&[id("a")], None, &to, now))
+            .unwrap();
+        let load = reserve(&mut app, "a.part");
+        app.answer("Content", Ok(json!("/content/a")));
+        fetch(&mut app);
+        assert!(matches!(
+            app.next(|want| matches!(want, Want::Write(_))),
+            Want::Write(Part { is_last: true, .. })
+        ));
+        if at_once {
+            app.call(|drive, now| drive.not_named(load, WHY.into(), now));
+        } else {
+            let why = Err("The disk is full.".to_owned());
+            app.call(|drive, now| drive.wrote_part(load, why, now));
+        }
+        (app, load)
+    };
+    // Anything else that went wrong leaves nothing behind.
+    let (app, _) = whole(false);
+    assert_eq!((app.has("drop"), app.drive.loads().len()), (1, 1));
+
+    let (mut app, load) = whole(true);
+    let failed = app.drive.loads().remove(0).failed;
+    assert_eq!((failed.as_deref(), app.has("drop")), (Some(WHY), 0));
+    // Also after a restart, and when the list of what is over is cleared.
+    app.passes(2_000);
+    let mut app = app.restart();
+    app.welcome(2);
+    assert_eq!((app.has("look"), app.has("drop")), (1, 0));
+    app.call(|drive, now| drive.there(load, Some(0), now));
+    assert_eq!(app.drive.loads().remove(0).failed.as_deref(), Some(WHY));
+    app.call(|drive, now| drive.clear(now));
+    assert_eq!((app.drive.loads().len(), app.has("drop")), (0, 0));
+
+    // Whoever takes it away has read that it goes.
+    let (mut app, load) = whole(true);
+    app.call(|drive, now| drive.cancel(load, now));
+    assert_eq!((app.drive.loads().len(), app.has("drop")), (0, 1));
+
+    // The next try goes on with the same file. Its last part is written again, and it gets its name.
+    let (mut app, load) = whole(true);
+    app.call(|drive, now| drive.load_again(load, now));
+    assert_eq!((app.has("reserve"), app.has("drop")), (0, 0));
+    fetch(&mut app);
+    assert_eq!(write(&mut app).place.as_deref(), Some("a.part"));
+    assert!(app.drive.loads().remove(0).done);
+
+    // Somebody has renamed it before that. Then there is nothing to go on with, and nothing to delete.
+    let (mut app, load) = whole(true);
+    app.call(|drive, now| drive.load_again(load, now));
+    fetch(&mut app);
+    app.next(|want| matches!(want, Want::Write(_)));
+    let gone = Err("It isn’t there.".to_owned());
+    app.call(|drive, now| drive.wrote_part(load, gone, now));
+    app.call(|drive, now| drive.load_again(load, now));
+    assert_eq!((app.has("reserve"), app.has("drop")), (1, 0));
 }
 
 #[test]

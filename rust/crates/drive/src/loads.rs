@@ -82,6 +82,10 @@ pub(crate) struct Kept {
     sum: String,
     paused: bool,
     failed: Option<String>,
+    /// All of it is at [`place`](Self::place), and the disk can't give it its name. Somebody has been told
+    /// to do that, so it is theirs like a finished one.
+    #[serde(default)]
+    is_unnamed: bool,
 }
 
 struct Item {
@@ -229,6 +233,7 @@ impl Loads {
                 sum: String::new(),
                 paused: false,
                 failed: None,
+                is_unnamed: false,
             };
             self.dirty.insert(kept.number);
             self.all.insert(kept.number, Item::new(kept));
@@ -334,15 +339,21 @@ impl Loads {
             .map(|item| item.kept.number)
             .collect();
         for number in gone {
+            // They have read that an unfinished name goes with it.
+            if let Some(item) = self.all.get_mut(&number) {
+                item.kept.is_unnamed = false;
+            }
             self.remove(hub, number);
         }
         hub.say(Say::Moving);
     }
 
+    /// A file that is there as a whole stays, also under its unfinished name.
     fn remove(&mut self, hub: &mut Hub, number: u64) {
         self.dirty.insert(number);
         if let Some(mut item) = self.all.remove(&number)
             && !item.done
+            && !item.kept.is_unnamed
         {
             item.drop_it(hub);
         }
@@ -496,17 +507,29 @@ impl Loads {
         let Some(item) = self.at(number) else { return };
         match result {
             Ok(sum) => {
-                item.kept.sum = sum;
+                (item.kept.sum, item.kept.is_unnamed) = (sum, false);
                 let length = (item.kept.size - item.kept.got).min(PART);
                 (item.kept.got, item.tries) = (item.kept.got + length, 0);
                 item.done = !item.chosen && item.kept.got >= item.kept.size;
             }
             Err(why) => {
-                // Whatever was wrong with that file, the next try has another.
-                item.drop_it(hub);
+                // Whatever was wrong with that file, the next try has another. One that was whole before
+                // stays: somebody can have given it its name meanwhile.
+                match item.kept.is_unnamed {
+                    true => item.begin(None),
+                    false => item.drop_it(hub),
+                }
                 item.kept.failed = Some(why);
             }
         }
+        self.touch(hub, number);
+    }
+
+    /// The app has written all of it, and the disk can't give it its name. `why` says what somebody can do
+    /// with it, so it isn't deleted now.
+    pub fn not_named(&mut self, hub: &mut Hub, number: u64, why: String) {
+        let Some(item) = self.at(number) else { return };
+        (item.kept.failed, item.kept.is_unnamed) = (Some(why), true);
         self.touch(hub, number);
     }
 
@@ -529,6 +552,8 @@ impl Loads {
             item.unsure = false;
             match there {
                 Some(there) if there >= item.kept.got => {}
+                // Somebody has changed it since it was whole, so it is theirs.
+                Some(_) if item.kept.is_unnamed => item.begin(None),
                 Some(_) => {
                     let place = item.kept.place.take();
                     item.begin(place);
@@ -582,6 +607,7 @@ fn list(hub: &mut Hub, batch: u64, shelf: &Shelf, after: Option<String>) {
 impl Item {
     /// Nothing is written there yet.
     fn begin(&mut self, place: Option<String>) {
+        self.kept.is_unnamed = false;
         self.kept.place = place;
         self.kept.got = 0;
         self.kept.sum.clear();

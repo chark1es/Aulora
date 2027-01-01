@@ -177,10 +177,59 @@ fn kind(pattern: &str) -> &'static str {
     }
 }
 
-/// What a format makes of a number, part by part: what kind of number it is, and the signs around it.
-/// Google can write the same format in other letters.
-fn meaning(pattern: &str) -> Vec<(&'static str, String)> {
+/// What one part of a format makes of a number.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Meaning {
+    kind: &'static str,
+    /// The signs around it, such as its money, and for which numbers the part is if it says so.
+    signs: String,
+    /// So many times a thousand is left out: `#,##0,` shows 20,000 as 20.
+    scaled: usize,
+    /// So many times it is shown as parts of a hundred.
+    percent: usize,
+}
+
+/// The commas of a format, which mean two things: between digits they part thousands, and behind them
+/// each leaves one thousand out.
+#[derive(Default)]
+struct Commas {
+    /// Since the last digit.
+    open: usize,
+    scaled: usize,
+    has_digits: bool,
+    has_point: bool,
+}
+
+impl Commas {
+    fn take(&mut self, letter: char) {
+        match letter {
+            ',' => self.open += usize::from(self.has_digits),
+            '.' => {
+                self.scaled += std::mem::take(&mut self.open);
+                self.has_point = true;
+            }
+            _ => {
+                let open = std::mem::take(&mut self.open);
+                self.scaled += if self.has_point { open } else { 0 };
+                self.has_digits = true;
+            }
+        }
+    }
+}
+
+fn part(plain: &str, signs: &str, commas: &Commas) -> Meaning {
+    Meaning {
+        kind: kind(plain),
+        signs: signs.chars().filter(|own| !own.is_whitespace()).collect(),
+        scaled: commas.scaled + commas.open,
+        percent: plain.matches('%').count(),
+    }
+}
+
+/// What a format makes of a number, part by part. Google can write the same format in other letters.
+fn meaning(pattern: &str) -> Vec<Meaning> {
     let (mut parts, mut plain, mut signs) = (Vec::new(), String::new(), String::new());
+    let mut commas = Commas::default();
     let mut letters = pattern.chars();
     while let Some(letter) = letters.next() {
         match letter {
@@ -191,27 +240,31 @@ fn meaning(pattern: &str) -> Vec<(&'static str, String)> {
                 let inside: String = letters.by_ref().take_while(|own| *own != ']').collect();
                 if let Some(money) = inside.strip_prefix('$') {
                     signs.push_str(money.split('-').next().unwrap_or_default());
+                } else if inside.starts_with(['<', '>', '=']) {
+                    // Another limit shows other numbers in this way.
+                    signs.push_str(&inside);
                 }
             }
             ';' => {
-                parts.push((kind(&plain), std::mem::take(&mut signs)));
-                plain.clear();
+                parts.push(part(&plain, &signs, &commas));
+                (plain, signs, commas) = (String::new(), String::new(), Commas::default());
             }
-            '0'..='9' | '#' | '?' | '.' | ',' | '_' | '*' => {}
+            '0'..='9' | '#' | '?' | '.' | ',' => commas.take(letter),
+            // As much room as the next letter takes, or that one again and again.
+            '_' | '*' => {
+                letters.next();
+            }
             letter if letter.is_whitespace() => {}
             // Money can stand there without quotes.
             letter if !letter.is_ascii() || letter == '$' => signs.push(letter),
             letter => plain.push(letter),
         }
     }
-    parts.push((kind(&plain), signs));
-    for (_, signs) in &mut parts {
-        signs.retain(|letter| !letter.is_whitespace());
-    }
+    parts.push(part(&plain, &signs, &commas));
     parts
 }
 
-/// Whether a number is the same in both formats: the same money, percentage or day.
+/// Whether a number is the same in both formats: as much, and of the same money, percentage or day.
 pub(super) fn means_same(one: &str, other: &str) -> bool {
     one == other || meaning(one) == meaning(other)
 }
@@ -917,6 +970,18 @@ mod tests {
             ("0", "0%", false),
             ("0", "yyyy-mm-dd", false),
             ("0;\"€\"0", "0;\"$\"0", false),
+            // Council 9, 506 of seat 5: 20,000 euros that are shown as 20.
+            ("\"€\"#,##0", "\"€\"#,##0,", false),
+            ("\"€\"0", "[$€-407]0,", false),
+            ("\"€\"#,##0,", "[$€-407]0,", true),
+            ("0.0,,", "#,##0,,.00", true),
+            ("0.0,", "0.0,,", false),
+            ("#,##0.00", "0", true),
+            ("0;0,", "0;0", false),
+            ("0%", "0%%", false),
+            ("[>999]0,;0", "[>99]0,;0", false),
+            ("[>999]0,;0", "[>999]#,##0,;0.0", true),
+            ("_-* #,##0.00_-", "0", true),
         ] {
             assert_eq!(means_same(one, other), same, "{one} {other}");
         }

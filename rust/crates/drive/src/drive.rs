@@ -1169,6 +1169,14 @@ impl Drive {
         self.finish(now)
     }
 
+    /// The same if the last part is written too, and the disk can't give the file its name. `why` tells
+    /// somebody where it is and what they can do. It stays there until they [`cancel`](Self::cancel) the
+    /// download, and trying again writes the last part once more.
+    pub fn not_named(&mut self, load: u64, why: String, now: Now) -> Out {
+        self.loads.not_named(&mut self.hub, load, why);
+        self.finish(now)
+    }
+
     /// The same for a view, but the next part is the one that begins at `from`, a multiple of
     /// [`PART`](aulora_api::attachments::PART). It is for a player, which needs the end of a file
     /// first or goes on somewhere else. From then on only the app knows which parts it has, so no
