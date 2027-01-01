@@ -757,6 +757,165 @@ withBoard("a line is added once, also if the browser couldn't store that it was 
   expect(await lines()).toEqual(["Measure the roof"]);
 });
 
+withBoard("what was written in a line that somebody removes can still be copied", async ({ owner, trail }) => {
+  const id = trail.cards["Buy tar"];
+  const lines = async (...texts) => {
+    const { summary } = await ask(owner, id);
+    const checklist = texts.map((text) => ({ id: text.toLowerCase(), text, done: false }));
+    await owner.run("board.update_card", { card: id, revision: summary.revision, checklist });
+  };
+  await lines("Measure", "Sweep");
+  const page = await owner.open(`/board/${trail.id}/card/${id}`);
+  const own = sheet(page, "Buy tar");
+  const dialog = page.getByRole("dialog");
+  const field = dialog.getByRole("textbox", { name: "Text", exact: true });
+  const lost = own.getByRole("list", { name: "Changes to lines that are gone" });
+  await press(own, "Actions for Measure");
+  await field.fill("Measure the roof twice");
+  await press(dialog, "Close");
+  // Its form can still be opened.
+  await expect(lost).toHaveCount(0);
+  await lines("Sweep");
+  await expect(own.getByRole("button", { name: "Actions for Measure", exact: true })).toHaveCount(0);
+  await expect(lost.getByRole("listitem")).toHaveCount(1);
+  await expect(lost).toContainText("Measure the roof twice");
+  await expect(lost.getByRole("button", { name: "Copy: Measure the roof twice" })).toBeVisible();
+  // The browser stores it a moment after the last letter.
+  await page.waitForTimeout(1_000);
+  await page.reload();
+  await expect(lost).toContainText("Measure the roof twice");
+  // Another card says nothing about it.
+  await page.goto(`/board/${trail.id}/card/${trail.cards["Repair the roof"]}`);
+  await expect(sheet(page, "Repair the roof")).toBeVisible();
+  await expect(view(page).getByText("Measure the roof twice")).toHaveCount(0);
+  await page.goto(`/board/${trail.id}/card/${id}`);
+  await press(lost, "Discard: Measure the roof twice");
+  await expect(lost).toHaveCount(0);
+  await page.waitForTimeout(1_000);
+  await page.reload();
+  await expect(own.getByRole("button", { name: "Actions for Sweep", exact: true })).toBeVisible();
+  await expect(lost).toHaveCount(0);
+
+  // The line goes while its form is open. That says so, and the words stay once it is closed.
+  await press(own, "Actions for Sweep");
+  await field.fill("Sweep the yard");
+  await lines();
+  await expect(own.getByRole("button", { name: "Actions for Sweep", exact: true, includeHidden: true })).toHaveCount(0);
+  await press(dialog, "Save");
+  await expect(dialog).toContainText("Someone else removed this meanwhile.");
+  await expect(field).toHaveValue("Sweep the yard");
+  await press(dialog, "Close");
+  await expect(lost).toContainText("Sweep the yard");
+});
+
+withBoard("a line whose answer got lost isn't added a second time", async ({ owner, trail }) => {
+  const id = trail.cards["Buy tar"];
+  const held = [];
+  let loses = false;
+  await owner.context.routeWebSocket(/\/v2\/sync$/, (page) => {
+    const server = page.connectToServer();
+    const lost = new Set();
+    page.onMessage((text) => {
+      const { type, name, op } = JSON.parse(text);
+      if (loses && type === "command" && name === "board.update_card") lost.add(op);
+      server.send(text);
+    });
+    server.onMessage((text) => {
+      const { type, op, stream } = JSON.parse(text);
+      // The server has done it, and nobody here knows.
+      if (type === "done" && lost.delete(op)) {
+        const error = { code: "expired", message: "Nobody knows whether this worked." };
+        return page.send(JSON.stringify({ type: "failed", op, error }));
+      }
+      if (loses && type === "event" && stream === `card:${id}`) return held.push(() => page.send(text));
+      page.send(text);
+    });
+  });
+  const page = await owner.open(`/board/${trail.id}/card/${id}`);
+  const own = sheet(page, "Buy tar");
+  const field = own.getByRole("textbox", { name: "Add to the checklist" });
+  const problem = own.getByRole("alert").filter({ hasText: /./ });
+  const line = own.getByRole("checkbox", { name: "Measure the roof" });
+  const lines = async () => (await ask(owner, id)).checklist.map((item) => item.text);
+  await expect(field).toBeVisible();
+  loses = true;
+  await field.fill("Measure the roof");
+  await field.press("Enter");
+  await expect(problem).toHaveText("Nobody knows whether this worked.");
+  await expect(field).toHaveValue("Measure the roof");
+  expect(await lines()).toEqual(["Measure the roof"]);
+  // Once more, before this page hears of it. The server has it under the same ID.
+  loses = false;
+  await field.press("Enter");
+  await expect(line).toHaveCount(1);
+  await expect(field).toHaveValue("");
+  expect(await lines()).toEqual(["Measure the roof"]);
+
+  // The news comes first, and takes it out of the field.
+  for (const send of held.splice(0)) send();
+  loses = true;
+  await field.fill("Count the nails");
+  await field.press("Enter");
+  await expect(problem).toHaveText("Nobody knows whether this worked.");
+  loses = false;
+  for (const send of held.splice(0)) send();
+  await expect(own.getByRole("checkbox", { name: "Count the nails" })).toHaveCount(1);
+  await expect(field).toHaveValue("");
+  await expect(problem).toHaveCount(0);
+
+  // Other words are another line, and don't go with the one that the server has.
+  loses = true;
+  await field.fill("Buy rope");
+  await field.press("Enter");
+  await expect(problem).toHaveText("Nobody knows whether this worked.");
+  loses = false;
+  await field.fill("Buy thick rope");
+  await field.press("Enter");
+  await expect.poll(lines).toEqual(["Measure the roof", "Count the nails", "Buy rope", "Buy thick rope"]);
+});
+
+withBoard("a new card leaves only once the browser has stored that it was sent", async ({ owner, trail }) => {
+  await owner.context.addInitScript(() => {
+    for (const does of ["put", "delete"]) {
+      const real = IDBObjectStore.prototype[does];
+      IDBObjectStore.prototype[does] = function (...args) {
+        if (window.full) throw new DOMException("There is no room", "QuotaExceededError");
+        return real.apply(this, args);
+      };
+    }
+  });
+  const page = await owner.open(`/board/${trail.id}`);
+  const own = column(page, "To do");
+  const field = own.getByRole("textbox", { name: "Title of the new card" });
+  await own.getByRole("button", { name: "Add a card" }).click();
+  await field.fill("Oil the hinges");
+  // The browser stores it a moment after the last letter.
+  await page.waitForTimeout(1_000);
+  await page.evaluate(() => (window.full = true));
+  await field.press("Enter");
+  await expect(own.getByRole("list", { name: "Cards on their way" })).toContainText("Oil the hinges");
+  await expect(page.getByText(/^“Oil the hinges” isn't added yet\./)).toBeVisible({ timeout: 15_000 });
+  // The page ends here, and its store has only the title that somebody was typing.
+  await page.reload();
+  await expect(field).toHaveValue("Oil the hinges");
+  await expect(card(page, "Oil the hinges")).toHaveCount(0);
+  const count = async () => (await titles(page, "To do")).filter((title) => title === "Oil the hinges").length;
+  await field.press("Enter");
+  await expect.poll(count).toBe(1);
+
+  // A card that waits for the disk leaves by itself.
+  await page.evaluate(() => (window.full = true));
+  await field.fill("Count the ropes");
+  await field.press("Enter");
+  await expect(page.getByText(/^“Count the ropes” isn't added yet\./)).toBeVisible({ timeout: 15_000 });
+  await expect(card(page, "Count the ropes")).toHaveCount(0);
+  await page.evaluate(() => (window.full = false));
+  await expect(card(page, "Count the ropes")).toBeVisible({ timeout: 60_000 });
+  await page.reload();
+  await expect(card(page, "Count the ropes")).toHaveCount(1);
+  await expect.poll(count).toBe(1);
+});
+
 withBoard("a yes deletes only what was there at the question", async ({ owner, trail }) => {
   const id = trail.cards["Buy tar"];
   const page = await owner.open(`/board/${trail.id}/card/${id}`);

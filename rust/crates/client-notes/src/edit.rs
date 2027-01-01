@@ -213,6 +213,23 @@ impl Editing {
         }
     }
 
+    /// The same for what a store says late, which can have several texts behind each other. One that
+    /// is here already isn't there twice, and whatever is behind it stays.
+    pub fn finds(&mut self, left: Self) {
+        let mut next = Some(left);
+        while let Some(mut one) = next {
+            next = one.earlier.take().map(|earlier| *earlier);
+            if !self.has(&one.text) {
+                self.keeps_beside(one);
+            }
+        }
+    }
+
+    fn has(&self, text: &Text) -> bool {
+        let earlier = self.earlier.as_ref();
+        self.text == *text || earlier.is_some_and(|earlier| earlier.has(text))
+    }
+
     /// What to choose from beside this text, if there is something.
     pub fn earlier(&self) -> Option<&Text> {
         self.earlier.as_ref().map(|earlier| &earlier.text)
@@ -617,6 +634,48 @@ pub(crate) mod tests {
         assert_eq!((command.revision, command.body), (2, None));
         assert_eq!(command.title.as_deref(), Some("Room 12"));
         assert_eq!(other.text.body, "Bring a tent");
+    }
+
+    /// Two starts after each other couldn't read at first what was there, and the same was typed in
+    /// both.
+    #[test]
+    fn the_same_text_found_again_costs_nothing_that_is_behind_it() {
+        let before = note("Trip", "Bring a map", 1);
+        let write = |body: &str| {
+            let mut own = Editing::new(&before);
+            own.text.body = body.into();
+            own
+        };
+        let all = |own: &Editing| {
+            let (mut own, mut all) = (own.clone(), vec![]);
+            loop {
+                all.push(own.text.body.clone());
+                if !own.take_earlier(None) {
+                    return all;
+                }
+            }
+        };
+        let mut left = write("rope");
+        left.finds(write("tent"));
+        left.finds(write("boots"));
+        let left = Editing::restored(&left.stored()).unwrap();
+        assert_eq!(all(&left), ["rope", "tent", "boots"]);
+
+        let mut own = write("rope");
+        own.finds(left.clone());
+        assert_eq!(all(&own), ["rope", "tent", "boots"]);
+        assert_eq!(own.next(&before), Next::Contested);
+        // None of them is there twice, however often the store says it.
+        own.finds(left.clone());
+        assert_eq!(all(&own), ["rope", "tent", "boots"]);
+        let mut own = write("water");
+        own.finds(write("tent"));
+        own.finds(left);
+        assert_eq!(all(&own), ["water", "tent", "rope", "boots"]);
+        // With nothing behind it there is nothing to choose.
+        let mut own = write("rope");
+        own.finds(write("rope"));
+        assert!(own.earlier().is_none());
     }
 
     #[test]

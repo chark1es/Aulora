@@ -257,6 +257,12 @@ impl Sheet {
         self.due.get_or_insert(now + PAUSE);
     }
 
+    /// Somebody has written here before the store has said what it has of this card. Until then
+    /// nothing of it can be written down, so it must not go.
+    pub(crate) fn waits_for_store(&self) -> bool {
+        !self.loaded && !self.fresh.is_gone() && self.forms.has_unsaved()
+    }
+
     /// What was written over something that has another text now, or that is gone.
     pub(crate) fn meet(&mut self, now: u64) {
         let is_fresh = self.fresh == Fresh::Now;

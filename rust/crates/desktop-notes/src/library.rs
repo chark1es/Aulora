@@ -26,6 +26,7 @@ use crate::{
     list::{List, dot, rows},
     model::Model,
     moment, named, route_to,
+    sent::{Filled, Sent, Then},
 };
 
 /// What the bar above the list asks for.
@@ -51,11 +52,17 @@ pub(crate) struct Library {
     /// What the field and the search both had last.
     known: SharedString,
     form: Option<Form>,
+    /// Another number each time that a form opens or closes.
+    round: u64,
     name: Field,
     color: String,
     /// What was asked of the server last, and why it didn't work.
     act: Option<u64>,
     problem: Option<String>,
+    /// What was in the form then, if it came from there.
+    sent: Option<Sent>,
+    /// It worked, and somebody has written on in the same form.
+    done: Option<String>,
     /// A note that was made here. It opens with the next frame.
     made: Option<Id>,
     goes: bool,
@@ -85,10 +92,13 @@ impl Library {
             find,
             known: SharedString::default(),
             form: None,
+            round: 0,
             name,
             color: words::COLORS[0].1.into(),
             act: None,
             problem: None,
+            sent: None,
+            done: None,
             made: None,
             goes: false,
             sorted: "",
@@ -132,20 +142,55 @@ impl Library {
             }
             Say::Acted { act, result } if self.act == Some(*act) => {
                 self.act = None;
-                match result {
-                    Ok(()) => {
-                        self.goes = self.made.is_some();
-                        self.close_form();
-                    }
-                    Err(why) => {
-                        self.made = None;
-                        self.problem = Some(why.clone());
-                    }
-                }
+                self.answered(result, cx);
             }
             _ => return,
         }
         cx.notify();
+    }
+
+    /// The server has answered. Only the form that this is about closes, and only with what was
+    /// sent from it.
+    fn answered(&mut self, result: &Result<(), String>, cx: &App) {
+        let sent = self.sent.take();
+        let now = self.filled(cx);
+        let then = sent.as_ref().map(|sent| sent.then(self.round, &now));
+        match (result, sent) {
+            (Ok(()), _) if then == Some(Then::Same) => {
+                self.goes = self.made.is_some();
+                return self.close_form();
+            }
+            // Something is deleted, and a form for something new has nothing to do with that.
+            (Ok(()), None) => {
+                let is_new = |form: &Form| matches!(form, Form::Note | Form::Folder(_) | Form::Tag);
+                if !self.form.as_ref().is_some_and(is_new) {
+                    self.close_form();
+                }
+            }
+            (Ok(()), Some(sent)) if then == Some(Then::WroteOn) => {
+                let name = sent.filled.name.trim();
+                // What they change now is what they have just saved.
+                match &mut self.form {
+                    Some(Form::Rename(seen)) => seen.name = name.to_owned(),
+                    Some(Form::EditTag(seen)) => {
+                        seen.name = name.to_owned();
+                        seen.color.clone_from(&sent.filled.color);
+                    }
+                    _ => {}
+                }
+                self.done = Some(sent.done());
+            }
+            (Ok(()), _) => {}
+            (Err(why), _) => self.problem = Some(why.clone()),
+        }
+        self.made = None;
+    }
+
+    fn filled(&self, cx: &App) -> Filled {
+        Filled {
+            name: self.name.value(cx).to_string(),
+            color: self.color.clone(),
+        }
     }
 
     fn fill(&mut self, cx: &mut Context<Self>) {
@@ -216,21 +261,27 @@ impl Library {
         };
         self.name.set_value(text.unwrap_or_default(), cx);
         self.form = Some(form);
-        self.problem = None;
+        self.round += 1;
+        (self.problem, self.done) = (None, None);
         self.enters = Some(true);
         cx.notify();
     }
 
     fn close_form(&mut self) {
         if self.form.take().is_some() {
+            self.round += 1;
             self.enters = Some(false);
         }
-        self.problem = None;
+        (self.problem, self.done) = (None, None);
     }
 
     fn act(&mut self, act: impl Into<Act>, cx: &mut Context<Self>) {
         let act = act.into();
-        self.problem = None;
+        (self.problem, self.done) = (None, None);
+        self.sent = Some(Sent {
+            round: self.round,
+            filled: self.filled(cx),
+        });
         // The answer to one that can't even leave comes at once.
         let model = self.model.clone();
         let next = model.update(cx, |model, cx| {
@@ -343,7 +394,11 @@ impl Library {
     ) {
         let this = cx.weak_entity();
         kit::ask((question, detail, "Delete"), act, w, cx, move |act, cx| {
-            let _ = this.update(cx, |this, cx| this.act(act, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.act(act, cx);
+                // It isn't from the form.
+                this.sent = None;
+            });
         });
     }
 
@@ -833,6 +888,9 @@ impl Library {
         }
         if !book.search().text().is_empty() {
             say("found", words::found(book.search()), false);
+        }
+        if let Some(done) = &self.done {
+            say("done", done.clone(), false);
         }
         if let Some(problem) = &self.problem {
             say("problem", problem.clone(), true);
