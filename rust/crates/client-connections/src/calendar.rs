@@ -518,13 +518,13 @@ pub fn remind(entries: &[Entry], minutes: u16, since: i64, now: i64) -> (Vec<&En
 /// Those whose reminder was due by `since` without anybody here knowing of them: somebody has moved
 /// the event to soon, or what this device had kept of it was old. Only what hasn't begun yet.
 /// `is_known` says of the others that [`remind`] has had its chance with them.
-pub fn overdue<'a>(
-    entries: &'a [Entry],
+pub fn overdue(
+    entries: &[Entry],
     minutes: u16,
     since: i64,
     now: i64,
     is_known: impl Fn(&Entry) -> bool,
-) -> Vec<&'a Entry> {
+) -> Vec<&Entry> {
     reminders(entries, minutes)
         .filter(|(entry, from, at)| *at <= since.min(now) && *from > now && !is_known(entry))
         .map(|(entry, ..)| entry)
