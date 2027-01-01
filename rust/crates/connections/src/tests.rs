@@ -2080,6 +2080,7 @@ fn an_event_that_was_moved_to_soon_still_reminds() {
     app.answer("calendar.events", before);
     // The app is closed, and somebody brings the call forward. It starts five minutes before that.
     app.ticks += (55 * MINUTE).unsigned_abs();
+    app.epoch += 55 * MINUTE;
     app.restart();
     assert!(reminders(&app).is_empty(), "what was kept is old");
     app.reconnect();

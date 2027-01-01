@@ -1161,7 +1161,7 @@ mod tests {
     #[test]
     fn a_file_that_is_made_after_nobody_waits_for_it_goes() {
         const SOON: Duration = Duration::from_secs(20);
-        let phone = Phone::new("late");
+        let phone = Phone::new("late-apart");
         let mut helper = phone.helper();
         helper.crew = Crew::new("copy", 1, Duration::from_millis(100));
         let into = phone.0.join("shot");

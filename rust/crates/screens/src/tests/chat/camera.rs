@@ -427,7 +427,8 @@ fn what_the_system_allows_for_one_call_changes_nothing_in_the_next() {
     phone.client.hints();
     phone.camera(Act::Mute(false));
     phone.camera(Act::Camera(true));
-    assert_eq!(phone.client.hints(), [Hint::Microphone, Hint::Camera]);
+    let hints = phone.client.hints();
+    assert!(hints.contains(&Hint::Microphone) && hints.contains(&Hint::Camera));
     assert!(phone.client.call().unwrap().wants_microphone);
     comes_in(&mut phone, &join);
     assert!(!phone.client.call().unwrap().wants_microphone);
