@@ -113,6 +113,11 @@ fn make_secrets(env: &mut EnvFile) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How Compose calls this installation.
+fn project(env: &EnvFile) -> &str {
+    env.get("COMPOSE_PROJECT_NAME").unwrap_or("aulora")
+}
+
 fn host_of(site: &str) -> &str {
     let host = site.split_once("://").map_or(site, |(_, host)| host);
     host.split(':').next().unwrap_or(host)
@@ -500,6 +505,15 @@ impl Installer<'_> {
         for name in options.answers.names() {
             self.answer(&mut env, &old, name)?;
         }
+        if !old.is_empty() {
+            self.same_installation(&env, &old)?;
+        }
+        if vault::keep(&mut env) {
+            machine.say(
+                "The bundled Vault stays in COMPOSE_PROFILES, because a root key of this server is \
+                 in it. Without it no backup would have that key",
+            );
+        }
         // Nobody shall answer everything and then hear that it can't work here.
         if !options.unattended {
             self.look_around(&mut env, &old)?;
@@ -586,9 +600,13 @@ impl Installer<'_> {
         let setting = settings::find(name);
         let setting = setting.with_context(|| format!("there is no setting called {name}"))?;
         let Some(value) = self.options.answers.exact(name) else {
-            let is_open = self.options.open.iter().any(|open| open == name);
+            // Also nothing empty is written for it, because Compose takes that for an answer. An
+            // empty AULORA_ADMIN_DATABASE_URL turns off the one of the bundled Postgres.
+            if self.options.open.iter().any(|open| open == name) {
+                return Ok(());
+            }
             let is_key = setting.secret || setting.group == settings::ENCRYPTION;
-            let stays = is_open || is_key || setting.default.starts_with(settings::MADE);
+            let stays = is_key || setting.default.starts_with(settings::MADE);
             if !stays || old.get(name).is_none() {
                 env.set(name, "");
             }
@@ -653,15 +671,50 @@ impl Installer<'_> {
         Ok(())
     }
 
-    /// Compose knows an installation by its name. Under one name two of them, such as
-    /// 1.x and 2.0, take each other's containers for leftovers and remove them.
-    fn alone(&self, env: &EnvFile) -> anyhow::Result<()> {
-        let name = env.get("COMPOSE_PROJECT_NAME").unwrap_or("aulora");
+    /// The folders of all containers that have this name.
+    fn folders_of(&self, name: &str) -> anyhow::Result<Vec<String>> {
         let filter = format!("label=com.docker.compose.project={name}");
         let format = "{{.Label \"com.docker.compose.project.working_dir\"}}";
         let list = ["ps", "--all", "--filter", &filter, "--format", format];
         let there = self.machine.docker(&list, None)?;
-        if let Some(folder) = there.lines().next() {
+        Ok(there.lines().map(str::to_owned).collect())
+    }
+
+    /// A repair gives Postgres the password of this `.env`, and starts containers by their name.
+    /// With the name of another installation all of that would happen to that one, and nobody
+    /// there knows the new password.
+    fn same_installation(&self, env: &EnvFile, old: &EnvFile) -> anyhow::Result<()> {
+        let (before, name) = (project(old), project(env));
+        let here = self.folder.env();
+        ensure!(
+            name == before,
+            "the answers call this installation {name}, and {} calls it {before}. Another name is \
+             another installation, with other containers and other data. Nothing was changed. Take \
+             COMPOSE_PROJECT_NAME out of the answers",
+            here.display()
+        );
+        // After a move to another machine there are none, and that is fine.
+        let folders = self.folders_of(name)?;
+        let other = folders.iter().find(|folder| !self.folder.is_at(folder));
+        if let Some(other) = other {
+            bail!(
+                "the containers called {name} on this machine belong to the installation in \
+                 {other}, and {} has the same name. Nothing was changed. If that is another \
+                 installation, this one can't run beside it under this name. If it is this one, \
+                 and only its folder has moved, run this first, which keeps all data:\n    \
+                 docker compose --project-name {name} --profile '*' down",
+                here.display()
+            );
+        }
+        Ok(())
+    }
+
+    /// Compose knows an installation by its name. Under one name two of them, such as
+    /// 1.x and 2.0, take each other's containers for leftovers and remove them.
+    fn alone(&self, env: &EnvFile) -> anyhow::Result<()> {
+        let name = project(env);
+        let filter = format!("label=com.docker.compose.project={name}");
+        if let Some(folder) = self.folders_of(name)?.first() {
             bail!(
                 "this machine already has an installation called {name}, in {folder}. If it is \
                  another one, such as Aulora 1, add --set COMPOSE_PROJECT_NAME=aulora2. If it is \
@@ -1295,10 +1348,131 @@ mod tests {
         let mut options = answers(&[("COMPOSE_PROJECT_NAME", "aulora2")]);
         options.no_start = true;
         run(&fake, &place.0, &options).unwrap();
-        // Its own containers are no reason to refuse a repair.
-        let mut options = answers(&[("COMPOSE_PROJECT_NAME", "aulora")]);
-        options.no_start = true;
-        run(&fake, &place.0, &options).unwrap();
+        // Afterwards no answer makes it the other one.
+        let before = place.0.load().unwrap();
+        let options = answers(&[
+            ("COMPOSE_PROJECT_NAME", "aulora"),
+            ("POSTGRES_PASSWORD", "another"),
+        ]);
+        let error = run(&fake, &place.0, &options).unwrap_err().to_string();
+        assert!(
+            error.contains("calls it aulora2") && error.contains("Nothing was changed"),
+            "{error}"
+        );
+        assert_eq!(place.0.load().unwrap(), before);
+        assert_eq!(fake.count("psql") + fake.count("up -d"), 0);
+    }
+
+    #[test]
+    fn a_repair_touches_no_containers_of_another_folder() {
+        let first = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::create();
+        run(&first, &place.0, &answers(&[])).unwrap();
+        let before = place.0.load().unwrap();
+        // Of a machine where the name is taken, and of this very installation.
+        let on = |folder: PathBuf| {
+            Fake::new(move |call| {
+                Ok(if call.starts_with("compose version") {
+                    "2.30.1".into()
+                } else if call.contains("project.working_dir") {
+                    format!("{0}\n{0}", folder.display())
+                } else {
+                    String::new()
+                })
+            })
+        };
+        let other = Temporary::create();
+        for folder in [other.0.path().to_owned(), "/srv/gone".into()] {
+            let fake = on(folder.clone());
+            let options = answers(&[("POSTGRES_PASSWORD", "another")]);
+            let error = run(&fake, &place.0, &options).unwrap_err().to_string();
+            assert!(
+                error.contains(&*folder.to_string_lossy()) && error.contains("Nothing was changed"),
+                "{error}"
+            );
+            assert_eq!(place.0.load().unwrap(), before);
+            assert_eq!(fake.count("psql") + fake.count("up -d"), 0);
+        }
+        // Written in another way, it is still the same folder.
+        let same = place.0.path().join("state").join("..");
+        for folder in [place.0.path().to_owned(), same] {
+            let fake = on(folder);
+            run(&fake, &place.0, &answers(&[])).unwrap();
+            assert_eq!(fake.count("psql"), 1);
+        }
+        assert_eq!(place.0.load().unwrap(), before);
+    }
+
+    #[test]
+    fn the_first_answers_dont_take_the_vault_out_of_the_backups() {
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::create();
+        let mut first = answers(&[
+            ("COMPOSE_PROFILES", "calls"),
+            ("NODE_IP", "198.51.100.1"),
+            ("LIVEKIT_API_KEY", "aulora"),
+            ("LIVEKIT_API_SECRET", "synthetic"),
+            ("LIVEKIT_API_URL", "http://livekit:7880"),
+            ("LIVEKIT_URL", "wss://team.example.com/livekit"),
+        ]);
+        first.no_start = true;
+        run(&fake, &place.0, &first).unwrap();
+        // As `auloractl vault setup` leaves it.
+        let mut env = place.0.load().unwrap();
+        for (name, value) in [
+            ("AULORA_EKM_PROVIDER", "vault"),
+            ("AULORA_KEK_WRAPPED", "vault:v1:synthetic"),
+            ("AULORA_ENCRYPTION_KEY_VERSION", "2"),
+            (
+                "AULORA_RETIRED_KEYS",
+                r#"{"1":{"AULORA_EKM_PROVIDER":"local"}}"#,
+            ),
+            ("VAULT_ADDR", "http://vault:8200"),
+            ("VAULT_TOKEN", "synthetic"),
+            ("COMPOSE_PROFILES", "calls,vault"),
+        ] {
+            env.set(name, value);
+        }
+        env.save(&place.0.env()).unwrap();
+        run(&fake, &place.0, &first).unwrap();
+        assert_eq!(place.0.load().unwrap(), env);
+        assert!(fake.said.borrow().join("\n").contains("Vault stays"));
+        // Nor does somebody who turns everything off.
+        let mut nothing = Options {
+            unattended: true,
+            local_images: Some("test".into()),
+            no_start: true,
+            ..Options::default()
+        };
+        nothing.answers.set("COMPOSE_PROFILES", "");
+        nothing.answers.set("LIVEKIT_API_URL", "");
+        run(&fake, &place.0, &nothing).unwrap();
+        let profiles = place.0.load().unwrap();
+        assert_eq!(profiles.get("COMPOSE_PROFILES"), Some("vault"));
+    }
+
+    /// Compose tells an empty setting from one that isn't there.
+    #[test]
+    fn an_open_answer_leaves_the_administrator_of_the_bundled_postgres() {
+        const ADMIN: &str = "AULORA_ADMIN_DATABASE_URL";
+        assert!(files::bundled()["compose.yaml"].contains("${AULORA_ADMIN_DATABASE_URL-postgres:"));
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::create();
+        let written = || {
+            let env = place.0.load().unwrap();
+            env.names().any(|name| name == ADMIN)
+        };
+        let mut template = answers(&[(ADMIN, "")]);
+        template.open = vec![ADMIN.to_owned()];
+        // A new installation, and then its repair.
+        for _ in 0..2 {
+            run(&fake, &place.0, &template).unwrap();
+            assert!(!written(), "the restore has nobody who may make a database");
+        }
+        // With `--set` somebody says that there is none.
+        template.open.clear();
+        run(&fake, &place.0, &template).unwrap();
+        assert!(written() && place.0.load().unwrap().get(ADMIN).is_none());
     }
 
     #[test]

@@ -743,7 +743,13 @@ pub fn all(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<bool> {
                    auloractl vault unseal";
         tell("vault", Err(anyhow::anyhow!(why)), false);
     }
-    if vault::is_on(&env) {
+    let has_key = vault::is_needed(&env);
+    if has_key && !vault::is_on(&env) {
+        let why = "a root key is in the bundled Vault, and COMPOSE_PROFILES doesn't name it. Then \
+                   nothing starts it or copies its storage for the backups. Run auloractl install";
+        tell("vault", Err(anyhow::anyhow!(why)), true);
+    }
+    if has_key || vault::is_on(&env) {
         tell("vault in backups", vault::in_backups(machine), false);
     }
     if let Some(why) = service::warning(folder.path()) {

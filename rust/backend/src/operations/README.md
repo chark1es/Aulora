@@ -41,6 +41,13 @@ Backups, restores, updates and what an operator asks at the machine. The
   land long after the next attempt has made its backup. Whether one did is also looked up before the next
   update (`update_to`), because a deployment can end without a word. A file that the bucket lost goes from the
   manifest of an earlier run into the new one, or retention would delete its last copy.
+- **The services don't say alone whether Vault belongs into a backup** (`Copies::within` in `vault.rs`). Somebody can have
+  written a list without it, and then each backup would pass for whole and push out the last one that opens
+  elsewhere. So the address of the server's Vault counts too, and that there is a copy from before.
+- **`--rewind` takes only the backup of the update that is on trial** (`leads_back` in `restore.rs`), because it compares
+  no owner, file or older key and keeps every session. The old version asks a database that the new one has migrated. So
+  `installation.trial_since`, `workspace.id` and the columns `trigger`, `name` and `requested_at` of `backup_runs` may
+  never get other names or meanings.
 - **Each restore has a database of its own,** `<live>_restore_<time>`, and holds an advisory lock for it. So several can
   run at once, and whoever cleans up removes only what nobody works on. A comment on the database says whose it is. One
   without that comment is named and stays. Names are cut to the 63 bytes of Postgres in one place, `beside` in
@@ -63,7 +70,8 @@ Backups, restores, updates and what an operator asks at the machine. The
   bucket, and going back would find the object missing. `NoBackup::hold` asks `may_delete_objects`, and every
   cleanup needs that lock. It only looks which databases exist, so it ends by itself with `restore forget`.
 - **Before a database takes its place, it is made to fit the bucket** (`settle` in `restore.rs`), after a
-  restore as after `undo`. After `undo` its keys come first, because one can have been removed since. Every
+  restore as after `undo`. After `undo` its keys come first, because one can have been removed since, and nothing in it
+  changes before they are there. Every
   file is read whole, because damage can keep its length. What is lost is named and stops it, and `--force`
   gives it up for good. Objects that the database doesn't know become deleted ones with their size. So the
   quota counts them, and they go with the next cleanup after `restore forget`. The way back from a failed
@@ -78,7 +86,8 @@ Backups, restores, updates and what an operator asks at the machine. The
 - **An older root key goes only after a search.** [`reseal.rs`](../reseal.rs) knows the sealed columns from
   the modules. Whether a key is still needed doesn't come from that list, but from a look at every text,
   JSON and binary column of the database, and at the version of each uploaded file. So a column that nobody
-  has named keeps its key. `aulora remove-key` looks once more. The row in `encryption_keys` stays, so that
+  has named keeps its key. A restore and `undo` ask the same search which older keys a database needs (`reseal::needed`),
+  so receipts count there too. `aulora remove-key` looks once more. The row in `encryption_keys` stays, so that
   a version never means two keys, and the serving role can't delete one. `aulora prove-key` opens that row's proof with
   an exported key and nothing else, before `auloractl` lets go of its own.
 - **The server never migrates in a deployment.** It checks the list of migrations and refuses a

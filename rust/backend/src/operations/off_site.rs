@@ -444,8 +444,14 @@ impl Shelf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::operations::archive::{FORMAT, File, Object};
-    use crate::operations::store::digest_file;
+    use crate::{
+        Env,
+        operations::{
+            archive::{FORMAT, File, Key, Object},
+            backup::with_vault,
+            store::digest_file,
+        },
+    };
     use axum::{
         body::Bytes,
         extract::{RawQuery, State},
@@ -655,6 +661,59 @@ mod tests {
         for server in [one, two] {
             std::fs::remove_dir_all(server.root).unwrap();
         }
+    }
+
+    /// Somebody has written a list of services without Vault over the one that had it. Retention
+    /// keeps a single backup, and the machine can be lost any day.
+    #[tokio::test]
+    async fn a_list_without_vault_costs_no_backup_that_has_its_storage() {
+        let (store, _) = store().await;
+        let one = Server::new("one", "https://team.example.com");
+        let place = one.off_site(&store);
+        let first = "20261227T030000Z";
+        let good = one.back_up(first, &["mine"]).await;
+        place.upload(&one.archive, &good, 1).await.unwrap();
+        let env = Env::new([
+            ("COMPOSE_PROFILES", "calls"),
+            ("VAULT_ADDR", "http://vault:8200"),
+        ]);
+        let (nobody, short) = (one.root.join("nobody"), std::time::Duration::ZERO);
+        let copies = vault::Copies::within(&env, nobody, short);
+        let last = "20261229T030000Z";
+        for name in [NIGHT, last] {
+            let mut manifest = one.back_up(name, &["mine", "new"]).await;
+            let run = one.archive.run(name);
+            std::fs::remove_file(run.join(vault::FILE)).unwrap();
+            manifest.vault = None;
+            manifest.keys = vec![Key {
+                version: "2".into(),
+                provider: "vault".into(),
+                id: "aulora-kek".into(),
+                status: "active".into(),
+            }];
+            let why = with_vault(copies.as_ref(), 0, &run, &mut manifest).await;
+            assert!(why.unwrap().contains("COMPOSE_PROFILES"));
+            assert!(manifest.without_vault);
+            let text = serde_json::to_vec(&manifest).unwrap();
+            std::fs::write(run.join("manifest.json"), text).unwrap();
+            one.archive.prune(1, Some("one")).unwrap();
+            place.upload(&one.archive, &manifest, 1).await.unwrap();
+        }
+        // The newest of those that only this machine can open, and the one for another machine.
+        assert_eq!(one.archive.names().unwrap(), [first, last]);
+        let there = place.copies().await.unwrap();
+        let there: Vec<String> = there.iter().map(Found::called).collect();
+        assert_eq!(there, [first, last]);
+        assert!(one.archive.damage(&good).await.unwrap().is_empty());
+        one.comes_back(&store, first, &good).await;
+
+        // Without any key in it, nobody misses the storage.
+        let mut local = one.back_up("20261230T030000Z", &[]).await;
+        local.vault = None;
+        let run = one.archive.run("20261230T030000Z");
+        assert_eq!(with_vault(copies.as_ref(), 0, &run, &mut local).await, None);
+        assert!(!local.without_vault);
+        std::fs::remove_dir_all(one.root).unwrap();
     }
 
     /// The settings have two names for one store, so only the store itself can tell.

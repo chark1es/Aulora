@@ -18,7 +18,8 @@ can join (exit code 3). A restored copy and a rehearsal send nothing on purpose:
 letter and says what comes next. Run it again to repair an installation or finish the setup: it keeps the
 settings and the version that are there, and takes `compose.yaml` from that version's image. The same answers do no harm
 then: a line of the file that is empty changes nothing, and another root key is refused. `--set NAME=` empties a setting,
-but never a secret. Remove those from `.env` by hand.
+but never a secret. Remove those from `.env` by hand. No repair changes `COMPOSE_PROJECT_NAME`, and it refuses to begin if
+the containers with that name belong to another folder, because it would give the other installation's database a new password.
 [SETTINGS.md](SETTINGS.md) lists every setting.
 
 Every value arrives as it was given, also with `$`, `#`, quotes and spaces. In a file for `--answers`, put
@@ -286,7 +287,9 @@ auloractl go-live
   goes on without them, for good: their versions then say that they are lost, and older ones can be
   brought back. The same goes for `--undo` and for `auloractl rollback --restore-backup`. Both read every file whole,
   so with many files they take a while. `--undo` also stops if a root key isn't here that the old database needs.
-  `--force` goes on without an older key. Without the active one it doesn't, because then no server would start.
+  `--force` goes on without an older key. Without the active one it doesn't, because then no server would start. An older
+  key is also needed for the receipts of commands, which last a month: without it, a device that sends one of those
+  once more is refused.
 - **Over a file that is there, a restore writes only what its database knows as the right one.** Others stay as they
   are, because the replaced database may need them, and the report says how many.
 - **The backup of another server** needs `--force`, because its data would take the place of yours. So does any backup
@@ -449,7 +452,22 @@ hand.
 
 > **Every backup from before still needs the old key, and so can a database that a restore has replaced.** Without it
 > nobody can open them, and nobody can help. `auloractl key remove` names both. Keep `old-key-1.json` on another machine
-> for as long as you keep one of them. To go back to one, put the file's content into `AULORA_RETIRED_KEYS` first.
+> for as long as you keep one of them.
+
+**To go back to one of them,** add the one entry in `old-key-1.json` to the JSON object in `AULORA_RETIRED_KEYS`, and run
+`docker compose up -d`. **Don't put the file in the place of the setting:** it has one version only, and the others that
+are there are still needed. With keys 2 and 3 there, this is right:
+
+```sh
+# before
+AULORA_RETIRED_KEYS='{"2":{"AULORA_ENCRYPTION_KEY":"<key 2>"},"3":{"AULORA_ENCRYPTION_KEY":"<key 3>"}}'
+# old-key-1.json has {"1":{"AULORA_EKM_PROVIDER":"local","AULORA_ENCRYPTION_KEY":"<key 1>"}}
+# after
+AULORA_RETIRED_KEYS='{"1":{"AULORA_EKM_PROVIDER":"local","AULORA_ENCRYPTION_KEY":"<key 1>"},"2":{"AULORA_ENCRYPTION_KEY":"<key 2>"},"3":{"AULORA_ENCRYPTION_KEY":"<key 3>"}}'
+```
+
+If the setting has an entry for that version already, and it is another one, stop: one of the two keys is wrong, and only
+the right one opens the data. A trial, `auloractl restore <name>`, says whether all keys are there.
 
 If some values can't be opened, the overview says how many, and the old key stays in use.
 
@@ -465,7 +483,11 @@ the key.
 that storage, closed as it is on the disk. The service `vault-copy` makes it, and it is always from after the dump. It
 unpacks each new copy once and compares it with the storage, and makes a new one if the copy changed since.
 Backups from before `vault setup`, and those of the first previews, don't have it. So run `auloractl backup` after the setup. `auloractl check` warns if the newest backup lacks it. If one from after the setup does, owners also read so in the server settings and get mail.
-Such a backup pushes no other out, and the last ones that have the storage stay.
+Such a backup pushes no other out, and the last ones that have the storage stay. That also holds if `COMPOSE_PROFILES`
+doesn't name `vault` any more: as long as `VAULT_ADDR` is the bundled one, or the volume `vault-copy` has a copy, a backup
+with a key from a Vault counts as one without the storage. `auloractl install` puts `vault` back while a key is in it,
+whatever the answers say. Whoever has moved to a Vault elsewhere, and has removed every key that was in the bundled one,
+removes the volumes `vault` and `vault-copy`.
 `auloractl restore <name> --replace` puts it back first, opens Vault, and only then goes on with the data. It never
 touches a Vault that has a key already.
 

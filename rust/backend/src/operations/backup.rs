@@ -621,25 +621,8 @@ impl Runner {
         }
         drop(wanted);
         // After the files, so that hardly anybody waits for a new copy of it.
-        let mut without_vault = None;
-        if let Some(vault) = &self.vault {
-            match vault.take(dumped, &partial.join(vault::FILE)).await {
-                Ok(taken) => manifest.vault = Some(taken.into()),
-                // It is there, and this server's keys are somewhere else.
-                Err(e) if !manifest.needs_vault() => {
-                    eprintln!("Vault's storage isn't in this backup, and nothing needs it: {e:#}");
-                }
-                Err(e) => {
-                    let why = format!(
-                        "Vault's storage isn't in this backup, so nobody can read it once this \
-                         machine is lost: {e:#}."
-                    );
-                    eprintln!("warning: {why}");
-                    manifest.without_vault = true;
-                    without_vault = Some(why);
-                }
-            }
-        }
+        let vault = self.vault.as_ref();
+        let without_vault = with_vault(vault, dumped, &partial, &mut manifest).await;
         let file = partial.join("manifest.json");
         // Not as one text in memory, because it names every stored file.
         let mut out = std::io::BufWriter::new(std::fs::File::create(&file)?);
@@ -921,6 +904,35 @@ impl Runner {
             .await?;
         Ok(())
     }
+}
+
+/// Puts the storage of the bundled Vault into the folder of a backup. If a key needs it and it can't
+/// be had, the manifest says so, and this returns why, for owners.
+pub(super) async fn with_vault(
+    vault: Option<&vault::Copies>,
+    since: i64,
+    folder: &Path,
+    manifest: &mut Manifest,
+) -> Option<String> {
+    // Somebody has given it up, and nothing of it is missed.
+    let vault = vault.filter(|vault| vault.is_on || manifest.needs_vault())?;
+    match vault.take(since, &folder.join(vault::FILE)).await {
+        Ok(taken) => manifest.vault = Some(taken.into()),
+        // It is there, and this server's keys are somewhere else.
+        Err(e) if !manifest.needs_vault() => {
+            eprintln!("Vault's storage isn't in this backup, and nothing needs it: {e:#}");
+        }
+        Err(e) => {
+            let why = format!(
+                "Vault's storage isn't in this backup, so nobody can read it once this machine is \
+                 lost: {e:#}."
+            );
+            eprintln!("warning: {why}");
+            manifest.without_vault = true;
+            return Some(why);
+        }
+    }
+    None
 }
 
 /// Keeps everybody else from the backups, for as long as the connection lasts.

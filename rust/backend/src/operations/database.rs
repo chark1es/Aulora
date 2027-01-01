@@ -193,9 +193,11 @@ impl Accounts {
     }
 
     pub fn admin(&self) -> anyhow::Result<&Connection> {
-        self.admin
-            .as_ref()
-            .context("set AULORA_ADMIN_DATABASE_URL to a role that may create databases")
+        self.admin.as_ref().context(
+            "set AULORA_ADMIN_DATABASE_URL to a role that may create databases. The bundled \
+                 Postgres has one by itself, unless .env has an empty line with that name. Then \
+                 remove the line",
+        )
     }
 
     /// Creates or repairs the roles. Running it again changes passwords.

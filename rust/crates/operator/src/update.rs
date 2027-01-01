@@ -702,6 +702,8 @@ impl Updater<'_> {
         let before = update.schema.as_deref();
         if before.is_none_or(|before| !is_same_schema(before, &schema)) {
             self.step("Restoring the database");
+            // It refuses data whose key can't be had, and the update can have replaced Vault.
+            vault::reopen(self.machine, self.folder);
             self.operator(&["restore", backup, "--rewind"])?;
         }
         self.end_trial()

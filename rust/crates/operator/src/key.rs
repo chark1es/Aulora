@@ -54,6 +54,12 @@ const INPUTS: [(&str, &[&str]); 5] = [
     ),
 ];
 
+/// How a key that `remove` has saved comes back. Only that one version is in its file, so whoever
+/// puts the file in the place of the setting loses the keys of all others.
+pub const MERGE: &str = "merge the one entry in old-key-<version>.json into the JSON object in \
+    AULORA_RETIRED_KEYS, and keep every other version that is there. If that version is there \
+    already with something else in it, stop, and find out first which of the two is right";
+
 /// What `aulora backup list` says of a backup in the place of another server.
 pub const OF_ANOTHER: &str = "of another server";
 
@@ -250,7 +256,7 @@ pub fn remove(
         format!(
             "what {} says about key version {version} doesn't open what that version sealed, so \
              nothing was changed. The server may still have the right key: docker compose exec \
-             server /aulora keys. Put it into {RETIRED} first. If the version was removed before \
+             server /aulora keys. Add it to {RETIRED} first, beside the other versions. If the version was removed before \
              and only a restore brought it back, run docker compose exec server /aulora remove-key \
              {version}",
             folder.env().display()
@@ -296,8 +302,7 @@ pub fn remove(
     }
     machine.say(&format!(
         "The key will be in {}. Keep that file away from this machine for as long as you keep one \
-         of those backups, or a database from before a restore. To go back to one, put its content \
-         into {RETIRED} first.",
+         of those backups, or a database from before a restore. To go back to one, first {MERGE}.",
         file.display()
     ));
     ensure!(agreed()?, "nothing was changed");
@@ -492,6 +497,9 @@ mod tests {
             "20270101T030000Z",
             "20270115T075959Z",
             "20270102T030000Z (off site)",
+            // The file has one version, and the setting can have others.
+            "keep every other version",
+            "stop, and find out first",
         ] {
             assert!(said.contains(needs), "{needs}: {said}");
         }
