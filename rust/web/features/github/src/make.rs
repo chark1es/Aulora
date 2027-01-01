@@ -9,8 +9,8 @@ use aulora_api::{
 use aulora_client_connections::card::question;
 use aulora_web_client::StreamUpdate;
 use aulora_web_identity::act;
-use aulora_web_shell::{Draft, Route, Shell};
-use aulora_web_ui::{Choice, Dialog, Show, TextField};
+use aulora_web_shell::{Draft, Route, Shell, failed};
+use aulora_web_ui::{Choice, Dialog, Latest, Show, TextField};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::Value;
 
@@ -48,6 +48,8 @@ fn form(shell: Shell, open: RwSignal<bool>, url: String) -> AnyView {
     let draft = Draft::new(shell, stream, format!("card.{url}"));
     let title = RwSignal::new(String::new());
     let preview = RwSignal::new(None::<Preview>);
+    // Why nobody can say what others will see.
+    let lost = RwSignal::new(None::<String>);
     let problem = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let is_usual = move |own: &str| {
@@ -75,23 +77,30 @@ fn form(shell: Shell, open: RwSignal<bool>, url: String) -> AnyView {
             )));
         },
     );
-    let fetch = GetPreview { url: url.clone() };
-    spawn_local(async move {
-        match get(shell, &fetch).await {
-            Ok(found) => {
-                if title
-                    .try_get_untracked()
-                    .is_some_and(|title| title.is_empty())
-                {
-                    title.set(found.shared.title.clone());
-                }
-                preview.try_set(Some(found));
+    let url = StoredValue::new(url);
+    let asks = Latest::default();
+    let look = move || {
+        let Some(url) = url.try_get_value() else {
+            return;
+        };
+        let asked = asks.begin();
+        spawn_local(async move {
+            let found = get(shell, &GetPreview { url }).await;
+            if !asks.is_last(asked) {
+                return;
             }
-            Err(failure) => {
-                problem.try_set(Some(failure.message));
+            let found = match found {
+                Ok(found) => found,
+                Err(failure) => return lost.set(Some(failure.message)),
+            };
+            lost.set(None);
+            if title.with_untracked(String::is_empty) {
+                title.set(found.shared.title.clone());
             }
-        }
-    });
+            preview.set(Some(found));
+        });
+    };
+    look();
     let list = shell.live().subscribe("boards", move |update| {
         if boards.is_disposed() {
             return;
@@ -135,8 +144,11 @@ fn form(shell: Shell, open: RwSignal<bool>, url: String) -> AnyView {
             if let StreamUpdate::Snapshot { data, .. } = update {
                 let all = named(&data["board"]["columns"]);
                 let all: Options = all.map(|(_, column)| column).collect();
-                if let Some((first, _)) = all.first() {
-                    column.set(first.clone());
+                // It comes again with each new connection, and then they have chosen already.
+                let is_there = column.with_untracked(|own| all.iter().any(|(id, _)| id == own));
+                if !is_there {
+                    let first = all.first().map(|(id, _)| id.clone());
+                    column.set(first.unwrap_or_default());
                 }
                 columns.set(all);
             }
@@ -147,7 +159,6 @@ fn form(shell: Shell, open: RwSignal<bool>, url: String) -> AnyView {
         list.try_set_value(None);
         one.try_set_value(None);
     });
-    let url = StoredValue::new(url);
     let make = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let Some(id) = chosen.get_untracked() else {
@@ -207,7 +218,20 @@ fn form(shell: Shell, open: RwSignal<bool>, url: String) -> AnyView {
                 on_change=Callback::new(move |id| column.set(id))
             />
             <TextField label="Title of the card" value=title />
-            <p role="status">{move || sees().unwrap_or_else(|| "Looking what others will see…".into())}</p>
+            <Show
+                when=move || lost.with(Option::is_some)
+                fallback=move || {
+                    view! {
+                        <p role="status">
+                            {move || {
+                                sees().unwrap_or_else(|| "Looking what others will see…".into())
+                            }}
+                        </p>
+                    }
+                }
+            >
+                {failed(shell, move || lost.get(), look)}
+            </Show>
             <button class="button primary" type="submit" disabled=move || !ready()>
                 "Make the card"
             </button>

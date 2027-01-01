@@ -288,9 +288,9 @@ fn EditForm(
     let draft = whole.draft(&format!("edit:{}", own.id), "Change to a comment on", None);
     let rewrite = Rewrite::new(draft, own.body.clone().unwrap_or_default());
     // Nobody knows any more what it said when they began, so they see what it says now.
-    let body = own.body.clone();
     let earlier = move || {
-        let body = body.clone().filter(|_| rewrite.is_restored.get())?;
+        let now = rewrite.before.get();
+        let body = Some(now).filter(|now| rewrite.is_restored.get() && !now.is_empty())?;
         Some(view! {
             <p class="hint">
                 "You began this change earlier. It isn't saved yet. The comment says now:"
@@ -305,23 +305,32 @@ fn EditForm(
         let find = |detail: &Detail| detail.comments().iter().find(|own| own.id == id).cloned();
         whole.read(find).flatten()
     };
-    // What is on its way, and whether something was written after the last one.
-    let (saving, left) = (RwSignal::new(None::<String>), RwSignal::new(false));
+    // Also if a dialog of this comment that is closed has sent it.
+    let saving = move || rewrite.sent.with(Option::is_some);
+    // Whether something was written after the last one that is saved.
+    let left = RwSignal::new(false);
+    Effect::new(move |last: Option<Option<String>>| {
+        let now = rewrite.sent.get();
+        if let Some(last) = last.flatten().filter(|_| now.is_none()) {
+            let is_saved = rewrite.before.with_untracked(|before| *before == last);
+            left.set(is_saved && rewrite.is_changed.get_untracked());
+        }
+        now
+    });
     // The same person can have changed it on another device, or a manager.
     let theirs = Memo::new(move |_| {
         let now = now()?;
-        let newer = seen.with(|seen| now.revision > seen.revision && now.body != seen.body);
+        let newer = seen.with(|seen| now.revision > seen.revision);
         let body = now.body.filter(|_| newer)?;
+        let is_it = |own: &String| trimmed(own) == body;
         // The page can hear of one's own change before its answer.
-        if saving.with(|own| own.as_ref() == Some(&body)) {
-            return None;
-        }
-        let same = rewrite.text.with(|text| trimmed(text) == body);
-        (!same).then_some(body)
+        let is_own = rewrite.sent.with(|sent| sent.as_ref().is_some_and(is_it));
+        let is_known = is_own || rewrite.before.with(is_it) || rewrite.text.with(is_it);
+        (!is_known).then_some(body)
     });
     let problem = RwSignal::new(None::<String>);
     let said = move || {
-        if saving.with(Option::is_some) {
+        if saving() {
             "Saving…"
         } else if left.get() && rewrite.is_changed.get() {
             "The comment is saved. What you wrote since then isn't."
@@ -331,7 +340,7 @@ fn EditForm(
     };
     let send = move || {
         // One after the other. What is typed meanwhile stays in the field.
-        if saving.with_untracked(Option::is_some) {
+        if untrack(saving) {
             return;
         }
         let body = rewrite.text.with_untracked(|text| trimmed(text).to_owned());
@@ -346,22 +355,17 @@ fn EditForm(
         let command = EditComment {
             comment,
             revision: now.max(revision),
-            body: body.clone(),
+            body,
         };
         let sending = rewrite.sends();
-        saving.set(Some(body.clone()));
         spawn_local(async move {
-            let saved = act(shell, &command).await;
-            if let Some(revision) = saved {
-                let is_all = sending.done();
-                left.try_set(!is_all);
+            if let Some(revision) = act(shell, &command).await {
                 // What was typed since goes over this one.
-                seen.try_update(|seen| (seen.revision, seen.body) = (revision, Some(body)));
-                if is_all {
+                seen.try_update(|seen| seen.revision = revision);
+                if sending.done() {
                     open.try_set(false);
                 }
             }
-            saving.try_set(None);
         });
     };
     let save = move |event: leptos::ev::SubmitEvent| {
@@ -372,6 +376,7 @@ fn EditForm(
     };
     let replace = move |_| {
         if let Some(now) = untrack(now) {
+            rewrite.before.set(now.body.clone().unwrap_or_default());
             seen.set(now);
             send();
         }

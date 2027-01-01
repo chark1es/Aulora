@@ -64,6 +64,7 @@ pub fn settings(shell: Shell, _: Option<Place>) -> AnyView {
 fn away(shell: Shell) -> AnyView {
     let words = || match rules::state() {
         State::Unknown => "Looking…",
+        State::Lost => "Aulora couldn't find out whether the server wakes this browser.",
         State::Off => "Off. This browser says nothing while no page of Aulora is open.",
         State::Working => "One moment…",
         State::On => {
@@ -80,9 +81,18 @@ fn away(shell: Shell) -> AnyView {
         <section aria-labelledby="notices-away">
             <h2 id="notices-away">"When Aulora is closed"</h2>
             <p role="status">{words}</p>
-            <p class="problem" role="alert">
-                {rules::problem}
-            </p>
+            <Show
+                when=|| rules::state() == State::Lost
+                fallback=|| {
+                    view! {
+                        <p class="problem" role="alert">
+                            {rules::problem}
+                        </p>
+                    }
+                }
+            >
+                {failed(shell, rules::problem, move || rules::look_again(shell))}
+            </Show>
             <Show when=|| rules::state() == State::Off>
                 <button
                     class="button primary"

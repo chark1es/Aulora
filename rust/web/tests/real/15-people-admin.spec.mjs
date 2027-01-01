@@ -91,32 +91,38 @@ test("two browsers never overwrite each other's note without a word", async ({
   };
   const theirs = (one) => view(one).getByText(/^Your saved note says this/);
 
-  // Both begin without a note. The second one hears of the first one's words.
+  // Both begin without a note. The second one hears of the first one's words while it writes.
+  const own = (one) => field(one, "Your private note");
+  await own(other).fill("Moves in May");
   await save(page, "Knows the huts");
   await expect.poll(kept).toBe("Knows the huts");
-  await save(other, "Moves in May");
   await expect(theirs(other)).toBeVisible();
   await expect(view(other).getByText("Knows the huts", { exact: true })).toBeVisible();
-  await expect(field(other, "Your private note")).toHaveValue("Moves in May");
-  expect(await kept()).toBe("Knows the huts");
+  await expect(own(other)).toHaveValue("Moves in May");
   await press(other, "Use that instead");
-  await expect(field(other, "Your private note")).toHaveValue("Knows the huts");
+  await expect(own(other)).toHaveValue("Knows the huts");
   await expect(theirs(other)).toHaveCount(0);
 
-  // Whoever has seen the other words can replace them.
+  // Whoever writes nothing sees what the other one has saved.
   await save(other, "Knows the huts, and moves in May");
   await expect.poll(kept).toBe("Knows the huts, and moves in May");
-  await save(page, "Has the key");
+  await expect(own(page)).toHaveValue("Knows the huts, and moves in May");
+  // Whoever has seen the other words can replace them.
+  await own(page).fill("Has the key");
+  await save(other, "Has the key of the boat");
   await expect(theirs(page)).toBeVisible();
+  expect(await kept()).toBe("Has the key of the boat");
   await press(page, "Save the note");
   await expect.poll(kept).toBe("Has the key");
   await expect(theirs(page)).toHaveCount(0);
 
   // A note that was removed meanwhile doesn't come back unasked.
+  await expect(own(other)).toHaveValue("Has the key");
+  await own(other).fill("Has a boat");
   await save(page, "");
   await expect.poll(kept).toBe(null);
-  await save(other, "Has a boat");
   await expect(view(other).getByText(/^You removed this note on another device/)).toBeVisible();
+  await expect(own(other)).toHaveValue("Has a boat");
   expect(await kept()).toBe(null);
   await press(other, "Save the note");
   await expect.poll(kept).toBe("Has a boat");

@@ -53,6 +53,7 @@ pub(crate) trait Rules: Send + Sync {
     fn problem(&self) -> Option<String>;
     /// Ask for the list of devices again when this changes.
     fn changed(&self) -> u32;
+    fn look_again(&self, shell: Shell);
     fn turn_on(&self, shell: Shell);
     fn turn_off(&self, shell: Shell);
 }
@@ -168,6 +169,13 @@ pub(crate) fn problem() -> Option<String> {
 
 pub(crate) fn changed() -> u32 {
     here().map_or(0, |rules| rules.changed())
+}
+
+/// After [`State::Lost`].
+pub(crate) fn look_again(shell: Shell) {
+    if let Some(rules) = at_once() {
+        rules.look_again(shell);
+    }
 }
 
 pub(crate) fn turn_on(shell: Shell) {

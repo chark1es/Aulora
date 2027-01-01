@@ -13,7 +13,7 @@ use aulora_client_chat::{ById, unread};
 use aulora_client_notices::{
     Apart, Choices, Chosen, Edit, Inbox, Notices, Outcome, Scope, Settings, Step, View,
 };
-use aulora_web_client::News;
+use aulora_web_client::{Link, News};
 use aulora_web_shell::{Place, Route, Shared, Shell};
 use aulora_web_ui::once_drawn;
 use aulora_web_workspace::workspace;
@@ -130,9 +130,18 @@ fn begin(shell: Shell) {
         now
     });
 
+    // Whether the server can wake this browser is asked once. If nobody could say it, the next
+    // connection is a good moment.
+    let link = shell.link();
+    Effect::new(move |_| {
+        if link.get() == Link::Online {
+            device::look_again(shell);
+        }
+    });
+
     // What nobody tells, but the rules look at.
     let workspace = workspace();
-    let (link, unread) = (shell.link(), begun().unread());
+    let unread = begun().unread();
     let own = engine.clone();
     Effect::new(move |_| {
         link.track();
@@ -618,6 +627,10 @@ impl Rules for Own {
 
     fn changed(&self) -> u32 {
         device::changed()
+    }
+
+    fn look_again(&self, shell: Shell) {
+        device::look_again(shell);
     }
 
     fn turn_on(&self, shell: Shell) {

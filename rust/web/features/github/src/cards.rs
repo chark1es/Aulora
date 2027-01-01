@@ -12,7 +12,7 @@ use aulora_web_client::{Link, page_of};
 use aulora_web_connections::{links, page_owner};
 use aulora_web_identity::{act, run};
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{Dialog, Show};
+use aulora_web_ui::{Dialog, Latest, Show};
 use leptos::{prelude::*, task::spawn_local};
 use std::{cell::Cell, time::Duration};
 
@@ -226,12 +226,22 @@ pub fn cards(shell: Shell) -> AnyView {
     let asking = RwSignal::new(false);
     let preview = RwSignal::new(None::<Preview>);
     let problem = RwSignal::new(None::<String>);
+    // The dialog is about one link at a time, and a message can have several. So the answer about
+    // one that was closed, or about another link, is never shown, and nobody can agree to it.
+    let asked = Latest::default();
+    let sharing = RwSignal::new(false);
     let ask = move |url: String| {
+        let own = asked.begin();
+        sharing.set(false);
         preview.set(None);
         problem.set(None);
         asking.set(true);
         spawn_local(async move {
-            match get(shell, &GetPreview { url }).await {
+            let found = get(shell, &GetPreview { url }).await;
+            if !asked.is_last(own) {
+                return;
+            }
+            match found {
                 Ok(found) => {
                     preview.try_set(Some(found));
                 }
@@ -241,6 +251,13 @@ pub fn cards(shell: Shell) -> AnyView {
             }
         });
     };
+    Effect::new(move |_| {
+        if !asking.get() {
+            asked.begin();
+            preview.set(None);
+            problem.set(None);
+        }
+    });
     let mine = Memo::new(move |_| deck.cards.with(|cards| id.with(|id| cards.own(id))));
     let choices = move || {
         if !own.get() {
@@ -284,9 +301,16 @@ pub fn cards(shell: Shell) -> AnyView {
             message: id.get_untracked(),
             preview: found.id,
         };
+        let own = asked.begin();
+        sharing.set(true);
         spawn_local(async move {
-            if act(shell, &command).await.is_some() {
-                asking.try_set(false);
+            let is_shared = act(shell, &command).await.is_some();
+            // By now the dialog can be about another link.
+            if asked.is_last(own) {
+                sharing.set(false);
+                if is_shared {
+                    asking.set(false);
+                }
             }
         });
     };
@@ -308,7 +332,7 @@ pub fn cards(shell: Shell) -> AnyView {
                     <button
                         class="button primary"
                         type="button"
-                        disabled=move || preview.with(Option::is_none)
+                        disabled=move || sharing.get() || preview.with(Option::is_none)
                         on:click=share
                     >
                         "Show it"

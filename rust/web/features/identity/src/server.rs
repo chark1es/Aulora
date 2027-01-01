@@ -5,7 +5,9 @@ use aulora_api::identity::{
     Probe, Setting, Setup, SignInSettings, Source, Switch, TestMail, Tls, path,
 };
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Choice, Saves, Show, Taken, Text, TextField, Toggle, set_back};
+use aulora_web_ui::{
+    Choice, Latest, Outcome, Saves, Show, Taken, Text, TextField, Toggle, set_back,
+};
 use leptos::{prelude::*, task::spawn_local};
 
 fn choices(list: &'static [(&'static str, &'static str)]) -> Signal<Vec<(String, String)>> {
@@ -51,27 +53,24 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
     let text = || Text::new("");
     let (sender, host, port, username) = (text(), text(), text(), text());
     let (provider, tls) = (Text::new("smtp"), Text::new("starttls"));
+    // What was in the fields with the click, the password, the key, and the number of the click.
+    type Clicked = ([Taken; 6], Option<String>, Option<String>, u32);
+    let saves = Saves::<Clicked>::default();
+    // A password or a key that waits to be saved is in no field that says so.
     shell.protect(Signal::derive(move || {
-        [sender, host, port, username, provider, tls]
-            .iter()
-            .any(|text| text.is_changed())
+        let all = [sender, host, port, username, provider, tls];
+        saves.is_busy() || all.iter().any(|text| text.is_changed())
     }));
     let held = RwSignal::new(None::<MailSettings>);
-    let problem = RwSignal::new(None::<String>);
-    let done = RwSignal::new(None::<&'static str>);
+    let outcome = Outcome::default();
     // Someone is setting up a new server, and hears what comes after this.
     let first = untrack(unfinished);
-    // False if the server doesn't say it.
+    // False if the page is gone. An error is why the server doesn't say it.
     let look = move || async move {
         let all = [sender, host, port, username, provider, tls];
         let asked = all.map(Text::ask);
-        let found = match shell.http().ask(&GetMailSettings {}).await {
-            Ok(found) => found,
-            Err(failure) => {
-                problem.try_set(Some(failure.message));
-                return false;
-            }
-        };
+        let found = shell.http().ask(&GetMailSettings {}).await;
+        let found = found.map_err(|failure| failure.message)?;
         let encryption = match found.tls {
             Tls::Implicit => "implicit",
             Tls::Starttls => "starttls",
@@ -87,7 +86,7 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
         ] = asked;
         // It was saved since, or asked for again. Somebody still wants to know what came of this.
         if !sender.answer(of_sender, found.sender.clone()) {
-            return !sender.value.is_disposed();
+            return Ok(!sender.value.is_disposed());
         }
         host.answer(of_host, found.host.clone());
         port.answer(of_port, found.port.to_string());
@@ -99,21 +98,30 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
             None => false,
         };
         // Nothing if the page is gone.
-        held.try_set(Some(found)).is_none()
+        Ok::<bool, String>(held.try_set(Some(found)).is_none())
     };
-    spawn_local(async move {
-        look().await;
-    });
+    let load = move || {
+        spawn_local(async move {
+            if let Err(why) = look().await {
+                outcome.failed(why);
+            }
+        });
+    };
+    load();
     if let Some(own) = crate::account().me().get_untracked() {
         to.set(own.email);
     }
     let all = [sender, host, port, username, provider, tls];
-    type Clicked = ([Taken; 6], Option<String>, Option<String>);
-    let save = move |(taken, given_password, given_key): Clicked| async move {
+    let save = move |(taken, given_password, given_key, click): Clicked| async move {
         // They go together, and nothing says that another owner has changed one. So this
         // asks before.
-        if !look().await {
-            return true;
+        match look().await {
+            Ok(true) => {}
+            Ok(false) => return true,
+            Err(why) => {
+                outcome.failed(why);
+                return true;
+            }
         }
         let ready: Vec<Option<String>> = all
             .into_iter()
@@ -124,20 +132,26 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
         let ready: Option<Vec<String>> = ready.into_iter().collect();
         let sent = ready.and_then(|all| <[String; 6]>::try_from(all).ok());
         let Some(sent) = sent else {
-            problem.try_set(Some("Choose first which of both to keep.".into()));
+            outcome.failed("Choose first which of both to keep.");
             return true;
         };
         let [sender, host, port, username, provider, tls] = sent.clone();
-        let Ok(number) = port.trim().parse::<u16>() else {
-            problem.try_set(Some("The port is a number, usually 587 or 465.".into()));
-            return true;
+        let provider = if provider == "smtp" {
+            MailProvider::Smtp
+        } else {
+            MailProvider::Resend
+        };
+        let number = match port.trim().parse::<u16>() {
+            Ok(number) => number,
+            // Nobody sees this field then, and the server doesn't look at it.
+            Err(_) if provider == MailProvider::Resend => 443,
+            Err(_) => {
+                outcome.failed("The port is a number, usually 587 or 465.");
+                return true;
+            }
         };
         let change = ChangeMail {
-            provider: if provider == "smtp" {
-                MailProvider::Smtp
-            } else {
-                MailProvider::Resend
-            },
+            provider,
             sender,
             host,
             port: number,
@@ -163,41 +177,36 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
                         field.try_set(String::new());
                     }
                 }
-                problem.try_set(None);
-                done.try_set(Some("Saved. Send a test now."));
-                look().await;
+                outcome.succeeded(click, "Saved. Send a test now.");
+                // It is saved all the same if this has no answer.
+                let _ = look().await;
             }
-            Err(failure) => {
-                problem.try_set(Some(failure.message));
-            }
+            Err(failure) => outcome.failed(failure.message),
         }
         true
     };
-    let saves = Saves::default();
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        done.set(None);
+        let click = outcome.begin();
         // As it was with the click, and not what is typed while this asks.
         let given = |text: RwSignal<String>| Some(text.get_untracked()).filter(|t| !t.is_empty());
-        saves.run((all.map(Text::take), given(password), given(key)), save);
+        let clicked = (all.map(Text::take), given(password), given(key), click);
+        saves.run(clicked, save);
     };
     let test = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        done.set(None);
+        let click = outcome.begin();
         let wanted = TestMail {
             to: to.get_untracked(),
         };
         spawn_local(async move {
             match shell.http().call::<()>(path::MAIL_TEST, &wanted).await {
                 Ok(()) => {
-                    problem.try_set(None);
-                    done.try_set(Some("The relay accepted the test. Mail works."));
+                    outcome.succeeded(click, "The relay accepted the test. Mail works.");
                     crate::account().refresh();
                     setup_changed();
                 }
-                Err(failure) => {
-                    problem.try_set(Some(failure.message));
-                }
+                Err(failure) => outcome.failed(failure.message),
             }
         });
     };
@@ -212,12 +221,10 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
         </Show>
         {waits(
             Signal::derive(move || held.with(Option::is_some)),
-            problem,
+            outcome.problem,
             move || {
-                problem.set(None);
-                spawn_local(async move {
-                    look().await;
-                });
+                outcome.problem.set(None);
+                load();
             },
         )}
         <form on:submit=save>
@@ -282,7 +289,7 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
                 "Send a test"
             </button>
         </form>
-        <p role="status">{move || done.get()}</p>
+        <p role="status">{move || outcome.done.get()}</p>
         <Show when=move || first && !unfinished()>
             <p>
                 "Next: "
@@ -291,7 +298,7 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
             </p>
         </Show>
         <p class="problem" role="alert">
-            {move || problem.get()}
+            {move || outcome.problem.get()}
         </p>
     }
 }
@@ -300,54 +307,60 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
 #[component]
 pub fn SignInPage(shell: Shell) -> impl IntoView {
     let held = RwSignal::new(None::<SignInSettings>);
-    let problem = RwSignal::new(None::<String>);
-    let done = RwSignal::new(None::<String>);
+    let outcome = Outcome::default();
     // The answer to an older question says nothing about the last change.
-    let turn = StoredValue::new(0_u32);
+    let reads = Latest::default();
     let load = move || {
-        let Some(own) = turn.try_update_value(|turn| {
-            *turn += 1;
-            *turn
-        }) else {
-            return;
-        };
+        let read = reads.begin();
         spawn_local(async move {
             let found = shell.http().ask(&GetSignInSettings {}).await;
-            if turn.try_get_value() != Some(own) {
+            if !reads.is_last(read) {
                 return;
             }
             match found {
                 Ok(found) => {
                     held.try_set(Some(found));
                 }
-                Err(failure) => {
-                    problem.try_set(Some(failure.message));
+                // Why a change wasn't saved says more.
+                Err(failure) if outcome.problem.with_untracked(Option::is_none) => {
+                    outcome.failed(format!(
+                        "What is set now couldn't be loaded. {}",
+                        failure.message
+                    ));
                 }
+                Err(_) => {}
             }
         });
     };
     load();
-    // `saved` is a field, and what is in it when this is sent.
-    let change = move |change: ChangeSettings, saved: Option<(Text, String)>| {
-        done.set(None);
-        spawn_local(async move {
-            let http = shell.http();
-            let answer = with_proof(|| http.call::<()>(path::SETTINGS, &change)).await;
-            let failure = answer.err().map(|failure| failure.message);
-            if failure.is_none() {
+    // A field and what is in it when this is sent, and the number of the click.
+    type Clicked = (ChangeSettings, Option<(Text, String)>, u32);
+    // The server takes the changes in the order in which they arrive.
+    let saves = Saves::<Clicked>::default();
+    shell.protect(Signal::derive(move || saves.is_busy()));
+    let send = move |(change, saved, click): Clicked| async move {
+        let http = shell.http();
+        match with_proof(|| http.call::<()>(path::SETTINGS, &change)).await {
+            Ok(()) => {
                 if let Some((text, sent)) = saved {
                     text.saved(sent);
                 }
-                done.try_set(Some("Saved.".into()));
-            } else {
-                set_back();
+                outcome.succeeded(click, "Saved.");
             }
-            problem.try_set(failure);
-            load();
-        });
+            Err(failure) => {
+                set_back();
+                outcome.failed(failure.message);
+            }
+        }
+        load();
+        true
+    };
+    // `what` is the name of the setting or of the way to sign in.
+    let change = move |what: &str, change: ChangeSettings, saved: Option<(Text, String)>| {
+        saves.run_for(what, (change, saved, outcome.begin()), send);
     };
     let probe = move |provider: String| {
-        done.set(None);
+        let click = outcome.begin();
         spawn_local(async move {
             let name = provider.clone();
             match shell
@@ -355,13 +368,8 @@ pub fn SignInPage(shell: Shell) -> impl IntoView {
                 .call::<()>(path::PROBE, &Probe { provider })
                 .await
             {
-                Ok(()) => {
-                    problem.try_set(None);
-                    done.try_set(Some(format!("{name} answers.")));
-                }
-                Err(failure) => {
-                    problem.try_set(Some(failure.message));
-                }
+                Ok(()) => outcome.succeeded(click, format!("{name} answers.")),
+                Err(failure) => outcome.failed(failure.message),
             }
         });
     };
@@ -381,7 +389,7 @@ pub fn SignInPage(shell: Shell) -> impl IntoView {
                 switches,
                 ..ChangeSettings::default()
             };
-            change(switched, None);
+            change(&method, switched, None);
         });
         view! { <Toggle label checked=Signal::derive(move || one.enabled) on_change=flip /> }
     };
@@ -401,7 +409,7 @@ pub fn SignInPage(shell: Shell) -> impl IntoView {
                 set: vec![(key.clone(), typed.clone())],
                 ..ChangeSettings::default()
             };
-            change(set, Some((text, typed)));
+            change(&key, set, Some((text, typed)));
         };
         let own = one.source == Source::Owner;
         view! {
@@ -428,7 +436,8 @@ pub fn SignInPage(shell: Shell) -> impl IntoView {
                                         ..ChangeSettings::default()
                                     };
                                     // What is typed there goes too.
-                                    change(clear, Some((text, text.value.get_untracked())));
+                                    let typed = text.value.get_untracked();
+                                    change(&cleared, clear, Some((text, typed)));
                                 }
                             >
                                 "Go back to the environment's value"
@@ -507,15 +516,15 @@ pub fn SignInPage(shell: Shell) -> impl IntoView {
         })
         };
     view! {
-        <p role="status">{move || done.get()}</p>
+        <p role="status">{move || outcome.done.get()}</p>
         <p class="problem" role="alert">
-            {move || problem.get()}
+            {move || outcome.problem.get()}
         </p>
         {waits(
             Signal::derive(move || held.with(Option::is_some)),
-            problem,
+            outcome.problem,
             move || {
-                problem.set(None);
+                outcome.problem.set(None);
                 load();
             },
         )}
