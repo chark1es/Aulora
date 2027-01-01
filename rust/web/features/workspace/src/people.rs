@@ -16,12 +16,12 @@ use aulora_api::{
         UnassignRole,
     },
     identity::RecoverFactor,
-    people::{GetNote, GetProfile, Status, WriteNote},
+    people::{GetNote, GetProfile, Note, Status, WriteNote},
 };
 use aulora_client_settings::{terms::TIMEOUTS, words};
 use aulora_web_identity::{act, moment, run};
-use aulora_web_shell::{Feature, Place, Route, Shell, View};
-use aulora_web_ui::{Confirm, For, Saves, Show, TextArea, TextField, Toggle};
+use aulora_web_shell::{Feature, Place, Route, Shell, View, failed};
+use aulora_web_ui::{Confirm, For, Latest, Saves, Show, TextArea, TextField, Toggle, follow};
 use leptos::{prelude::*, task::spawn_local};
 
 pub struct People;
@@ -41,7 +41,7 @@ impl Feature for People {
 impl View for People {
     fn view(&self, shell: Shell, place: Place) -> AnyView {
         match place.route.get_untracked() {
-            Route::Person(id) => for_members(shell, move || person(shell, id.clone())),
+            Route::Person(id) => for_members(shell, move || person(shell, place, id.clone())),
             _ => for_members(shell, directory),
         }
     }
@@ -167,7 +167,7 @@ fn standing(member: &MemberView) -> String {
     parts.join(", ")
 }
 
-fn person(shell: Shell, id: Id) -> AnyView {
+fn person(shell: Shell, place: Place, id: Id) -> AnyView {
     let own = StoredValue::new(id);
     let user = move || own.get_value();
     let member = Memo::new(move |_| {
@@ -181,7 +181,9 @@ fn person(shell: Shell, id: Id) -> AnyView {
     });
     let name = move || own.with_value(|id| workspace().name(id));
     let (bio, note) = (RwSignal::new(None::<String>), Text::new(""));
-    shell.protect(Signal::derive(move || note.is_changed()));
+    // One that waits is only in here, also if the field has the old text again by then.
+    let saves = Saves::<String>::default();
+    shell.protect(Signal::derive(move || note.is_changed() || saves.is_busy()));
     // Which version of the note this is, and the words of another device that came between.
     let (seen, theirs) = (RwSignal::new(None::<i64>), RwSignal::new(None::<String>));
     let last_online = RwSignal::new(None::<i64>);
@@ -205,25 +207,102 @@ fn person(shell: Shell, id: Id) -> AnyView {
         let at = last_online.get().filter(|_| offline.get())?;
         Some(view! { <p class="hint">{format!("Last online {}", moment(at))}</p> })
     };
-    let (about, asked) = (user(), note.ask());
-    spawn_local(async move {
-        let http = shell.http();
-        let user = about.clone();
-        if let Ok(profile) = http.ask(&GetProfile { user }).await {
-            bio.try_set(profile.bio);
-        }
-        if let Ok(Some(found)) = http.ask(&GetNote { about }).await {
-            let saved = found.body.unwrap_or_default();
-            if !note.answer(asked, saved.clone()) {
-                // They have saved another one since.
+    // Why nobody can say what it is now. Without these words it would look as if there were none.
+    let (bio_lost, note_lost) = (RwSignal::new(None::<String>), RwSignal::new(None::<String>));
+    let (bios, notes) = (Latest::default(), Latest::default());
+    let load_bio = move || {
+        let Some(user) = own.try_get_value() else {
+            return;
+        };
+        let asked = bios.begin();
+        spawn_local(async move {
+            let found = shell.http().ask(&GetProfile { user }).await;
+            if !bios.is_last(asked) {
                 return;
             }
-            seen.try_set(Some(found.updated_at));
-            // Somebody who was quicker hasn't seen it, and saving would replace it.
-            let typed = note.value.try_get_untracked();
-            if !saved.is_empty() && typed.is_some_and(|typed| typed != saved) {
-                theirs.try_set(Some(saved));
+            match found {
+                Ok(profile) => {
+                    bio_lost.set(None);
+                    bio.set(profile.bio);
+                }
+                Err(failure) => bio_lost.set(Some(format!(
+                    "What is said here about this person couldn't be loaded. {}",
+                    failure.message
+                ))),
             }
+        });
+    };
+    // Nothing says that it is another one, so this asks again when somebody comes back.
+    follow(
+        move || place.visible.get(),
+        move || {
+            if place.visible.get_untracked() {
+                load_bio();
+            }
+        },
+    );
+    // Whether anybody knows yet if there is a note, and whether there is one that can't be opened.
+    let (known, damaged) = (RwSignal::new(false), RwSignal::new(false));
+    // What the server has now. If that is another one than they saw, it stands beside `mine`.
+    let hear = move |found: Option<Note>, mine: &str| {
+        note_lost.try_set(None);
+        known.try_set(true);
+        let version = found.as_ref().map(|found| found.updated_at);
+        let is_damaged = found.as_ref().is_some_and(|found| found.body.is_none());
+        damaged.try_set(is_damaged);
+        if seen.try_get_untracked() == Some(version) {
+            return;
+        }
+        seen.try_set(version);
+        let text = found.and_then(|found| found.body).unwrap_or_default();
+        theirs.try_set((text != mine && !is_damaged).then_some(text));
+    };
+    // Grows when there can be another one on the server.
+    let changes = RwSignal::new(0_u32);
+    let load_note = move || {
+        let Some(about) = own.try_get_value() else {
+            return;
+        };
+        let (asked, read) = (note.ask(), notes.begin());
+        spawn_local(async move {
+            let found = shell.http().ask(&GetNote { about }).await;
+            if !notes.is_last(read) {
+                return;
+            }
+            // That one's answer says what there is. This asks again after it.
+            if untrack(|| saves.is_busy()) {
+                changes.update(|changes| *changes += 1);
+                return;
+            }
+            match found {
+                Ok(found) => {
+                    let body = found.as_ref().and_then(|found| found.body.clone());
+                    // False if they have saved another one since.
+                    if note.answer(asked, body.unwrap_or_default()) {
+                        hear(found, &note.value.get_untracked());
+                    }
+                }
+                Err(failure) => note_lost.set(Some(format!(
+                    "Your private note couldn't be loaded. {}",
+                    failure.message
+                ))),
+            }
+        });
+    };
+    // At the start, and after each change that isn't from here.
+    Effect::new(move |before: Option<Option<u32>>| {
+        let before = before.flatten();
+        let (now, is_busy) = (changes.get(), saves.is_busy());
+        if is_busy || before == Some(now) {
+            return before;
+        }
+        untrack(load_note);
+        Some(now)
+    });
+    shell.heeds("note", move |data| {
+        let is_it = |own: &Id| data.is_null() || data["id"].as_str() == Some(own.as_str());
+        if own.try_with_value(is_it) == Some(true) {
+            changes.update(|changes| *changes += 1);
         }
     });
     let save = move |body: String| async move {
@@ -236,23 +315,21 @@ fn person(shell: Shell, id: Id) -> AnyView {
             note.saved(command.body.clone());
             seen.try_set(saved);
             theirs.try_set(None);
+            note_lost.try_set(None);
+            known.try_set(true);
+            damaged.try_set(false);
             shell.say("Saved");
             return true;
         }
         // Perhaps because of another device. Then the next save replaces what is shown.
         let about = command.about.clone();
-        let Ok(found) = shell.http().ask(&GetNote { about }).await else {
-            return false;
-        };
-        let now = found.as_ref().map(|found| found.updated_at);
-        if now != command.seen {
-            let text = found.and_then(|found| found.body).unwrap_or_default();
-            seen.try_set(now);
-            theirs.try_set((text != command.body).then_some(text));
+        if let Ok(found) = shell.http().ask(&GetNote { about }).await {
+            // What was asked before this can only say something older.
+            notes.begin();
+            hear(found, &command.body);
         }
         false
     };
-    let saves = Saves::default();
     let save_note = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         // As it is with this click, and not what is typed after it. Only the answer to the one
@@ -401,6 +478,9 @@ fn person(shell: Shell, id: Id) -> AnyView {
                 <p class="bio" dir="auto">
                     {move || bio.get()}
                 </p>
+                <Show when=move || bio_lost.with(Option::is_some)>
+                    {failed(shell, move || bio_lost.get(), load_bio)}
+                </Show>
                 <Show when=move || !own_page()>
                     <button
                         class="button primary"
@@ -473,6 +553,17 @@ fn person(shell: Shell, id: Id) -> AnyView {
                 </Show>
                 <Show when=move || !own_page()>
                     <form on:submit=save_note>
+                        <Show when=move || !known.get() && note_lost.with(Option::is_none)>
+                            <p class="hint">"Loading your note…"</p>
+                        </Show>
+                        <Show when=move || note_lost.with(Option::is_some)>
+                            {failed(shell, move || note_lost.get(), load_note)}
+                        </Show>
+                        <Show when=move || damaged.get()>
+                            <p class="problem" role="alert">
+                                "Your saved note is damaged and can't be read any more. When you save, yours takes its place."
+                            </p>
+                        </Show>
                         <TextArea label="Your private note" value=note.value />
                         {meanwhile}
                         <button class="button" type="submit">

@@ -5,7 +5,7 @@ use aulora_api::{
     people::{Choice as Wanted, GetStatus, SetStatus, SetStatusText},
 };
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Choice, Show, Text, TextField};
+use aulora_web_ui::{Choice, Latest, Show, Text, TextField};
 use leptos::{prelude::*, task::spawn_local};
 
 const CHOICES: [(&str, &str, Wanted); 4] = [
@@ -22,10 +22,14 @@ pub fn StatusForm(shell: Shell) -> impl IntoView {
     shell.protect(Signal::derive(move || says.is_changed()));
     // Nobody knows what it is now.
     let lost = RwSignal::new(false);
+    let reads = Latest::default();
     let look = move || async move {
+        let read = reads.begin();
         let asked = (status.ask(), says.ask());
         let found = shell.http().ask(&GetStatus {}).await;
-        lost.try_set(found.is_err());
+        if reads.is_last(read) {
+            lost.try_set(found.is_err());
+        }
         let found = found?;
         let own = CHOICES.iter().find(|(.., choice)| *choice == found.choice);
         let own = own.map_or("automatic", |own| own.0);
@@ -40,6 +44,8 @@ pub fn StatusForm(shell: Shell) -> impl IntoView {
         });
     };
     load();
+    // From the other form, or from another device. What is typed here stays.
+    shell.heeds("status", move |_| load());
     let tell = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let taken = says.take();
@@ -51,6 +57,9 @@ pub fn StatusForm(shell: Shell) -> impl IntoView {
                     Err(failure) => shell.tell(failure.message),
                 }
                 return;
+            }
+            if says.ready_as(&taken).is_none() {
+                return shell.tell("Choose first which status text to keep.");
             }
             let text = taken.text.trim().to_owned();
             let command = SetStatusText {
@@ -95,5 +104,6 @@ pub fn StatusForm(shell: Shell) -> impl IntoView {
                 "Save the status"
             </button>
         </form>
+        {says.meanwhile()}
     }
 }

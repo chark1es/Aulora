@@ -6,7 +6,7 @@ use aulora_api::{
 use aulora_client_connections::github::{Named, Pages};
 use aulora_web_connections::hides;
 use aulora_web_shell::Shell;
-use aulora_web_ui::Show;
+use aulora_web_ui::{Latest, Show};
 use leptos::{prelude::*, task::spawn_local};
 
 pub async fn get<F: Fetch>(shell: Shell, fetch: &F) -> Result<F::Output, Failure> {
@@ -20,6 +20,8 @@ pub struct List<T: Send + Sync + 'static> {
     pub problem: RwSignal<Option<String>>,
     /// The page of the last question, or the first one if nothing is here any more.
     asked: StoredValue<u32>,
+    /// An answer from before the list began anew comes too late.
+    reads: Latest,
 }
 
 impl<T: Send + Sync + 'static> Clone for List<T> {
@@ -37,7 +39,17 @@ impl<T: Named + Clone + Send + Sync + 'static> List<T> {
             busy: RwSignal::new(false),
             problem: RwSignal::new(None),
             asked: StoredValue::new(1),
+            reads: Latest::default(),
         }
+    }
+
+    /// Nothing is here any more, nor on its way.
+    pub fn clear(self) {
+        self.reads.begin();
+        self.busy.set(false);
+        self.problem.set(None);
+        self.asked.set_value(1);
+        self.pages.set(Pages::default());
     }
 
     pub fn items(self) -> Vec<T> {
@@ -62,33 +74,89 @@ impl<T: Named + Clone + Send + Sync + 'static> List<T> {
         self.pages.with(Pages::is_empty)
     }
 
-    /// Reads this page. Page 1 begins anew.
+    /// Reads this page. Page 1 begins anew, whatever else is on its way.
     pub fn load<F: Fetch<Output = Page<T>>>(self, shell: Shell, page: u32, fetch: F) {
-        if self.busy.get_untracked() {
+        self.read(shell, page, fetch, false);
+    }
+
+    /// The same for a list whose old items mislead if page 1 doesn't come. Then nothing is here.
+    pub fn load_anew<F: Fetch<Output = Page<T>>>(self, shell: Shell, page: u32, fetch: F) {
+        self.read(shell, page, fetch, page == 1);
+    }
+
+    fn read<F: Fetch<Output = Page<T>>>(self, shell: Shell, page: u32, fetch: F, clears: bool) {
+        if page > 1 && self.busy.get_untracked() {
             return;
         }
-        self.busy.set(true);
-        self.problem.set(None);
-        self.asked.set_value(page);
+        let read = self.begin(page);
         spawn_local(async move {
             let found = get(shell, &fetch).await;
             // Its view can be gone by now.
-            if self.busy.try_set(false).is_some() {
+            if !self.reads.is_last(read) {
                 return;
             }
+            self.busy.set(false);
             match found {
                 Ok(found) => self.pages.update(|pages| {
                     pages.take(page, found);
                 }),
-                Err(failure) => {
-                    if hides(&failure) {
-                        self.pages.set(Pages::default());
-                        self.asked.set_value(1);
-                    }
-                    self.problem.set(Some(failure.message));
-                }
+                Err(failure) => self.lost(failure, clears),
             }
         });
+    }
+
+    /// Reads all pages again that are here, for a list whose end is another one now. Something can
+    /// be gone from any of them, and then everything after it has moved. What is here stays until
+    /// all of them have come. Before the end was reached it does nothing, because what is new comes
+    /// with the next pages.
+    pub fn load_again<F: Fetch<Output = Page<T>>>(
+        self,
+        shell: Shell,
+        fetch: impl Fn(u32) -> F + 'static,
+    ) {
+        let Some(end) = self.pages.with_untracked(|pages| pages.end()) else {
+            return;
+        };
+        let read = self.begin(end);
+        spawn_local(async move {
+            let mut new = Pages::default();
+            for page in 1..=end {
+                let found = get(shell, &fetch(page)).await;
+                if !self.reads.is_last(read) {
+                    return;
+                }
+                match found {
+                    Ok(found) => {
+                        let is_end = !found.more;
+                        new.take(page, found);
+                        if is_end {
+                            break;
+                        }
+                    }
+                    Err(failure) => {
+                        self.busy.set(false);
+                        return self.lost(failure, false);
+                    }
+                }
+            }
+            self.busy.set(false);
+            self.pages.set(new);
+        });
+    }
+
+    fn begin(self, page: u32) -> u32 {
+        self.busy.set(true);
+        self.problem.set(None);
+        self.asked.set_value(page);
+        self.reads.begin()
+    }
+
+    fn lost(self, failure: Failure, clears: bool) {
+        if clears || hides(&failure) {
+            self.pages.set(Pages::default());
+            self.asked.set_value(1);
+        }
+        self.problem.set(Some(failure.message));
     }
 }
 

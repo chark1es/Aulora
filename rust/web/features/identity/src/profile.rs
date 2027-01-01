@@ -20,8 +20,10 @@ async fn look(shell: Shell, user: Id, bio: Text) -> Result<(), Failure> {
 #[component]
 pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
     let (name, bio) = (Text::new(""), Text::long());
+    // One that waits is only in here, also if the field has the old text again by then.
+    let saves = Saves::<(Id, Taken)>::default();
     shell.protect(Signal::derive(move || {
-        name.is_changed() || bio.is_changed()
+        name.is_changed() || bio.is_changed() || saves.is_busy()
     }));
     let asked = StoredValue::new(false);
     // Nobody knows what the text is now.
@@ -86,7 +88,6 @@ pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
         // Otherwise both texts stand there now.
         true
     };
-    let saves = Saves::default();
     let describe = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         if let Some(user) = shell.user().get_untracked() {

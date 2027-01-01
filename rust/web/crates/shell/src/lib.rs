@@ -24,6 +24,8 @@ mod part;
 pub mod push;
 #[cfg(target_family = "wasm")]
 mod rescue;
+#[cfg(any(test, target_family = "wasm"))]
+mod rewrites;
 #[cfg(target_family = "wasm")]
 mod session;
 #[cfg(target_family = "wasm")]

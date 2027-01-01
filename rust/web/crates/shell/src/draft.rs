@@ -511,6 +511,9 @@ fn is_memory(shell: Shell) -> bool {
 
 /// Another text for something that was sent already. It is a draft for as long as it differs,
 /// so it is still there after a reload.
+///
+/// Its view can close before the server answers, and another one of the same place can be open by
+/// then. That one goes on with the same draft, and knows what is on its way.
 #[derive(Clone, Copy)]
 pub struct Rewrite {
     draft: Draft,
@@ -519,8 +522,21 @@ pub struct Rewrite {
     pub is_restored: RwSignal<bool>,
     /// Whether it is another text than the server has, or than it will have in a moment.
     pub is_changed: Memo<bool>,
+    /// What the server has, as far as this view knows. It is another one after each save.
+    pub before: RwSignal<String>,
+    /// What is on its way, also from a view of this place that is closed.
+    pub sent: RwSignal<Option<String>>,
+}
+
+/// The part of a [`Rewrite`] that hears what becomes of a text from another view.
+#[derive(Clone)]
+pub(crate) struct Editor {
+    id: u64,
+    stream: String,
+    slot: String,
+    text: RwSignal<String>,
+    is_restored: RwSignal<bool>,
     before: RwSignal<String>,
-    /// What is on its way.
     sent: RwSignal<Option<String>>,
 }
 
@@ -528,6 +544,7 @@ pub struct Rewrite {
 #[must_use]
 pub struct Sending {
     rewrite: Rewrite,
+    number: u32,
     text: String,
     shell: Shell,
     stream: String,
@@ -535,13 +552,34 @@ pub struct Sending {
 }
 
 impl Rewrite {
-    /// `before` is the text as it was sent. Call it once in a view.
-    pub fn new(draft: Draft, before: String) -> Self {
+    /// `now` is the text as it was sent. Call it once in a view.
+    pub fn new(draft: Draft, now: String) -> Self {
+        let shell = draft.shell;
+        let (stream, slot) = (draft.stream.get_value(), draft.slot.get_value());
         let left = draft.text.get_untracked();
-        let is_restored = !left.is_empty() && left != before;
-        let text = RwSignal::new(if is_restored { left } else { before.clone() });
-        let is_restored = RwSignal::new(is_restored);
-        let (before, sent) = (RwSignal::new(before), RwSignal::new(None::<String>));
+        let begun = shell
+            .rewrites
+            .try_update_value(|all| all.begin(&stream, &slot, &left, &now))
+            .expect("the shell lives as long as the page");
+        let text = RwSignal::new(begun.text);
+        let is_restored = RwSignal::new(begun.is_restored);
+        let (before, sent) = (RwSignal::new(begun.before), RwSignal::new(begun.going));
+        let id = shell.number();
+        let editor = Editor {
+            id,
+            stream,
+            slot,
+            text,
+            is_restored,
+            before,
+            sent,
+        };
+        shell.editors.update_value(|all| all.push(editor));
+        on_cleanup(move || {
+            shell
+                .editors
+                .try_update_value(|all| all.retain(|own| own.id != id));
+        });
         let is_changed = Memo::new(move |_| {
             text.with(|text| {
                 let is_other = |sent: &Option<String>| sent.as_ref().is_some_and(|it| it != text);
@@ -585,9 +623,11 @@ impl Rewrite {
         }
     }
 
-    /// Back to what the server has.
+    /// Back to what the server has, or will have in a moment.
     pub fn discard(self) {
-        self.text.set(self.before.get_untracked());
+        let coming = self.sent.get_untracked();
+        self.text
+            .set(coming.unwrap_or_else(|| self.before.get_untracked()));
     }
 
     /// Gives it up for good, for a view that closes now.
@@ -608,14 +648,40 @@ impl Rewrite {
 
     /// The text as it is now leaves for the server. Call [`Sending::done`] once it has that.
     pub fn sends(self) -> Sending {
-        let text = self.text.get_untracked();
-        self.sent.set(Some(text.clone()));
+        let (shell, text) = (self.draft.shell, self.text.get_untracked());
+        let (stream, slot) = (self.draft.stream.get_value(), self.draft.slot.get_value());
+        let before = self.before.get_untracked();
+        let number = shell
+            .rewrites
+            .try_update_value(|all| all.leaves(&stream, &slot, before, text.clone()));
+        shell.tell_editors(&stream, &slot, None);
         Sending {
             rewrite: self,
+            number: number.unwrap_or_default(),
             text,
-            shell: self.draft.shell,
-            stream: self.draft.stream.get_value(),
-            slot: self.draft.slot.get_value(),
+            shell,
+            stream,
+            slot,
+        }
+    }
+}
+
+impl Shell {
+    /// Something else is on its way for this place now, and perhaps the server has `saved`.
+    fn tell_editors(&self, stream: &str, slot: &str, saved: Option<&str>) {
+        let going = self.rewrites.with_value(|all| all.going(stream, slot));
+        for editor in self.editors.with_value(Clone::clone) {
+            if editor.stream != stream || editor.slot != slot {
+                continue;
+            }
+            if let Some(saved) = saved {
+                editor.before.try_set(saved.to_owned());
+                // Nothing of an earlier view is left then.
+                if editor.text.try_with_untracked(|text| text == saved) == Some(true) {
+                    editor.is_restored.try_set(false);
+                }
+            }
+            editor.sent.try_set(going.clone());
         }
     }
 }
@@ -627,23 +693,32 @@ impl Sending {
     /// True if there is nothing like that, so that the view can close. It is false, too, if the
     /// view is gone by then: another one can be open in its place.
     pub fn done(self) -> bool {
+        self.ends(true);
         let rewrite = self.rewrite;
         let Some(now) = rewrite.text.try_get_untracked() else {
             let (stream, slot) = (self.stream.clone(), self.slot.clone());
             self.shell.forget_sent(stream, slot, self.text.clone());
             return false;
         };
-        rewrite.before.set(self.text.clone());
         let is_all = now == self.text;
         if is_all {
             rewrite.forget();
         }
         is_all
     }
+
+    /// Only the first time.
+    fn ends(&self, is_saved: bool) {
+        let (number, rewrites) = (self.number, self.shell.rewrites);
+        if rewrites.try_update_value(|all| all.ends(number, is_saved)) == Some(true) {
+            let saved = is_saved.then_some(self.text.as_str());
+            self.shell.tell_editors(&self.stream, &self.slot, saved);
+        }
+    }
 }
 
 impl Drop for Sending {
     fn drop(&mut self) {
-        self.rewrite.sent.try_set(None);
+        self.ends(false);
     }
 }

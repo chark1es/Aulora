@@ -40,6 +40,9 @@ pub struct Hub {
     /// Why some of these couldn't be read, and which: each by what `busy` calls it, with its page.
     pub problem: RwSignal<Option<String>>,
     lost: StoredValue<BTreeMap<u64, u32>>,
+    /// Changes whenever the lists of owners and repositories begin anew. What was asked before that
+    /// has nothing to say any more, and nobody waits for it.
+    directory: StoredValue<u32>,
     /// Comments that GitHub may still refuse, and those that it did.
     pub going: RwSignal<Vec<Going>>,
     /// What came of a comment, by its name here.
@@ -86,6 +89,7 @@ impl Hub {
             busy: RwSignal::new(BTreeSet::new()),
             problem: RwSignal::new(None),
             lost: StoredValue::new(BTreeMap::new()),
+            directory: StoredValue::new(0),
             going: RwSignal::new(vec![]),
             sent: RwSignal::new(None),
             waits: StoredValue::new(BTreeSet::new()),
@@ -127,13 +131,19 @@ impl Hub {
         self.leaving.set_value(BTreeSet::new());
         self.queue.set(None);
         self.queue_problem.set(None);
-        self.owners.set(Pages::default());
         self.install.set(None);
+        self.begin_anew();
+        self.problem.set(None);
+        self.going.set(vec![]);
+    }
+
+    /// Nothing of the owners and their repositories is here any more, nor on its way.
+    fn begin_anew(self) {
+        self.directory.update_value(|directory| *directory += 1);
+        self.owners.set(Pages::default());
         self.repositories.set(BTreeMap::new());
         self.busy.set(BTreeSet::new());
-        self.problem.set(None);
         self.lost.set_value(BTreeMap::new());
-        self.going.set(vec![]);
     }
 
     /// Reads the queue again from the server, which follows GitHub by itself.
@@ -163,12 +173,12 @@ impl Hub {
 
     fn begin(self, what: u64) -> Option<u32> {
         let new = self.busy.try_update(|busy| busy.insert(what));
-        (new == Some(true)).then(|| self.round.get_value())
+        (new == Some(true)).then(|| self.directory.get_value())
     }
 
-    /// False if the answer is for somebody else.
-    fn end(self, what: u64, round: u32) -> bool {
-        let same = self.round.get_value() == round;
+    /// False if the answer is for somebody else, or for a list that has begun anew since.
+    fn end(self, what: u64, directory: u32) -> bool {
+        let same = self.directory.get_value() == directory;
         if same {
             self.busy.update(|busy| {
                 busy.remove(&what);
@@ -217,32 +227,35 @@ impl Hub {
     }
 
     pub fn load_owners(self, page: u32) {
-        let Some(round) = self.begin(OWNERS) else {
+        let Some(directory) = self.begin(OWNERS) else {
             return;
         };
         spawn_local(async move {
             let found = get(self.shell, &Installations { page }).await;
-            if !self.end(OWNERS, round) {
+            if !self.end(OWNERS, directory) {
                 return;
             }
             let found = match found {
                 Ok(found) => found,
                 Err(failure) => {
                     if hides(&failure) {
-                        self.owners.set(Pages::default());
-                        self.repositories.set(BTreeMap::new());
-                        self.lost.set_value(BTreeMap::new());
+                        self.begin_anew();
                     }
                     return self.failed(OWNERS, page, failure);
                 }
             };
-            self.came(OWNERS);
             self.install.set(found.install_url);
             let new: Vec<u64> = found.items.iter().map(|one| one.id).collect();
             let (items, more) = (found.items, found.more);
+            let mut is_taken = false;
             self.owners.update(|owners| {
-                owners.take(page, Page { items, more });
+                is_taken = owners.take(page, Page { items, more });
             });
+            // The list has gone on since, and it says by itself what is missing.
+            if !is_taken {
+                return;
+            }
+            self.came(OWNERS);
             for owner in new {
                 self.load(owner, 1);
             }
@@ -250,21 +263,24 @@ impl Hub {
     }
 
     pub fn load(self, installation: u64, page: u32) {
-        let Some(round) = self.begin(installation) else {
+        let Some(directory) = self.begin(installation) else {
             return;
         };
         spawn_local(async move {
             let fetch = Repositories { installation, page };
             let found = get(self.shell, &fetch).await;
-            if !self.end(installation, round) {
+            if !self.end(installation, directory) {
                 return;
             }
             match found {
                 Ok(found) => {
-                    self.came(installation);
+                    let mut is_taken = false;
                     self.repositories.update(|all| {
-                        all.entry(installation).or_default().take(page, found);
+                        is_taken = all.entry(installation).or_default().take(page, found);
                     });
+                    if is_taken {
+                        self.came(installation);
+                    }
                 }
                 Err(failure) => {
                     if hides(&failure) {
