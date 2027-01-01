@@ -65,7 +65,8 @@ without a text layer, isn't there to be read.
 
 `Seen` makes sure that a mark goes onto the page that the person saw: the same object, of the same size. Another
 version of a file can have the same pages with other words on them. `Document::shows_same` compares what two versions
-of a page show, by its contents, its fonts and pictures and everything they use, but for the marks. Ask it before marks
+of a page show, by its contents, its fonts and pictures and everything they use, but for the marks. The fields of a form
+are annotations too, but what is filled in there and how it looks counts as the page's own. Ask it before marks
 that were placed on one version are added to a later one.
 
 ## Annotated copies
