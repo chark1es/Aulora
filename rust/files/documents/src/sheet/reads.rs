@@ -23,7 +23,8 @@ pub struct Reads {
     pub by_name: bool,
 }
 
-/// What each name and each table of a workbook stands for.
+/// What each name and each table of a workbook stands for. A table also says which of its rows are
+/// headers and totals: a formula leaves those out, and nothing in the cells shows it.
 pub(crate) fn defined(parts: &Parts, main: usize) -> Result<Vec<String>, Refusal> {
     let book = Book::load(parts, main)?;
     let tables = book::around(parts, &book)?.tables;
@@ -34,7 +35,12 @@ pub(crate) fn defined(parts: &Parts, main: usize) -> Result<Vec<String>, Refusal
     });
     let tables = tables.iter().map(|table| {
         let place = format!("{}!{}", called(table.sheet), table.area.name());
-        format!("{} {place} {:?}", table.name, table.columns)
+        let (headers, totals) = (table.headers, table.totals);
+        let columns = &table.columns;
+        format!(
+            "{} {place} {columns:?}, headers: {headers}, totals: {totals}",
+            table.name
+        )
     });
     Ok(names.chain(tables).collect())
 }

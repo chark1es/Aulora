@@ -1463,15 +1463,20 @@ fn printed(words: &str) -> Vec<u8> {
         ),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
     ];
+    numbered(&objects)
+}
+
+/// A PDF of these objects, from number 1 on. The first is the catalog.
+fn numbered(objects: &[String]) -> Vec<u8> {
     let mut made = String::from("%PDF-1.7\n");
     let mut entries = String::from("0000000000 65535 f \n");
-    for (number, object) in (1..).zip(&objects) {
+    for (number, object) in (1..).zip(objects) {
         entries += &format!("{:010} 00000 n \n", made.len());
         made += &format!("{number} 0 obj\n{object}\nendobj\n");
     }
-    let start = made.len();
+    let (start, size) = (made.len(), objects.len() + 1);
     made += &format!(
-        "xref\n0 6\n{entries}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
+        "xref\n0 {size}\n{entries}trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
     );
     made.into_bytes()
 }
@@ -1499,6 +1504,96 @@ fn an_old_mark_goes_only_onto_the_page_that_it_was_made_for() {
         Some(&revised),
         mark("mine")
     )));
+}
+
+/// A PDF of one page with a field that holds `value` and shows `shown`. The page itself is the same
+/// each time.
+fn filled_in(value: &str, shown: &str) -> Vec<u8> {
+    let stream = |entries: &str, content: &str| {
+        let size = content.len();
+        format!("<< {entries} /Length {size} >>\nstream\n{content}\nendstream")
+    };
+    numbered(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R \
+         /Resources << /Font << /F 5 0 R >> >> /Annots [6 0 R] >>"
+            .to_owned(),
+        stream("", "BT /F 14 Tf 50 700 Td (Amount) Tj ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (amount) /V ({value}) /F 4 /P 3 0 R \
+             /Rect [120 695 200 715] /AP << /N 7 0 R >> >>"
+        ),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 80 20] /Resources << /Font << /F 5 0 R >> >>",
+            &format!("BT /F 14 Tf 2 5 Td ({shown}) Tj ET"),
+        ),
+    ])
+}
+
+/// The council's: an amount in a form was changed after somebody had marked the old one.
+#[test]
+fn an_old_mark_stays_off_a_field_that_was_filled_in_anew() {
+    let corner = |x: f64, y: f64| Point { x, y };
+    let highlight = Mark::Highlight {
+        page: 0,
+        quads: vec![Quad {
+            top_left: corner(120.0, 715.0),
+            top_right: corner(200.0, 715.0),
+            bottom_left: corner(120.0, 695.0),
+            bottom_right: corner(200.0, 695.0),
+        }],
+        color: [1.0, 1.0, 0.0],
+        opacity: 0.5,
+        note: None,
+        name: "mine".into(),
+    };
+    let ink = Mark::Ink {
+        page: 0,
+        strokes: vec![vec![corner(120.0, 690.0), corner(200.0, 690.0)]],
+        width: 2.0,
+        color: [1.0, 0.0, 0.0],
+        opacity: 1.0,
+        note: None,
+        name: "mine".into(),
+    };
+    let comment = |name: &str| Mark::Comment {
+        page: 0,
+        at: corner(210.0, 705.0),
+        text: "Too much".into(),
+        color: [1.0, 0.8, 0.0],
+        name: name.into(),
+    };
+    let put = |base: &[u8], head: Option<&[u8]>, mark: &Mark| {
+        made(Format::Pdf, base, head, Edits::Pdf(vec![mark.clone()]))
+    };
+    let base = filled_in("10", "10");
+    let marked = put(&base, None, &comment("theirs")).unwrap();
+    let paid = [
+        filled_in("99", "99"),
+        filled_in("99", "10"),
+        filled_in("10", "99"),
+    ];
+    for mine in [&highlight, &ink, &comment("mine")] {
+        // Somebody else has only marked it, too.
+        let done = put(&base, Some(&marked), mine).unwrap();
+        let Content::Pdf(pdf) = seen(Format::Pdf, TextKind::Text, &done) else {
+            panic!("not a PDF");
+        };
+        assert_eq!(pdf.pages[0].annotations.len(), 3, "{mine:?}");
+        for head in &paid {
+            assert!(is_moved(&put(&base, Some(head), mine)), "{mine:?}");
+        }
+    }
+    // A mark that is taken off is known by its name, whatever is under it.
+    let remove = Mark::Remove {
+        page: 0,
+        name: "theirs".into(),
+        text: Some("Too much".into()),
+    };
+    let head = put(&paid[0], None, &comment("theirs")).unwrap();
+    assert!(put(&marked, Some(&head), &remove).is_ok());
 }
 
 fn costs(cell: &str, seen: CellContent, content: CellContent) -> SheetEdit {
@@ -1711,6 +1806,100 @@ fn a_name_that_stands_for_something_else_is_no_name_for_the_same() {
     };
     let mine = Edits::Workbook(vec![third, written]);
     assert!(is_moved(&made(Format::Xlsx, &base, Some(&head), mine)));
+}
+
+/// `Sheet1` with the table `Costs` of three amounts, and their sum beside it. `says` is what the
+/// table says of itself.
+fn with_table(first: f64, says: &str) -> Vec<u8> {
+    let word =
+        |at: &str, text: &str| format!("<c r=\"{at}\" t=\"inlineStr\"><is><t>{text}</t></is></c>");
+    let amount = |row: u32, item: &str, amount: f64| {
+        let item = word(&format!("A{row}"), item);
+        format!("<row r=\"{row}\">{item}<c r=\"B{row}\"><v>{amount}</v></c></row>")
+    };
+    let rows = [
+        format!(
+            "<sheetData><row r=\"1\">{}{}<c r=\"D1\"><f>SUM(Costs[Cost])</f></c>{}</row>",
+            word("A1", "Item"),
+            word("B1", "Cost"),
+            word("E1", "in all")
+        ),
+        amount(2, "Rent", first),
+        amount(3, "Food", 20.0),
+        amount(4, "Books", 30.0),
+        "</sheetData><tableParts count=\"1\"><tablePart \
+         xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"rId1\"/></tableParts>"
+            .to_owned(),
+    ]
+    .concat();
+    let kind = "<Override PartName=\"/xl/tables/table1.xml\" ContentType=\"application/\
+        vnd.openxmlformats-officedocument.spreadsheetml.table+xml\"/></Types>";
+    let change = |name: &str, text: String| match name {
+        "[Content_Types].xml" => text.replace("</Types>", kind),
+        _ => text.replace("<sheetData/>", &rows),
+    };
+    let links = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+        <Relationship Id=\"rId1\" Target=\"../tables/table1.xml\" \
+        Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/table\"/>\
+        </Relationships>";
+    let table = format!(
+        "<table xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" id=\"1\" \
+         name=\"Costs\" displayName=\"Costs\" {says}><tableColumns count=\"2\">\
+         <tableColumn id=\"1\" name=\"Item\"/><tableColumn id=\"2\" name=\"Cost\"/></tableColumns></table>"
+    );
+    let links = Some(("xl/worksheets/_rels/sheet1.xml.rels", links.as_bytes()));
+    let linked = rewritten(Format::Xlsx, change, links);
+    let table = Some(("xl/tables/table1.xml", table.as_bytes()));
+    altered(linked, |_, text| text, table)
+}
+
+/// The council's: the last of three amounts is the total now. No cell holds anything else, and the
+/// sum is another one.
+#[test]
+fn a_formula_depends_on_the_rows_that_a_table_counts() {
+    let whole = "ref=\"A1:B4\"";
+    let base = with_table(10.0, whole);
+    let sum = |file: &[u8]| {
+        let found = cells(file).into_iter().find(|cell| cell.0 == "D1").unwrap();
+        match found.2 {
+            Some(CellResult::Known { value, .. }) => value,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(sum(&base), number(60.0));
+    let double = || set("E2", CellContent::Empty, formula("D1*2"));
+    let stale =
+        |head: &[u8], step| made(Format::Xlsx, &base, Some(head), Edits::Workbook(vec![step]));
+    let solve = |side: &[u8], other: &[u8], step| {
+        change::mixed(Format::Xlsx, side, other, &Edits::Workbook(vec![step]))
+    };
+    let refused = |answer: Result<(), Refusal>, cell: &str| match answer {
+        Err(Refusal::Moved(why)) => assert!(why.contains(cell), "{why}"),
+        other => panic!("{other:?}"),
+    };
+    let dearer = || set("B2", number(10.0), number(12.0));
+    let other = with_table(12.0, whole);
+    let mine = made(Format::Xlsx, &base, None, Edits::Workbook(vec![double()])).unwrap();
+    assert!(stale(&base, double()).is_ok());
+    assert!(stale(&other, set("E2", CellContent::Empty, number(1.0))).is_ok());
+    solve(&base, &other, dearer()).unwrap();
+    solve(&base, &mine, double()).unwrap();
+    for (says, now) in [
+        ("ref=\"A1:B4\" totalsRowCount=\"1\"", 30.0),
+        ("ref=\"A1:B4\" headerRowCount=\"0\"", 60.0),
+        ("ref=\"A1:B3\"", 30.0),
+    ] {
+        let head = with_table(10.0, says);
+        assert_eq!(sum(&head), number(now), "{says}");
+        // `D1` says the same as before, and gives something else.
+        assert!(is_moved(&stale(&head, double())), "{says}");
+        // A value doesn't care.
+        let value = set("E2", CellContent::Empty, number(1.0));
+        assert!(stale(&head, value).is_ok(), "{says}");
+        // One version made of both: a formula that stays, and one that comes along.
+        refused(solve(&head, &other, dearer()), "D1");
+        refused(solve(&head, &mine, double()), "E2");
+    }
 }
 
 /// A day is a number that counts from 1900 or from 1904, as the file says.

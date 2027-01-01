@@ -193,8 +193,8 @@ look the same, and a sheet can get the name of another one. A new one gets a num
 highest could be that of a slide that somebody has just removed, and other programs do that, so what PowerPoint and Excel
 write into each one is compared too. `Document::reads` says which cells a
 formula would read, on which sheets, whether that is all, and whether it goes through a name. What names and tables stand
-for is in `Document::defined`. `Document::conditions` has what else changes a result: hidden rows, filters, areas that a formula
-fills, and how the file calculates. Only the formulas that were there move along when rows do. `Document::inherited` says
+for is in `Document::defined`, with how many rows of a table are its headers and its totals. `Document::conditions` has
+what else changes a result: hidden rows, filters, areas that a formula fills, and how the file calculates. Only the formulas that were there move along when rows do. `Document::inherited` says
 which format a cell gets that isn't there yet. What an
 edit puts something else in place of, such as a link or a colour, is in the models.
 
